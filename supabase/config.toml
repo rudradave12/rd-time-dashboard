@@ -1,0 +1,12 @@
+# Project metadata only. This file has no API keys or credentials.
+project_id = "dlswlqfmxmcbqtdzsfjf"
+
+[auth.third_party.firebase]
+enabled = true
+project_id = "rd-time-management-web"
+
+[functions.google-sheets-backup]
+verify_jwt = false
+
+[functions.auto-start-bookings]
+verify_jwt = false

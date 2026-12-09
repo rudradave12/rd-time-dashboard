@@ -1,0 +1,30 @@
+# Runtime secrets and Cloudflare Tunnel credentials
+.env
+.env.*
+!.env.example
+cloudflared/*.json
+supabase/.temp/
+supabase/.branches/
+
+# Local operational data and backups
+**/database/data/
+**/database/backups/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Generated dependencies and build output
+node_modules/
+**/node_modules/
+**/dist/
+.runtime/
+.wrangler/
+
+# Temporary local scratch artifacts
+mig1_call.json
+temp_mig1.json
+scripts/apply-arg.json
+scripts/mcp-arg.json
+scripts/tmp_chunk1.txt

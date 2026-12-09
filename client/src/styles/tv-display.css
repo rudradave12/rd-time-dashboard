@@ -1,0 +1,2577 @@
+/* ========================================================================== 
+   RD GAME ZONE — RECEPTION SESSION BOARD
+   Designed like a contemporary railway departure board: calm, high contrast,
+   and readable from across the room. It always presents eight fixed rows.
+   ========================================================================== */
+
+.tv-display-root {
+  --tv-ink: #090b0e;
+  --tv-surface: #12161b;
+  --tv-surface-raised: #1c222a;
+  --tv-line: rgba(236, 241, 247, 0.16);
+  --tv-soft-line: rgba(236, 241, 247, 0.08);
+  --tv-paper: #f4f7fa;
+  --tv-muted: #a5aebb;
+  --tv-steel: #9fb5c9;
+  --tv-indigo: #a9b0c7;
+  --tv-amber: #d19a6d;
+  --tv-clay: #d17b76;
+  --tv-header-h: clamp(50px, 7vh, 74px);
+  --tv-header-mb: clamp(5px, 1vh, 12px);
+  --tv-pad-v: clamp(8px, 1.5vh, 20px);
+  --tv-pad-h: clamp(12px, 1.6vw, 28px);
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: max(var(--tv-pad-v), env(safe-area-inset-top, 0px))
+           max(var(--tv-pad-h), env(safe-area-inset-right, 0px))
+           max(var(--tv-pad-v), env(safe-area-inset-bottom, 0px))
+           max(var(--tv-pad-h), env(safe-area-inset-left, 0px));
+  color: var(--tv-paper);
+  background:
+    radial-gradient(ellipse 65% 45% at 4% 0%, rgba(80, 104, 135, 0.16), transparent 72%),
+    radial-gradient(ellipse 45% 45% at 97% 100%, rgba(88, 101, 128, 0.08), transparent 70%),
+    linear-gradient(135deg, #090b0e, #11151b 50%, #0a0c10);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  user-select: none;
+}
+
+.tv-display-root::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.18;
+  background-image: linear-gradient(rgba(255,255,255,0.024) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.024) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: linear-gradient(to bottom, black, transparent 88%);
+}
+
+.tv-header,
+.tv-scoreboard-container {
+  position: relative;
+  z-index: 1;
+}
+
+.tv-time-mono,
+.tv-timer-val,
+.tv-clock-digits,
+.tv-index-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+/* Masthead */
+.tv-header {
+  display: flex;
+  flex: 0 0 var(--tv-header-h);
+  height: var(--tv-header-h);
+  min-height: var(--tv-header-h);
+  max-height: var(--tv-header-h);
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(0.75rem, 1.2vw, 1.5rem);
+  padding: 0 clamp(12px, 1.4vw, 22px);
+  margin-bottom: var(--tv-header-mb);
+  border: 1px solid var(--tv-line);
+  border-radius: 16px;
+  background: rgba(18, 22, 28, 0.88);
+  box-shadow: 0 18px 32px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(16px);
+}
+
+.tv-brand,
+.tv-header-center,
+.tv-header-right,
+.tv-meta-pill,
+.tv-paging-pill {
+  display: flex;
+  align-items: center;
+}
+
+.tv-brand {
+  min-width: 250px;
+  gap: 12px;
+}
+
+.tv-brand-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 1px solid rgba(194, 210, 224, 0.45);
+  border-radius: 12px;
+  color: #11151b;
+  background: linear-gradient(135deg, #dbe5ed, #89a4bb);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+}
+
+.tv-brand-title {
+  margin: 0;
+  color: var(--tv-paper);
+  font-size: 21px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.095em;
+  text-transform: uppercase;
+}
+
+.tv-brand-text::after {
+  content: 'SESSION BOARD';
+  display: block;
+  margin-top: 5px;
+  color: var(--tv-muted);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+}
+
+.tv-header-center {
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid rgba(159, 181, 201, 0.26);
+  border-radius: 999px;
+  background: rgba(159, 181, 201, 0.08);
+}
+
+.tv-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tv-steel);
+  box-shadow: 0 0 0 5px rgba(159, 181, 201, 0.12);
+  animation: tvSoftPulse 2.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes tvSoftPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.65;
+    transform: scale(1.15);
+  }
+}
+
+.tv-live-text {
+  color: #c4d1de;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.tv-header-right {
+  justify-content: flex-end;
+  min-width: 360px;
+  gap: 8px;
+}
+
+.tv-meta-pill,
+.tv-paging-pill {
+  gap: 7px;
+  min-height: 35px;
+  padding: 0 11px;
+  border: 1px solid var(--tv-soft-line);
+  border-radius: 9px;
+  background: rgba(9, 13, 13, 0.32);
+  color: var(--tv-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.tv-paging-pill {
+  color: var(--tv-steel);
+  border-color: rgba(159, 181, 201, 0.26);
+  background: rgba(159, 181, 201, 0.08);
+  letter-spacing: 0.07em;
+}
+
+.tv-clock-digits {
+  color: var(--tv-paper);
+  font-size: 15px;
+  font-weight: 750;
+}
+
+/* Eight-row information board */
+.tv-scoreboard-container {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tv-scoreboard-table {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  flex-direction: column;
+  padding: clamp(6px, 0.8vh, 12px) clamp(8px, 1vw, 16px);
+  border: 1px solid var(--tv-line);
+  border-radius: 18px;
+  background: rgba(16, 20, 26, 0.84);
+  box-shadow: 0 24px 45px rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(14px);
+  overflow: hidden;
+}
+
+.tv-col-header,
+.tv-session-row {
+  display: grid;
+  grid-template-columns: clamp(30px, 2.4vw, 42px) minmax(110px, 1.2fr) clamp(38px, 3vw, 54px) minmax(160px, 1.4fr) minmax(120px, 1.05fr) minmax(130px, 1.15fr) minmax(90px, 0.8fr);
+  align-items: center;
+  column-gap: clamp(6px, 0.8vw, 14px);
+}
+
+.tv-col-header {
+  flex: 0 0 clamp(26px, 3.8vh, 38px);
+  height: clamp(26px, 3.8vh, 38px);
+  min-height: clamp(26px, 3.8vh, 38px);
+  padding: 0 clamp(8px, 1vw, 18px);
+  border-bottom: 1px solid var(--tv-line);
+}
+
+.tv-header-cell {
+  color: #8f99a7;
+  font-size: clamp(8px, 1vh, 10.5px);
+  font-weight: 800;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tv-scoreboard-rows {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  flex-direction: column;
+  gap: clamp(3px, 0.55vh, 8px);
+  padding-top: clamp(3px, 0.55vh, 7px);
+  overflow: hidden;
+}
+
+.tv-session-row {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 0 clamp(8px, 1vw, 18px);
+  overflow: hidden;
+  border: 1px solid var(--tv-soft-line);
+  border-left: 4px solid #8fa8bf;
+  border-radius: clamp(6px, 0.8vh, 11px);
+  background: linear-gradient(90deg, rgba(31, 38, 47, 0.93), rgba(22, 28, 36, 0.86));
+  animation: tvRowIn 430ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tv-scoreboard-rows .tv-session-row:nth-child(2) { animation-delay: 35ms; }
+.tv-scoreboard-rows .tv-session-row:nth-child(3) { animation-delay: 70ms; }
+.tv-scoreboard-rows .tv-session-row:nth-child(4) { animation-delay: 105ms; }
+.tv-scoreboard-rows .tv-session-row:nth-child(5) { animation-delay: 140ms; }
+.tv-scoreboard-rows .tv-session-row:nth-child(6) { animation-delay: 175ms; }
+.tv-scoreboard-rows .tv-session-row:nth-child(7) { animation-delay: 210ms; }
+.tv-scoreboard-rows .tv-session-row:nth-child(8) { animation-delay: 245ms; }
+
+@keyframes tvRowIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.tv-session-row::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(255,255,255,0.028), transparent 32%);
+}
+
+.tv-session-row:hover {
+  background: linear-gradient(90deg, rgba(39, 47, 58, 0.96), rgba(27, 34, 43, 0.92));
+}
+
+.tv-row-empty {
+  border-left-color: rgba(162, 172, 186, 0.23);
+  background: rgba(20, 25, 32, 0.33);
+}
+
+.tv-row-empty::after { display: none; }
+
+.tv-standby-loading .tv-standby-icon {
+  animation: tvStandbyPulse 1.4s ease-in-out infinite;
+}
+
+.tv-standby-unavailable .tv-standby-icon {
+  border-color: rgba(205, 174, 132, 0.3);
+  background: rgba(205, 174, 132, 0.075);
+}
+
+.tv-standby-unavailable .tv-standby-title {
+  color: #e3d3bb;
+}
+
+@keyframes tvStandbyPulse {
+  50% { opacity: 0.58; transform: scale(0.97); }
+}
+
+.tv-row-paused {
+  border-left-color: var(--tv-amber);
+  background: linear-gradient(90deg, rgba(39, 42, 46, 0.92), rgba(24, 29, 35, 0.84));
+}
+
+.tv-row-endingsoon {
+  border-left-color: #a9b0c7;
+  background: linear-gradient(90deg, rgba(48, 50, 67, 0.84), rgba(35, 38, 52, 0.78));
+}
+
+.tv-row-timeover {
+  border-left-color: var(--tv-clay);
+  background: linear-gradient(90deg, rgba(38, 40, 47, 0.94), rgba(22, 27, 33, 0.86));
+}
+
+.tv-cell {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.tv-index-val {
+  color: #98a4b3;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.tv-setup-title {
+  overflow: hidden;
+  color: #f7f9fb;
+  font-size: clamp(14px, min(1.4vw, 2.7vh), 26px);
+  font-weight: 780;
+  letter-spacing: -0.035em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+}
+
+.tv-players-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: clamp(32px, 2.4vw, 44px);
+  height: clamp(18px, 2.5vh, 26px);
+  padding: 0 6px;
+  border: 1px solid rgba(236, 241, 247, 0.16);
+  border-radius: 6px;
+  color: #d8e0e8;
+  background: rgba(5, 7, 10, 0.28);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-size: clamp(10px, 1.15vh, 12.5px);
+  font-weight: 800;
+  text-align: center;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.tv-time-mono {
+  color: #c4ccd5;
+  font-size: clamp(11px, 1vw, 16px);
+  font-weight: 650;
+}
+
+.tv-session-window {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(3px, 0.4vw, 6px);
+  padding: clamp(2px, 0.4vh, 4px) clamp(4px, 0.6vw, 8px);
+  border: 1px solid rgba(236, 241, 247, 0.1);
+  border-radius: 7px;
+  background: rgba(6, 9, 12, 0.2);
+  box-sizing: border-box;
+}
+
+.tv-window-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tv-window-item + .tv-window-item {
+  padding-left: clamp(4px, 0.5vw, 6px);
+  border-left: 1px solid var(--tv-soft-line);
+}
+
+.tv-window-item span {
+  color: #808b99;
+  font-size: clamp(6.5px, 0.85vh, 8.5px);
+  font-weight: 800;
+  letter-spacing: 0.09em;
+}
+
+.tv-window-item strong {
+  overflow: hidden;
+  color: #e0e7ec;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-size: clamp(10.5px, min(0.9vw, 1.8vh), 15px);
+  font-weight: 780;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+}
+
+.tv-window-item small {
+  overflow: hidden;
+  color: #99a7b2;
+  font-size: clamp(6.5px, 0.8vh, 8px);
+  font-weight: 720;
+  letter-spacing: 0.075em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv-window-end.is-open strong {
+  color: #cbd7de;
+}
+
+.tv-cell.col-running,
+.tv-cell.col-remaining {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: clamp(2px, 0.35vh, 4px);
+}
+
+.tv-timer-caption {
+  color: #8894a0;
+  font-size: clamp(7px, 0.85vh, 9px);
+  font-weight: 850;
+  letter-spacing: 0.12em;
+  line-height: 1;
+}
+
+.tv-running-value,
+.tv-remaining-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-running-value {
+  color: #eff3f7;
+  font-size: clamp(16px, min(1.9vw, 3.4vh), 34px);
+  font-weight: 800;
+  letter-spacing: -0.05em;
+  line-height: 1;
+}
+
+.tv-remaining-value {
+  color: var(--tv-steel);
+  font-size: clamp(16px, min(1.9vw, 3.4vh), 34px);
+  font-weight: 830;
+  letter-spacing: -0.05em;
+  line-height: 1;
+}
+
+.tv-remaining-value.advance { color: var(--tv-indigo); }
+.tv-remaining-value.open { color: #bbc7d4; font-size: clamp(12px, min(1.1vw, 2.1vh), 19px); letter-spacing: 0.03em; }
+.tv-remaining-value.paused { color: var(--tv-amber); font-size: clamp(13px, min(1.2vw, 2.2vh), 22px); letter-spacing: -0.03em; }
+.tv-remaining-value.timeover { color: #e1a09a !important; font-size: clamp(13px, min(1.2vw, 2.2vh), 22px); letter-spacing: -0.035em; }
+
+.tv-cell.col-progress {
+  padding-right: 4px;
+}
+
+.tv-progress-track {
+  position: relative;
+  width: 100%;
+  height: clamp(8px, 1.2vh, 13px);
+  overflow: hidden;
+  border: 1px solid rgba(236, 241, 247, 0.18);
+  border-radius: 4px;
+  background:
+    repeating-linear-gradient(90deg, rgba(236, 241, 247, 0.13) 0 1px, transparent 1px 10%),
+    rgba(3, 5, 8, 0.5);
+}
+
+.tv-progress-fill {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  border-radius: 4px;
+  box-shadow: none !important;
+  transition: width 0.85s linear;
+}
+
+.tv-progress-fill::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.92);
+  box-shadow: 0 0 0 2px rgba(17, 22, 21, 0.32);
+  transform: translateY(-50%);
+}
+
+.tv-row-timeover .tv-progress-fill { width: 0 !important; }
+.tv-row-timeover .tv-progress-fill::after { display: none; }
+
+.tv-timer-val {
+  color: var(--tv-steel);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Presentation variants: Premium Spotlight & Large Timer Board (Desktop) */
+
+/* Premium Spotlight (2 showcase cards) */
+.tv-desktop-spotlight-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(10px, 1.4vw, 22px);
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Large Timer Board / Focus (4 cards in 2x2 grid) */
+.tv-desktop-focus-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, 1vh, 16px);
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Spotlight & Focus Card */
+.tv-spotlight-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 0;
+  height: 100%;
+  padding: clamp(10px, 1.8vh, 24px) clamp(12px, 1.5vw, 26px);
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--tv-soft-line);
+  border-left: 6px solid #8fa8bf;
+  border-radius: 16px;
+  background: linear-gradient(145deg, rgba(34, 42, 53, 0.96), rgba(18, 24, 32, 0.92));
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.3);
+  animation: tvRowIn 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tv-spotlight-card.tv-row-paused { border-left-color: var(--tv-amber); }
+.tv-spotlight-card.tv-row-timeover { border-left-color: var(--tv-clay); }
+.tv-spotlight-card.tv-row-endingsoon { border-left-color: var(--tv-indigo); }
+
+.tv-spotlight-card.tv-row-empty {
+  border-style: dashed;
+  border-left-color: rgba(162, 172, 186, 0.23);
+  background: rgba(20, 25, 32, 0.33);
+  opacity: 0.5;
+}
+
+/* Header */
+.tv-spotlight-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tv-spotlight-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.tv-spotlight-index {
+  color: #98a4b3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.tv-spotlight-setup-title {
+  margin: 0;
+  overflow: hidden;
+  color: #f7f9fb;
+  font-size: clamp(20px, min(2vw, 3.8vh), 36px);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tv-spotlight-mode-focus .tv-spotlight-setup-title {
+  font-size: clamp(16px, min(1.5vw, 2.8vh), 24px);
+}
+
+/* Hero Countdown block - the indisputable visual hero */
+.tv-spotlight-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: clamp(4px, 1vh, 14px) 0;
+  gap: clamp(3px, 0.6vh, 8px);
+}
+
+.tv-spotlight-hero-topline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.tv-spotlight-hero-caption {
+  color: #8894a0;
+  font-size: 11px;
+  font-weight: 850;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.tv-spotlight-status-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(236, 241, 247, 0.16);
+  background: rgba(6, 9, 13, 0.35);
+  color: #cfdbe3;
+  font-size: 11px;
+  font-weight: 850;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tv-spotlight-status-badge.tv-row-timeover {
+  border-color: rgba(209, 123, 118, 0.4);
+  background: rgba(209, 123, 118, 0.16);
+  color: #e6a9a2;
+}
+
+.tv-spotlight-status-badge.tv-row-paused {
+  border-color: rgba(209, 154, 109, 0.4);
+  background: rgba(209, 154, 109, 0.16);
+  color: #e3c18f;
+}
+
+.tv-spotlight-status-badge.tv-row-endingsoon {
+  border-color: rgba(169, 176, 199, 0.4);
+  background: rgba(169, 176, 199, 0.16);
+  color: #c2c7de;
+}
+
+.tv-spotlight-hero-digits {
+  color: #eff3f7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-size: clamp(36px, min(5.5vw, 10vh), 82px);
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.06em;
+  line-height: 1;
+}
+
+.tv-spotlight-mode-focus .tv-spotlight-hero-digits {
+  font-size: clamp(24px, min(3.4vw, 6.5vh), 50px);
+}
+
+.tv-spotlight-card.tv-row-timeover .tv-spotlight-hero-digits { color: #e1a09a; }
+.tv-spotlight-card.tv-row-paused .tv-spotlight-hero-digits { color: #e1be8d; }
+.tv-spotlight-card.tv-row-endingsoon .tv-spotlight-hero-digits { color: #a9b0c7; }
+
+/* Metadata Sub-Row: Start, End, Running time in balanced 3-column layout */
+.tv-spotlight-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(6px, 0.8vw, 12px);
+  padding: clamp(6px, 1vh, 12px) clamp(8px, 1.2vw, 16px);
+  border-radius: 10px;
+  background: rgba(6, 9, 12, 0.28);
+  border: 1px solid rgba(236, 241, 247, 0.08);
+}
+
+.tv-spotlight-meta-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  text-align: center;
+}
+
+.tv-spotlight-meta-col + .tv-spotlight-meta-col {
+  border-left: 1px solid var(--tv-soft-line);
+}
+
+.tv-spotlight-meta-label {
+  color: #808b99;
+  font-size: clamp(7.5px, 0.9vh, 9.5px);
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.tv-spotlight-meta-val {
+  overflow: hidden;
+  color: #e0e7ec;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-size: clamp(11px, min(1.05vw, 2vh), 17px);
+  font-weight: 780;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tv-spotlight-mode-focus .tv-spotlight-meta-val {
+  font-size: clamp(10px, min(0.9vw, 1.8vh), 14px);
+}
+
+.tv-spotlight-meta-sub {
+  color: #99a7b2;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+}
+
+/* Progress Wrap */
+.tv-spotlight-progress-wrap {
+  width: 100%;
+  padding-top: 6px;
+}
+
+.tv-spotlight-progress-wrap .tv-progress-track {
+  height: 14px;
+}
+
+
+/* An optional reservation ticker never competes with the eight live rows. */
+.tv-up-next-strip {
+  display: flex;
+  flex: 0 0 52px;
+  align-items: stretch;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 5px 11px 5px 7px;
+  overflow: hidden;
+  border: 1px solid var(--tv-line);
+  border-radius: 12px;
+  background: rgba(17, 22, 28, 0.88);
+  box-shadow: 0 13px 26px rgba(0, 0, 0, 0.2);
+  backdrop-filter: blur(14px);
+}
+
+.tv-up-next-label {
+  display: inline-flex;
+  flex: 0 0 113px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 8px;
+  color: #c7d5e2;
+  background: rgba(159, 181, 201, 0.12);
+  font-size: 10px;
+  font-weight: 850;
+  letter-spacing: 0.12em;
+}
+
+.tv-up-next-items {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tv-up-next-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 0 11px;
+  overflow: hidden;
+  border-left: 1px solid var(--tv-soft-line);
+}
+
+.tv-up-next-item:first-child {
+  border-left: 0;
+}
+
+.tv-up-next-setup {
+  overflow: hidden;
+  color: #e7edf3;
+  font-size: 13px;
+  font-weight: 800;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tv-up-next-item strong {
+  flex: 0 0 auto;
+  color: var(--tv-steel);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-up-next-players {
+  flex: 0 0 auto;
+  color: var(--tv-muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+/* Empty state */
+.tv-standby-state {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  min-height: 0;
+  padding: 40px;
+  border: 1px solid var(--tv-line);
+  border-radius: 18px;
+  background: rgba(17, 21, 27, 0.82);
+  text-align: center;
+}
+
+.tv-standby-icon {
+  display: grid;
+  width: 100px;
+  height: 100px;
+  margin-bottom: 22px;
+  place-items: center;
+  border: 1px solid rgba(159, 181, 201, 0.34);
+  border-radius: 24px;
+  background: rgba(159, 181, 201, 0.09);
+}
+
+.tv-standby-title {
+  margin: 0 0 10px;
+  color: var(--tv-paper);
+  font-size: clamp(26px, 3vw, 46px);
+  font-weight: 800;
+  letter-spacing: -0.045em;
+}
+
+.tv-standby-sub {
+  max-width: 590px;
+  margin: 0;
+  color: var(--tv-muted);
+  font-size: clamp(16px, 1.45vw, 23px);
+}
+
+/* Time notifications retain their current behaviour, with a calmer presentation. */
+.tv-alert-overlay-backdrop {
+  position: fixed;
+  z-index: 9999;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  background: rgba(4, 6, 9, 0.86);
+  backdrop-filter: blur(18px);
+  animation: tvAlertFadeIn 220ms ease-out;
+}
+
+@keyframes tvAlertFadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+.tv-alert-overlay-card {
+  display: flex;
+  width: min(860px, 92vw);
+  align-items: center;
+  flex-direction: column;
+  padding: 48px;
+  overflow: hidden;
+  border: 1px solid rgba(236, 241, 247, 0.18);
+  border-radius: 24px;
+  background: linear-gradient(145deg, #202731, #131820);
+  box-shadow: 0 34px 80px rgba(0, 0, 0, 0.48);
+  text-align: center;
+}
+
+.tv-alert-overlay-card.alert-warning { border-color: rgba(209, 154, 109, 0.55); }
+.tv-alert-overlay-card.alert-ended { border-color: rgba(212, 126, 114, 0.6); }
+
+.tv-alert-icon-wrap {
+  display: grid;
+  width: 82px;
+  height: 82px;
+  margin-bottom: 18px;
+  place-items: center;
+  border: 1px solid var(--tv-line);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.tv-alert-eyebrow {
+  color: var(--tv-muted);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.15em;
+}
+
+.tv-alert-title {
+  max-width: 760px;
+  margin: 12px 0 22px;
+  color: var(--tv-paper);
+  font-size: clamp(28px, 3.2vw, 46px);
+  font-weight: 820;
+  letter-spacing: -0.05em;
+  line-height: 1.04;
+}
+
+.tv-alert-setups-grid {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-bottom: 24px;
+}
+
+.tv-alert-setup-badge {
+  padding: 9px 16px;
+  border: 1px solid rgba(159, 181, 201, 0.35);
+  border-radius: 8px;
+  color: var(--tv-paper);
+  background: rgba(159, 181, 201, 0.11);
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.tv-alert-meta,
+.tv-alert-instruction {
+  color: var(--tv-muted);
+  font-size: 16px;
+}
+
+.tv-alert-meta-label {
+  margin-right: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.tv-alert-meta-val { color: var(--tv-paper); font-weight: 800; }
+.tv-alert-instruction { margin-top: 12px; }
+.instruction-urgent { color: #e1a09a; font-weight: 800; letter-spacing: 0.06em; }
+
+.tv-alert-timer-bar {
+  width: 100%;
+  height: 4px;
+  margin-top: 28px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgba(255,255,255,0.11);
+}
+
+.tv-alert-timer-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left;
+  background: var(--tv-steel);
+  animation-name: tvAlertTimer;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@keyframes tvAlertTimer { to { transform: scaleX(0); } }
+
+@media (max-width: 1500px), (max-height: 820px) {
+  .tv-display-root { padding: 10px 15px; }
+  .tv-header { flex-basis: 59px; padding: 0 14px; margin-bottom: 8px; border-radius: 12px; }
+  .tv-brand { min-width: 208px; gap: 9px; }
+  .tv-brand-icon { width: 33px; height: 33px; border-radius: 9px; }
+  .tv-brand-title { font-size: 16px; }
+  .tv-brand-text::after { margin-top: 3px; font-size: 8px; }
+  .tv-header-center { padding: 6px 10px; }
+  .tv-live-text { font-size: 10px; }
+  .tv-header-right { min-width: 310px; }
+  .tv-meta-pill, .tv-paging-pill { min-height: 29px; padding: 0 8px; font-size: 10px; }
+  .tv-clock-digits { font-size: 12px; }
+  .tv-scoreboard-table { padding: 6px 9px 9px; border-radius: 13px; }
+  .tv-col-header { flex-basis: 31px; padding: 0 11px; }
+  .tv-col-header, .tv-session-row {
+    grid-template-columns: 34px minmax(130px, 1fr) 52px minmax(235px, 1.45fr) minmax(150px, 1fr) minmax(165px, 1.08fr) minmax(115px, 0.75fr);
+    column-gap: 8px;
+  }
+  .tv-header-cell { font-size: 8px; }
+  .tv-scoreboard-rows { gap: 5px; padding-top: 5px; }
+  .tv-session-row { padding: 0 11px; border-left-width: 3px; border-radius: 7px; }
+  .tv-index-val { font-size: 12px; }
+  .tv-setup-title { font-size: clamp(15px, 1.45vw, 20px); }
+  .tv-players-pill { min-width: 38px; padding: 4px 6px; font-size: 12px; }
+  .tv-time-mono { font-size: 12px; }
+  .tv-session-window { gap: 6px; }
+  .tv-window-item + .tv-window-item { padding-left: 6px; }
+  .tv-window-item span { font-size: 8px; }
+  .tv-window-item strong { font-size: clamp(12px, 1.02vw, 16px); }
+  .tv-window-item small { font-size: 7px; }
+  .tv-progress-track { height: 10px; }
+  .tv-timer-caption { font-size: 8px; }
+  .tv-running-value { font-size: clamp(26px, 2.15vw, 34px); }
+  .tv-remaining-value { font-size: clamp(23px, 1.95vw, 31px); }
+  .tv-remaining-value.open { font-size: clamp(11px, 1vw, 16px); }
+  .tv-remaining-value.paused, .tv-remaining-value.timeover { font-size: clamp(13px, 1.12vw, 18px); }
+  .tv-layout-focus .tv-scoreboard-table { padding: 9px; }
+  .tv-layout-focus .tv-scoreboard-rows { gap: 8px; }
+  .tv-layout-focus .tv-session-row { grid-template-columns: 38px minmax(0, 1fr) auto; grid-template-rows: auto auto minmax(70px, 1fr) auto; gap: 7px 10px; padding: 14px 15px; border-left-width: 4px; border-radius: 10px; }
+  .tv-layout-focus .tv-index-val { font-size: 14px; }
+  .tv-layout-focus .tv-setup-title { font-size: clamp(17px, 1.7vw, 24px); }
+  .tv-layout-focus .tv-session-window { min-height: 61px; padding: 9px 10px; }
+  .tv-layout-focus .tv-window-item span { font-size: 9px; }
+  .tv-layout-focus .tv-window-item strong { font-size: clamp(16px, 1.35vw, 21px); }
+  .tv-layout-focus .tv-window-item small { font-size: 7px; }
+  .tv-layout-focus .tv-running-value { font-size: clamp(36px, 3.9vw, 50px); }
+  .tv-layout-focus .tv-remaining-value { font-size: clamp(27px, 2.65vw, 39px); }
+  .tv-layout-focus .tv-timer-caption { font-size: 9px; }
+  .tv-layout-focus .tv-remaining-value.open { font-size: clamp(12px, 1.1vw, 17px); }
+  .tv-layout-focus .tv-remaining-value.paused, .tv-layout-focus .tv-remaining-value.timeover { font-size: clamp(14px, 1.3vw, 20px); }
+  .tv-layout-focus .tv-progress-track { height: 11px; }
+  .tv-up-next-strip { flex-basis: 40px; gap: 7px; margin-top: 7px; padding: 4px 7px 4px 5px; border-radius: 9px; }
+  .tv-up-next-label { flex-basis: 86px; gap: 4px; font-size: 8px; }
+  .tv-up-next-items { gap: 5px; }
+  .tv-up-next-item { gap: 6px; padding: 0 7px; }
+  .tv-up-next-setup, .tv-up-next-item strong { font-size: 10px; }
+  .tv-up-next-players { font-size: 9px; }
+}
+
+/* Phone and portrait-tablet presentation: one complete card per page. This
+   avoids horizontal compression, clipped columns, and touch-unfriendly type. */
+@media (max-width: 720px), (max-width: 900px) and (orientation: portrait) {
+  .tv-display-root.tv-mobile-display {
+    padding: 8px;
+  }
+
+  .tv-mobile-display .tv-header {
+    flex: 0 0 58px;
+    min-height: 58px;
+    gap: 8px;
+    padding: 0 11px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+  }
+
+  .tv-mobile-display .tv-brand {
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .tv-mobile-display .tv-brand-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+
+  .tv-mobile-display .tv-brand-icon svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .tv-mobile-display .tv-brand-title {
+    font-size: clamp(12px, 3.8vw, 16px);
+    letter-spacing: 0.055em;
+  }
+
+  .tv-mobile-display .tv-brand-text::after,
+  .tv-mobile-display .tv-header-center,
+  .tv-mobile-display .tv-date-pill {
+    display: none;
+  }
+
+  .tv-mobile-display .tv-header-right {
+    min-width: 0;
+    gap: 5px;
+  }
+
+  .tv-mobile-display .tv-meta-pill,
+  .tv-mobile-display .tv-paging-pill {
+    min-height: 30px;
+    padding: 0 7px;
+    font-size: 9px;
+  }
+
+  .tv-mobile-display .tv-clock-digits {
+    font-size: 11px;
+  }
+
+  .tv-mobile-display .tv-scoreboard-table {
+    padding: 8px;
+    border-radius: 14px;
+  }
+
+  .tv-mobile-display .tv-col-header {
+    display: none;
+  }
+
+  .tv-mobile-display .tv-scoreboard-rows {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+    padding-top: 0;
+  }
+
+  .tv-mobile-display .tv-session-row {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(88px, 1fr) auto;
+    gap: 10px 11px;
+    min-height: 0;
+    padding: 17px 16px;
+    border-left-width: 4px;
+    border-radius: 12px;
+  }
+
+  .tv-mobile-display .col-index {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: start;
+  }
+
+  .tv-mobile-display .col-setup {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .tv-mobile-display .col-players {
+    grid-column: 3;
+    grid-row: 1;
+    justify-content: flex-end;
+  }
+
+  .tv-mobile-display .col-window {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .tv-mobile-display .col-running {
+    grid-column: 1 / 3;
+    grid-row: 3;
+    align-items: flex-start;
+    justify-content: flex-end;
+    align-self: end;
+  }
+
+  .tv-mobile-display .col-remaining {
+    grid-column: 3;
+    grid-row: 3;
+    align-items: flex-end;
+    justify-content: flex-end;
+    align-self: end;
+  }
+
+  .tv-mobile-display .col-progress {
+    grid-column: 1 / -1;
+    grid-row: 4;
+  }
+
+  .tv-mobile-display .tv-index-val {
+    font-size: 15px;
+  }
+
+  .tv-mobile-display .tv-setup-title {
+    font-size: clamp(20px, 6vw, 29px);
+  }
+
+  .tv-mobile-display .tv-players-pill {
+    min-width: 40px;
+    padding: 5px 7px;
+    font-size: 13px;
+  }
+
+  .tv-mobile-display .tv-session-window {
+    min-height: 66px;
+    padding: 10px 11px;
+    border: 1px solid rgba(236, 241, 247, 0.12);
+    border-radius: 10px;
+    background: rgba(6, 9, 12, 0.22);
+  }
+
+  .tv-mobile-display .tv-window-item span,
+  .tv-mobile-display .tv-timer-caption {
+    font-size: 9px;
+  }
+
+  .tv-mobile-display .tv-window-item strong {
+    font-size: clamp(16px, 4.45vw, 21px);
+  }
+
+  .tv-mobile-display .tv-window-item small {
+    font-size: 8px;
+  }
+
+  .tv-mobile-display .tv-running-value {
+    font-size: clamp(34px, 9.6vw, 45px);
+  }
+
+  .tv-mobile-display .tv-remaining-value {
+    font-size: clamp(25px, 7.5vw, 33px);
+  }
+
+  .tv-mobile-display .tv-remaining-value.open {
+    font-size: clamp(13px, 3.7vw, 17px);
+  }
+
+  .tv-mobile-display .tv-remaining-value.paused,
+  .tv-mobile-display .tv-remaining-value.timeover {
+    font-size: clamp(15px, 4.2vw, 19px);
+  }
+
+  .tv-mobile-display .tv-progress-track {
+    height: 12px;
+  }
+
+  .tv-mobile-display .tv-up-next-strip {
+    flex-basis: 42px;
+    gap: 6px;
+    margin-top: 7px;
+    padding: 4px 7px 4px 5px;
+    border-radius: 9px;
+  }
+
+  .tv-mobile-display .tv-up-next-label {
+    flex-basis: 74px;
+    gap: 4px;
+    font-size: 8px;
+  }
+
+  .tv-mobile-display .tv-up-next-items {
+    gap: 0;
+  }
+
+  .tv-mobile-display .tv-up-next-item {
+    padding: 0 6px;
+  }
+
+  .tv-mobile-display .tv-up-next-item:nth-child(n + 2) {
+    display: none;
+  }
+
+  .tv-mobile-display .tv-up-next-setup,
+  .tv-mobile-display .tv-up-next-item strong {
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 430px) {
+  .tv-mobile-display .tv-paging-pill {
+    display: none;
+  }
+
+  .tv-mobile-display .tv-session-row {
+    padding: 14px 13px;
+  }
+
+  .tv-mobile-display .tv-running-value {
+    font-size: clamp(31px, 9.4vw, 40px);
+  }
+}
+
+@media (min-width: 2400px) and (min-height: 1300px) {
+  .tv-display-root { padding: 26px 38px; }
+  .tv-header { flex-basis: 104px; padding: 0 30px; margin-bottom: 18px; }
+  .tv-brand-icon { width: 56px; height: 56px; border-radius: 16px; }
+  .tv-brand-title { font-size: 29px; }
+  .tv-brand-text::after { font-size: 13px; }
+  .tv-live-text { font-size: 16px; }
+  .tv-meta-pill, .tv-paging-pill { min-height: 46px; padding: 0 15px; font-size: 16px; }
+  .tv-clock-digits { font-size: 20px; }
+  .tv-scoreboard-table { padding: 13px 20px 20px; }
+  .tv-col-header { flex-basis: 58px; padding: 0 24px; }
+  .tv-col-header, .tv-session-row {
+    grid-template-columns: 70px minmax(300px, 1.2fr) 130px minmax(250px, 0.95fr) minmax(330px, 1.1fr) minmax(380px, 1.25fr) minmax(250px, 0.9fr);
+    column-gap: 24px;
+  }
+  .tv-header-cell { font-size: 14px; }
+  .tv-scoreboard-rows { gap: 13px; padding-top: 13px; }
+  .tv-session-row { padding: 0 25px; border-left-width: 5px; border-radius: 15px; }
+  .tv-index-val { font-size: 23px; }
+  .tv-setup-title { font-size: 38px; }
+  .tv-players-pill { min-width: 70px; padding: 10px 14px; font-size: 22px; }
+  .tv-time-mono { font-size: 22px; }
+  .tv-window-item span { font-size: 13px; }
+  .tv-window-item strong { font-size: 22px; }
+  .tv-progress-track { height: 20px; }
+  .tv-running-value { font-size: 46px; }
+  .tv-remaining-value { font-size: 48px; }
+  .tv-remaining-value.open { font-size: 28px; }
+  .tv-remaining-value.paused, .tv-remaining-value.timeover { font-size: 34px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-display-root *, .tv-display-root *::before, .tv-display-root *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Very narrow public displays use a single clear timer column. This prevents
+   the running value and status from competing for the same small horizontal
+   space while preserving visible start and end times. */
+@media (max-width: 430px) {
+  .tv-mobile-display .tv-session-row {
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(60px, auto) auto auto;
+    gap: 9px 10px;
+    padding: 15px 13px 14px;
+  }
+
+  .tv-mobile-display .col-running {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    align-items: flex-start;
+    justify-content: flex-end;
+  }
+
+  .tv-mobile-display .col-remaining {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    align-items: flex-start;
+    justify-content: flex-end;
+  }
+
+  .tv-mobile-display .col-progress {
+    grid-row: 5;
+  }
+
+  .tv-mobile-display .tv-session-window {
+    min-height: 70px;
+    gap: 7px;
+    padding: 10px;
+  }
+
+  .tv-mobile-display .tv-window-item strong {
+    font-size: clamp(15px, 4.5vw, 19px);
+  }
+
+  .tv-mobile-display .tv-running-value {
+    font-size: clamp(37px, 10.6vw, 47px);
+  }
+
+  .tv-mobile-display .tv-remaining-value {
+    font-size: clamp(23px, 6.8vw, 30px);
+  }
+
+  .tv-mobile-display .tv-remaining-value.timeover,
+  .tv-mobile-display .tv-remaining-value.paused {
+    font-size: clamp(15px, 4.5vw, 20px);
+  }
+}
+
+/* The standard reception board carries both clock values in one deliberate
+   start-to-end line. This keeps the scheduled window scannable from a
+   distance and prevents the two labels from looking like unrelated cards. */
+.tv-layout-board .tv-col-header,
+.tv-layout-board .tv-session-row {
+  grid-template-columns:
+    34px
+    minmax(110px, 1fr)
+    52px
+    minmax(250px, 1.7fr)
+    minmax(120px, 1.05fr)
+    minmax(130px, 1.1fr)
+    minmax(105px, 0.85fr);
+  column-gap: clamp(7px, 0.8vw, 14px);
+}
+
+.tv-layout-board .tv-session-window {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.tv-layout-board .tv-window-item {
+  flex: 0 0 auto;
+  align-items: baseline;
+  flex-direction: row;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.tv-layout-board .tv-window-item + .tv-window-item {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.tv-layout-board .tv-window-start::after {
+  flex: 0 0 auto;
+  color: #8494a1;
+  content: '→';
+  font-size: 13px;
+  font-weight: 800;
+  margin-left: 3px;
+}
+
+.tv-layout-board .tv-window-item span {
+  color: #8795a1;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.085em;
+}
+
+.tv-layout-board .tv-window-item strong {
+  color: #eef3f5;
+  font-size: clamp(13px, 0.95vw, 16px);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tv-layout-board .tv-window-item small {
+  display: none;
+}
+
+/* A phone in public-display mode intentionally preserves the separate start
+   and end columns. It is the clearest compact reading pattern at that width. */
+.tv-mobile-display.tv-layout-board .tv-session-window {
+  display: grid;
+  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7px;
+}
+
+.tv-mobile-display.tv-layout-board .tv-window-item {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tv-mobile-display.tv-layout-board .tv-window-start::after {
+  display: none;
+}
+
+.tv-mobile-display.tv-layout-board .tv-window-item + .tv-window-item {
+  padding-left: 7px;
+  border-left: 1px solid var(--tv-soft-line);
+}
+
+/* ========================================================================
+   PHONE-ONLY PUBLIC BOARD
+   This intentionally does not share the desktop/tablet card grid. A handset
+   is a nearby operational screen, so it uses concise rows with every live
+   fact in one fixed reading order: setup, players, start, end, run, left,
+   then the full-width progress rail. Standard mode shows eight rows per page.
+   ======================================================================== */
+.tv-page-label-phone { display: none; }
+
+@media (max-width: 600px), (max-width: 950px) and (max-height: 520px) and (orientation: landscape) {
+  .tv-phone-display {
+    padding: clamp(4px, 1.2vh, 8px);
+    overflow: hidden;
+  }
+
+  .tv-phone-display .tv-header {
+    flex: 0 0 clamp(38px, 6.5vh, 48px);
+    min-height: clamp(38px, 6.5vh, 48px);
+    gap: 6px;
+    padding: 0 clamp(6px, 2vw, 10px);
+    margin-bottom: clamp(4px, 0.8vh, 6px);
+    border-radius: 10px;
+  }
+
+  .tv-phone-display .tv-brand {
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .tv-phone-display .tv-brand-icon {
+    width: clamp(24px, 4.5vh, 28px);
+    height: clamp(24px, 4.5vh, 28px);
+    border-radius: 7px;
+  }
+
+  .tv-phone-display .tv-brand-icon svg {
+    width: clamp(14px, 2.5vh, 16px);
+    height: clamp(14px, 2.5vh, 16px);
+  }
+
+  .tv-phone-display .tv-brand-title {
+    font-size: clamp(11px, 3.4vw, 14px);
+    letter-spacing: 0.055em;
+  }
+
+  .tv-phone-display .tv-brand-text::after,
+  .tv-phone-display .tv-header-center,
+  .tv-phone-display .tv-date-pill {
+    display: none;
+  }
+
+  .tv-phone-display .tv-header-right {
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .tv-phone-display .tv-meta-pill,
+  .tv-phone-display .tv-paging-pill {
+    min-height: clamp(24px, 4.2vh, 28px);
+    padding: 0 clamp(4px, 1.5vw, 6px);
+    border-radius: 7px;
+  }
+
+  .tv-phone-display .tv-meta-pill svg,
+  .tv-phone-display .tv-paging-pill svg {
+    width: 11px;
+    height: 11px;
+  }
+
+  .tv-phone-display .tv-clock-digits {
+    font-size: clamp(9px, 2.6vw, 11px);
+  }
+
+  .tv-phone-display .tv-paging-pill { font-size: clamp(8px, 2.4vw, 9.5px); }
+  .tv-phone-display .tv-page-label-wide { display: none; }
+  .tv-phone-display .tv-page-label-phone { display: inline; }
+
+  /* Scoreboard frame: fills the available height under header without page scrolling */
+  .tv-phone-scoreboard {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: clamp(4px, 0.9vh, 8px);
+    overflow: hidden;
+  }
+
+  /* ------------------------------------------------------------------------
+     1. STANDARD BOARD MODE (6 compact rows in portrait, 5 in landscape)
+     ------------------------------------------------------------------------ */
+  .tv-phone-session-row {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 0;
+    flex: 1 1 0;
+    overflow: hidden;
+    box-sizing: border-box;
+    border: 1px solid var(--tv-soft-line);
+    border-left: 3.5px solid #8fa8bf;
+    border-radius: 9px;
+    background: linear-gradient(145deg, rgba(28, 35, 45, 0.96), rgba(18, 24, 32, 0.92));
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+    animation: tvRowIn 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .tv-phone-session-row.tv-row-paused { border-left-color: var(--tv-amber); }
+  .tv-phone-session-row.tv-row-timeover { border-left-color: var(--tv-clay); }
+  .tv-phone-session-row.tv-row-endingsoon { border-left-color: var(--tv-indigo); }
+
+  /* Mobile Portrait Board Row */
+  .tv-phone-row-portrait {
+    padding: clamp(4px, 0.8vh, 7px) clamp(7px, 2vw, 11px);
+    gap: clamp(2px, 0.4vh, 4px);
+  }
+
+  .tv-phone-row-1 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    line-height: 1;
+  }
+
+  .tv-phone-row-1-setup {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .tv-phone-setup-name {
+    overflow: hidden;
+    color: #f8fafc;
+    font-size: clamp(12px, 3.4vw, 15px);
+    font-weight: 850;
+    letter-spacing: -0.025em;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .tv-phone-row-1-badges {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .tv-phone-index {
+    flex: 0 0 auto;
+    color: #8fa2b3;
+    background: rgba(5, 7, 10, 0.35);
+    padding: 1.5px 5px;
+    border-radius: 4px;
+    border: 1px solid rgba(236, 241, 247, 0.1);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    font-size: clamp(8.5px, 2.3vw, 10px);
+    font-weight: 850;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tv-phone-players {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 19px;
+    padding: 0 5px;
+    border: 1px solid rgba(236, 241, 247, 0.16);
+    border-radius: 5px;
+    color: #cbd5e1;
+    background: rgba(5, 7, 10, 0.3);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 850;
+    text-align: center;
+    box-sizing: border-box;
+    flex-shrink: 0;
+  }
+
+  .tv-phone-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(236, 241, 247, 0.16);
+    background: rgba(6, 9, 13, 0.4);
+    color: #cfdbe3;
+    font-size: 9px;
+    font-weight: 850;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+
+  .tv-phone-status-dot {
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #38bdf8;
+    box-shadow: 0 0 5px #38bdf8;
+    animation: tvDotPulse 2s ease infinite;
+    will-change: transform, opacity;
+  }
+
+  @keyframes tvDotPulse {
+    0%, 100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.5;
+      transform: scale(1.2);
+    }
+  }
+
+  .tv-phone-status-pill.tv-row-timeover {
+    border-color: rgba(239, 68, 68, 0.45);
+    background: rgba(239, 68, 68, 0.16);
+    color: #fca5a5;
+  }
+  .tv-phone-status-pill.tv-row-timeover .tv-phone-status-dot {
+    background: #ef4444;
+    box-shadow: 0 0 5px #ef4444;
+  }
+
+  .tv-phone-status-pill.tv-row-paused {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.16);
+    color: #fde68a;
+  }
+  .tv-phone-status-pill.tv-row-paused .tv-phone-status-dot {
+    background: #f59e0b;
+    box-shadow: 0 0 5px #f59e0b;
+  }
+
+  .tv-phone-status-pill.tv-row-endingsoon {
+    border-color: rgba(168, 85, 247, 0.45);
+    background: rgba(168, 85, 247, 0.16);
+    color: #e9d5ff;
+  }
+  .tv-phone-status-pill.tv-row-endingsoon .tv-phone-status-dot {
+    background: #c084fc;
+    box-shadow: 0 0 5px #c084fc;
+  }
+
+  @keyframes tvDotPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.85); }
+  }
+
+  /* Board Row 2: WINDOW STRIP (Start Time → End Time) */
+  .tv-phone-row-2-window,
+  .tv-phone-row-3-window {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1.5px 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    line-height: 1;
+  }
+
+  /* Board Row 3: DUAL HERO TIMERS (RUNNING & REMAINING) — EXTRA LARGE TEXT */
+  .tv-phone-row-3-timers,
+  .tv-phone-row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+    line-height: 1.1;
+  }
+
+  .tv-phone-row-2-item {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5px;
+    min-width: 0;
+    background: rgba(5, 7, 10, 0.28);
+    padding: 2.5px 7px;
+    border-radius: 6px;
+    border: 1px solid rgba(236, 241, 247, 0.06);
+  }
+
+  .tv-phone-row-2-item small {
+    overflow: hidden;
+    color: #7b8e9f;
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .tv-phone-timer-val {
+    overflow: hidden;
+    color: #f1f5f9;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    font-size: clamp(14px, 3.8vw, 17px);
+    font-weight: 850;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.03em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 1.1;
+  }
+
+  .tv-phone-running-val { color: #f8fafc; }
+  .tv-phone-digits { color: #38bdf8; }
+  .tv-phone-digits.tv-row-timeover { color: #f87171 !important; text-shadow: 0 0 8px rgba(248, 113, 113, 0.3); }
+  .tv-phone-digits.tv-row-paused { color: #fbbf24 !important; }
+  .tv-phone-digits.tv-row-endingsoon { color: #c084fc !important; }
+
+  .tv-phone-board-window-tag {
+    font-size: 7.5px;
+    font-weight: 850;
+    color: #64748b;
+    letter-spacing: 0.08em;
+  }
+
+  .tv-phone-window-val {
+    overflow: hidden;
+    color: #94a3b8;
+    font-size: clamp(10px, 2.7vw, 12px);
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Progress Bar with indicator knob on mobile */
+  .tv-phone-progress-wrap {
+    width: 100%;
+    padding: 2px 0 1px;
+  }
+
+  .tv-phone-progress {
+    position: relative;
+    width: 100%;
+    height: 6px;
+    overflow: visible;
+    border: 1px solid rgba(236, 241, 247, 0.2);
+    border-radius: 4px;
+    box-sizing: border-box;
+    background:
+      repeating-linear-gradient(90deg, rgba(236, 241, 247, 0.12) 0 1px, transparent 1px 10%),
+      rgba(3, 5, 8, 0.65);
+  }
+
+  .tv-phone-progress > span {
+    position: relative;
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    transition: width 0.85s linear;
+  }
+
+  .tv-phone-progress > span::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    right: -3px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 0 5px rgba(255, 255, 255, 0.9), 0 0 0 1.5px rgba(17, 22, 21, 0.6);
+    transform: translateY(-50%);
+  }
+
+  .tv-row-timeover .tv-phone-progress > span::after {
+    display: none;
+  }
+
+  /* ------------------------------------------------------------------------
+     2. FINTECH PASS CARDS: SPOTLIGHT, SMART & FOCUS (LARGER)
+     Inspired by Samsung Wallet, Google Pay, BHIM & Paytm Passbook Cards
+     ------------------------------------------------------------------------ */
+  .tv-phone-spotlight,
+  .tv-phone-smart {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(4px, 0.8vh, 7px);
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .tv-phone-focus {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(8px, 1.6vh, 14px);
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .tv-phone-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 0;
+    flex: 1 1 0;
+    padding: clamp(6px, 1vh, 10px) clamp(8px, 2.4vw, 13px);
+    overflow: hidden;
+    box-sizing: border-box;
+    border: 1px solid rgba(236, 241, 247, 0.12);
+    border-left: 4px solid #8fa8bf;
+    border-radius: 11px;
+    background: linear-gradient(155deg, rgba(32, 40, 52, 0.96), rgba(16, 22, 30, 0.94));
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    animation: tvRowIn 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .tv-phone-card.tv-row-paused { border-left-color: var(--tv-amber); }
+  .tv-phone-card.tv-row-timeover { border-left-color: var(--tv-clay); }
+  .tv-phone-card.tv-row-endingsoon { border-left-color: var(--tv-indigo); }
+
+  /* Card Header */
+  .tv-phone-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
+    gap: 8px;
+    line-height: 1;
+  }
+
+  .tv-phone-card-station {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .tv-phone-card-setup {
+    overflow: hidden;
+    color: #f8fafc;
+    font-size: clamp(12.5px, 3.6vw, 15.5px);
+    font-weight: 850;
+    letter-spacing: -0.025em;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .tv-phone-card-header-tags {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  /* Dual-Gauge Hero Timers (Samsung Wallet / GPay Amount & Balance Wells) */
+  .tv-phone-card-hero {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 0;
+    min-width: 0;
+  }
+
+  .tv-phone-hero-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5px;
+    min-width: 0;
+    padding: clamp(3px, 0.6vh, 6px) clamp(6px, 1.6vw, 9px);
+    border-radius: 7px;
+    background: rgba(5, 7, 10, 0.36);
+    border: 1px solid rgba(236, 241, 247, 0.08);
+    box-sizing: border-box;
+  }
+
+  .tv-phone-hero-divider {
+    width: 1px;
+    height: 55%;
+    background: rgba(236, 241, 247, 0.1);
+  }
+
+  .tv-phone-hero-caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    color: #7d90a1;
+    font-size: clamp(7.5px, 2vw, 9px);
+    font-weight: 800;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+  }
+
+  .tv-phone-hero-caption small {
+    font-size: clamp(6.5px, 1.7vw, 7.5px);
+    color: #64748b;
+    font-weight: 750;
+  }
+
+  /* Extra Large Digits for Both Running and Remaining Time */
+  .tv-phone-hero-digits {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    font-size: clamp(17px, 4.8vw, 22px);
+    font-weight: 850;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.04em;
+    line-height: 1.08;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tv-phone-running-digits { color: #f8fafc; }
+  .tv-phone-remaining-digits { color: #38bdf8; }
+  .tv-phone-remaining-digits.tv-row-timeover { color: #f87171 !important; text-shadow: 0 0 8px rgba(248, 113, 113, 0.35); }
+  .tv-phone-remaining-digits.tv-row-paused { color: #fbbf24 !important; }
+  .tv-phone-remaining-digits.tv-row-endingsoon { color: #c084fc !important; }
+
+  /* Timing Window Strip (Start Time → End Time) */
+  .tv-phone-card-window-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: clamp(2.5px, 0.5vh, 5px) clamp(7px, 1.8vw, 10px);
+    border-radius: 6px;
+    background: rgba(5, 7, 10, 0.42);
+    border: 1px solid rgba(236, 241, 247, 0.07);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    box-sizing: border-box;
+  }
+
+  .tv-phone-window-pill {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .tv-phone-window-label {
+    color: #64748b;
+    font-size: clamp(7.5px, 2vw, 8.5px);
+    font-weight: 850;
+    letter-spacing: 0.07em;
+  }
+
+  .tv-phone-window-time {
+    color: #cbd5e1;
+    font-size: clamp(10.5px, 2.8vw, 12px);
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+
+  .tv-phone-window-arrow {
+    color: #64748b;
+    font-size: 11px;
+    font-weight: 850;
+  }
+
+  /* ------------------------------------------------------------------------
+     FOCUS MODE (LARGER TIMER BOARD): 2 cards fill height completely
+     ------------------------------------------------------------------------ */
+  .tv-phone-focus .tv-phone-card,
+  .tv-phone-card-focus {
+    padding: clamp(12px, 2.2vh, 18px) clamp(12px, 3.2vw, 18px);
+    border-radius: 14px;
+    gap: clamp(8px, 1.4vh, 14px);
+  }
+
+  .tv-phone-focus .tv-phone-card-setup,
+  .tv-phone-card-focus .tv-phone-card-setup {
+    font-size: clamp(15px, 4.4vw, 19px);
+  }
+
+  .tv-phone-focus .tv-phone-hero-cell,
+  .tv-phone-card-focus .tv-phone-hero-cell {
+    padding: clamp(8px, 1.4vh, 12px) clamp(10px, 2.4vw, 14px);
+    border-radius: 9px;
+  }
+
+  .tv-phone-focus .tv-phone-hero-digits,
+  .tv-phone-card-focus .tv-phone-hero-digits {
+    font-size: clamp(24px, 6.8vw, 32px);
+    line-height: 1.05;
+  }
+
+  .tv-phone-focus .tv-phone-hero-caption,
+  .tv-phone-card-focus .tv-phone-hero-caption {
+    font-size: clamp(9px, 2.5vw, 11px);
+  }
+
+  .tv-phone-focus .tv-phone-card-window-strip,
+  .tv-phone-card-focus .tv-phone-card-window-strip {
+    padding: clamp(5px, 1vh, 8px) clamp(10px, 2.4vw, 14px);
+  }
+
+  .tv-phone-focus .tv-phone-window-time,
+  .tv-phone-card-focus .tv-phone-window-time {
+    font-size: clamp(12px, 3.2vw, 14px);
+  }
+
+  .tv-phone-focus .tv-phone-progress,
+  .tv-phone-card-focus .tv-phone-progress {
+    height: 7px;
+  }
+
+  /* Large Timer Focus Mode Hero (Dedicated Big Digits) */
+  .tv-phone-focus-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: clamp(8px, 1.8vh, 16px) 10px;
+    border-radius: 10px;
+    background: rgba(5, 7, 10, 0.45);
+    border: 1px solid rgba(236, 241, 247, 0.09);
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .tv-phone-focus-hero-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: clamp(9px, 2.4vw, 11px);
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: #7d90a1;
+    text-transform: uppercase;
+  }
+
+  .tv-phone-focus-hero-label small {
+    font-size: clamp(7.5px, 2vw, 9px);
+    color: #64748b;
+    font-weight: 750;
+  }
+
+  .tv-phone-focus-big-digits {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    font-size: clamp(28px, 7.5vw, 42px);
+    font-weight: 900;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    color: #38bdf8;
+  }
+
+  .tv-phone-focus-big-digits.tv-row-timeover {
+    color: #f87171 !important;
+    text-shadow: 0 0 12px rgba(248, 113, 113, 0.4);
+  }
+
+  .tv-phone-focus-big-digits.tv-row-paused {
+    color: #fbbf24 !important;
+  }
+
+  .tv-phone-focus-big-digits.tv-row-endingsoon {
+    color: #c084fc !important;
+  }
+
+  /* Large Timer Meta Row (Running Time & Status) */
+  .tv-phone-focus-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: clamp(4px, 0.8vh, 7px) clamp(8px, 2vw, 12px);
+    border-radius: 7px;
+    background: rgba(5, 7, 10, 0.3);
+    border: 1px solid rgba(236, 241, 247, 0.06);
+  }
+
+  .tv-phone-focus-meta-item {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .tv-phone-focus-meta-item small {
+    font-size: clamp(7.5px, 2vw, 9px);
+    font-weight: 800;
+    color: #64748b;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .tv-phone-focus-meta-item b {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    font-size: clamp(12px, 3vw, 14px);
+    font-weight: 850;
+    font-variant-numeric: tabular-nums;
+    color: #f8fafc;
+  }
+}
+
+@media (max-width: 950px) and (max-height: 520px) and (orientation: landscape),
+       (max-width: 950px) and (max-height: 520px) and (min-aspect-ratio: 1/1) {
+  .tv-phone-display {
+    padding: 4px 6px;
+  }
+
+  .tv-phone-display .tv-header {
+    flex: 0 0 34px;
+    min-height: 34px;
+    margin-bottom: 3px;
+    padding: 0 8px;
+  }
+
+  .tv-phone-display .tv-brand-title {
+    font-size: 12px;
+  }
+
+  /* Standard Board in landscape: 5 rows stacked */
+  .tv-phone-board {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    overflow: hidden;
+  }
+
+  .tv-phone-board .tv-phone-session-row {
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 3px 8px;
+    border-radius: 6px;
+  }
+
+  .tv-phone-landscape-row-inner {
+    display: grid;
+    grid-template-columns: minmax(110px, 1.2fr) 28px minmax(140px, 1.4fr) minmax(90px, 1.1fr) minmax(90px, 1.1fr) auto;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .tv-phone-landscape-col-setup {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .tv-phone-landscape-col-setup strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: #f8fafc;
+  }
+
+  .tv-phone-landscape-col-window small,
+  .tv-phone-landscape-col-run small,
+  .tv-phone-landscape-col-remain small {
+    display: block;
+    font-size: 7px;
+    color: #718292;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .tv-phone-landscape-col-window b {
+    font-size: 10px;
+    color: #cbd5e1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tv-phone-landscape-col-run b,
+  .tv-phone-landscape-col-remain b {
+    font-size: 13.5px;
+    font-weight: 850;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Roboto Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tv-phone-landscape-col-run b { color: #f8fafc; }
+  .tv-phone-landscape-col-remain b { color: #38bdf8; }
+
+  /* Premium Spotlight in landscape: 2 cards side-by-side filling height */
+  .tv-phone-spotlight {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    gap: 6px;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  /* Smart display in landscape: 4 slots in 2x2 grid */
+  .tv-phone-smart {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  /* Focus mode in landscape: 2 COLUMNS side-by-side */
+  .tv-phone-focus {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    gap: 6px;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .tv-phone-spotlight .tv-phone-card,
+  .tv-phone-smart .tv-phone-card,
+  .tv-phone-focus .tv-phone-card {
+    flex: 1 1 0;
+    min-height: 0;
+    height: 100%;
+    padding: 5px 9px;
+    border-radius: 8px;
+    gap: 3px;
+  }
+
+  .tv-phone-focus .tv-phone-focus-hero {
+    padding: clamp(3px, 1vh, 6px) 6px;
+    gap: 1px;
+  }
+
+  .tv-phone-focus .tv-phone-focus-hero-label {
+    font-size: 9px;
+  }
+
+  .tv-phone-focus .tv-phone-focus-big-digits {
+    font-size: clamp(20px, 4.8vw, 28px);
+  }
+
+  .tv-phone-focus .tv-phone-focus-meta-row {
+    padding: 2px 6px;
+  }
+
+  .tv-phone-focus .tv-phone-focus-meta-item b {
+    font-size: 11px;
+  }
+
+  .tv-phone-spotlight .tv-phone-card-setup,
+  .tv-phone-smart .tv-phone-card-setup,
+  .tv-phone-focus .tv-phone-card-setup {
+    font-size: 12px;
+  }
+
+  .tv-phone-spotlight .tv-phone-card-hero,
+  .tv-phone-smart .tv-phone-card-hero,
+  .tv-phone-focus .tv-phone-card-hero {
+    padding: 1px 0;
+  }
+
+  .tv-phone-spotlight .tv-phone-hero-digits,
+  .tv-phone-smart .tv-phone-hero-digits,
+  .tv-phone-focus .tv-phone-hero-digits {
+    font-size: 17px;
+  }
+
+  .tv-phone-spotlight .tv-phone-card-window-strip,
+  .tv-phone-smart .tv-phone-card-window-strip,
+  .tv-phone-focus .tv-phone-card-window-strip {
+    padding: 2px 6px;
+  }
+
+  .tv-phone-spotlight .tv-phone-window-time,
+  .tv-phone-smart .tv-phone-window-time,
+  .tv-phone-focus .tv-phone-window-time {
+    font-size: 10px;
+  }
+
+  .tv-phone-spotlight .tv-phone-progress,
+  .tv-phone-smart .tv-phone-progress,
+  .tv-phone-focus .tv-phone-progress {
+    height: 5px;
+  }
+
+  .tv-alert-overlay-card {
+    width: min(480px, 92vw);
+    max-height: calc(100dvh - 16px);
+    padding: 12px 16px;
+  }
+
+  .tv-alert-icon-wrap {
+    width: 40px;
+    height: 40px;
+    margin-bottom: 6px;
+    border-radius: 10px;
+  }
+
+  .tv-alert-icon-wrap svg { width: 22px; height: 22px; }
+  .tv-alert-title { margin: 4px 0 8px; font-size: clamp(18px, 4vw, 24px); }
+  .tv-alert-setups-grid { margin-bottom: 8px; }
+  .tv-alert-instruction { margin-top: 4px; }
+  .tv-alert-timer-bar { margin-top: 8px; }
+}
+
+
+/* Smart Display Panel Desktop (4 cards in 2x2 grid) */
+.tv-desktop-smart-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, 1vh, 14px);
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.tv-spotlight-mode-smart {
+  border-left: 5px solid #8fa8bf;
+}
+
+.tv-layout-smart .tv-scoreboard-container {
+  padding: 0;
+}
+
+/* ========================================================================== 
+   TV HARDWARE & RESOLUTION ADAPTIVE OPTIMIZATIONS
+   Ensures 100% viewport fit with zero scroll, zero bottom cutoff, and
+   optimal typography across 720p, 768p, 1080p, and 4K TV screens.
+   ========================================================================== */
+
+/* Compact TV Displays: 720p (1280x720) and 768p (1366x768) */
+@media (min-width: 951px) and (max-height: 800px) {
+  .tv-display-root {
+    --tv-header-h: 52px;
+    --tv-header-mb: 6px;
+    --tv-pad-v: 8px;
+    --tv-pad-h: 14px;
+  }
+
+  .tv-header {
+    padding: 0 14px;
+    border-radius: 12px;
+  }
+
+  .tv-brand {
+    min-width: 200px;
+    gap: 8px;
+  }
+
+  .tv-brand-icon {
+    width: 32px;
+    height: 32px;
+  }
+
+  .tv-brand-title {
+    font-size: 15px;
+  }
+
+  .tv-brand-text::after {
+    font-size: 8.5px;
+    margin-top: 2px;
+  }
+
+  .tv-scoreboard-table {
+    padding: 6px 10px 8px;
+    border-radius: 14px;
+  }
+
+  .tv-col-header {
+    flex: 0 0 28px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0 10px;
+  }
+
+  .tv-header-cell {
+    font-size: 8px;
+  }
+
+  .tv-scoreboard-rows {
+    gap: 4px;
+    padding-top: 4px;
+  }
+
+  .tv-session-row {
+    padding: 0 10px;
+    border-radius: 7px;
+  }
+
+  .tv-setup-title {
+    font-size: 14px;
+  }
+
+  .tv-players-pill {
+    min-width: 32px;
+    height: 20px;
+    font-size: 10px;
+  }
+
+  .tv-running-value,
+  .tv-remaining-value {
+    font-size: 18px;
+  }
+
+  .tv-session-window {
+    padding: 2px 5px;
+    gap: 4px;
+  }
+
+  .tv-window-item strong {
+    font-size: 11px;
+  }
+}
+
+/* 4K & Ultra-Large Commercial TVs: 3840x2160, 2560x1440 */
+@media (min-width: 2200px) and (min-height: 1200px) {
+  .tv-display-root {
+    --tv-header-h: 96px;
+    --tv-header-mb: 18px;
+    --tv-pad-v: 28px;
+    --tv-pad-h: 42px;
+  }
+
+  .tv-header {
+    border-radius: 24px;
+    padding: 0 32px;
+  }
+
+  .tv-brand-title {
+    font-size: 28px;
+  }
+
+  .tv-brand-text::after {
+    font-size: 13px;
+    margin-top: 6px;
+  }
+
+  .tv-brand-icon {
+    width: 56px;
+    height: 56px;
+  }
+
+  .tv-scoreboard-table {
+    padding: 16px 24px 22px;
+    border-radius: 26px;
+  }
+
+  .tv-col-header {
+    flex: 0 0 54px;
+    height: 54px;
+    min-height: 54px;
+    padding: 0 24px;
+  }
+
+  .tv-header-cell {
+    font-size: 13px;
+  }
+
+  .tv-scoreboard-rows {
+    gap: 12px;
+    padding-top: 12px;
+  }
+
+  .tv-session-row {
+    padding: 0 24px;
+    border-radius: 16px;
+  }
+
+  .tv-setup-title {
+    font-size: 32px;
+  }
+
+  .tv-players-pill {
+    min-width: 58px;
+    height: 38px;
+    font-size: 17px;
+  }
+
+  .tv-running-value,
+  .tv-remaining-value {
+    font-size: 44px;
+  }
+
+  .tv-window-item strong {
+    font-size: 20px;
+  }
+
+  .tv-window-item span {
+    font-size: 11px;
+  }
+
+  .tv-progress-track {
+    height: 18px;
+  }
+}

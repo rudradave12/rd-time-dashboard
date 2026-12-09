@@ -1,0 +1,98 @@
+import express, { Express } from 'express';
+import cors from 'cors';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import { healthRouter } from './routes/health.js';
+import { dashboardRouter } from './routes/dashboard.js';
+import { pricingRouter } from './routes/pricing.js';
+import { sessionsRouter } from './routes/sessions.js';
+import { bookingsRouter } from './routes/bookings.js';
+import { displayRouter } from './routes/display.js';
+import { historyRouter } from './routes/history.js';
+import { conflictsRouter } from './routes/conflicts.js';
+import { syncRouter } from './routes/sync.js';
+import { authRouter } from './routes/auth.js';
+import { publicDisplayRouter } from './routes/publicDisplay.js';
+import { requireDashboardAccess } from './middleware/dashboardAccess.js';
+import { config } from './config/index.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export function createApp(): Express {
+  const app = express();
+
+  // Cloudflare Tunnel terminates public HTTPS at Cloudflare and forwards a
+  // trusted request to this local service. Keep this disabled for normal LAN
+  // operation so clients cannot spoof proxy headers on the shop network.
+  if (config.trustedProxy) {
+    app.set('trust proxy', 1);
+  }
+
+  // Middleware
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (config.tls.enabled) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+  app.use(cors({
+    origin: config.allowedOrigins.length > 0 ? config.allowedOrigins : false,
+    credentials: false,
+  }));
+  app.use(express.json({ limit: '256kb' }));
+  app.use(express.urlencoded({ extended: true }));
+
+  // API Routes
+  // Health stays public so hosting platforms can reliably monitor the service.
+  app.use('/api', healthRouter);
+  app.use('/api/auth', authRouter);
+  // TV display reads remain public; all booking and configuration writes still
+  // pass through Firebase or the legacy server-side protection below.
+  app.use('/api', publicDisplayRouter);
+  app.use('/api', requireDashboardAccess);
+  app.use('/api/dashboard', dashboardRouter);
+  app.use('/api/pricing', pricingRouter);
+  app.use('/api/sessions', sessionsRouter);
+  app.use('/api/bookings', bookingsRouter);
+  app.use('/api/display', displayRouter);
+  app.use('/api/history', historyRouter);
+  app.use('/api/conflicts', conflictsRouter);
+  app.use('/api/sync', syncRouter);
+
+  // Serve static client bundle if available (allows tablet/phone direct access on port 3001)
+  const clientDistPath = path.resolve(__dirname, '../../client/dist');
+  if (fs.existsSync(clientDistPath)) {
+    app.use(express.static(clientDistPath));
+
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api')) {
+        return next();
+      }
+      res.sendFile(path.join(clientDistPath, 'index.html'));
+    });
+  } else {
+    // Root endpoint fallback info if client dist is not yet built
+    app.get('/', (_req, res) => {
+      res.json({
+        name: 'RD DASHBOARD LOCAL SERVER',
+        status: 'running',
+        endpoints: {
+          health: '/api/health',
+          dashboardSummary: '/api/dashboard/summary',
+          setups: '/api/dashboard/setups',
+          pricing: '/api/pricing',
+          activeSessions: '/api/sessions/active',
+        },
+      });
+    });
+  }
+
+  return app;
+}

@@ -1,0 +1,33 @@
+{
+  "name": "rd-dashboard-web-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RD Dashboard Web App — cloud-first Game Zone booking and live session management system",
+  "workspaces": [
+    "shared",
+    "database",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "npm run dev:client",
+    "dev:legacy": "concurrently -k -n \"SERVER,CLIENT\" -c \"cyan.bold,magenta.bold\" \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "npm --workspace=@rd-dashboard/server run dev",
+    "dev:client": "npm --workspace=@rd-dashboard/client run dev",
+    "build": "npm --workspace=@rd-dashboard/shared run build && npm --workspace=@rd-dashboard/client run build",
+    "build:legacy": "npm --workspace=@rd-dashboard/shared run build && npm --workspace=@rd-dashboard/database run build && npm --workspace=@rd-dashboard/server run build && npm --workspace=@rd-dashboard/client run build",
+    "build:shared": "npm --workspace=@rd-dashboard/shared run build",
+    "build:database": "npm --workspace=@rd-dashboard/database run build",
+    "build:server": "npm --workspace=@rd-dashboard/server run build",
+    "build:client": "npm --workspace=@rd-dashboard/client run build",
+    "preview": "npm --workspace=@rd-dashboard/client run preview",
+    "test": "node scripts/test-production-readiness.mjs && node scripts/test-time-presentation.cjs && node scripts/test-midnight-and-operations-boundary.mjs && node scripts/test-session-availability-and-state.mjs && node scripts/test-mobile-responsive-hardening.mjs",
+    "start:legacy": "npm --workspace=@rd-dashboard/server run start"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "^2.116.0",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "wrangler": "^4.131.2"
+  }
+}

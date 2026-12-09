@@ -1,0 +1,5 @@
+# Cloudflare Pages reads the static Vite output from this directory.
+# No Worker, Tunnel, local Node server, or SQLite volume is part of production.
+name = "rd-dashboard-web"
+pages_build_output_dir = "client/dist"
+compatibility_date = "2026-09-15"

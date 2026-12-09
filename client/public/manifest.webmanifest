@@ -1,0 +1,19 @@
+{
+  "name": "RD Game Zone Dashboard",
+  "short_name": "RD Dashboard",
+  "description": "Live game-zone bookings and sessions for RD Game Zone.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090b0e",
+  "theme_color": "#11151b",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
