@@ -13,12 +13,13 @@ import {
   ShieldCheck,
   Smartphone,
   Tv,
+  Usb,
   Wifi,
 } from 'lucide-react';
 import { NavItem } from '../layout/Sidebar.tsx';
 import { SystemStatusState } from '../../hooks/useSystemStatus.ts';
 import { getOfflineQueueState, syncQueuedMutations } from '../../services/api.ts';
-import { printerService } from '../../services/printerService.ts';
+import { printerService, type DirectPrinterKind } from '../../services/printerService.ts';
 
 interface SettingsViewProps {
   onNavigate: (view: NavItem) => void;
@@ -95,16 +96,36 @@ export function SettingsView({ onNavigate, systemStatus }: SettingsViewProps) {
     setTimeout(() => setPrinterFeedback(null), 3000);
   };
 
-  const handleConnectBluetooth = async () => {
-    setPrinterFeedback({ type: 'info', text: 'Requesting Bluetooth device...' });
-    const res = await printerService.connectBluetooth();
-    setPrinterStatus(printerService.getStatus());
+  const printerCaps = printerService.getCapabilities();
+
+  // Reopen a previously chosen printer after a page reload, without any popup.
+  useEffect(() => {
+    void printerService.reconnect().then(() => setPrinterStatus(printerService.getStatus()));
+  }, []);
+
+  const handleConnectPrinter = async (kind: DirectPrinterKind) => {
+    setPrinterFeedback({ type: 'info', text: 'Pick your printer in the browser popup...' });
+    const res = kind === 'ble'
+      ? await printerService.connectBluetooth()
+      : kind === 'serial'
+      ? await printerService.connectSerial()
+      : await printerService.connectUsb();
+    const status = printerService.getStatus();
+    setPrinterStatus(status);
     if (res.success) {
-      setPrinterFeedback({ type: 'success', text: 'KP206B-UB Bluetooth connected successfully.' });
+      setPrinterFeedback({ type: 'success', text: `Printer connected: ${status.deviceName}. Press "Test Print" to check it.` });
+      setTimeout(() => setPrinterFeedback(null), 5000);
     } else {
+      // Errors stay visible: they carry the instructions for fixing the connection.
       setPrinterFeedback({ type: 'error', text: res.error || 'Connection failed.' });
     }
-    setTimeout(() => setPrinterFeedback(null), 4000);
+  };
+
+  const handleDisconnectPrinter = async () => {
+    await printerService.disconnect();
+    setPrinterStatus(printerService.getStatus());
+    setPrinterFeedback({ type: 'info', text: 'Printer disconnected.' });
+    setTimeout(() => setPrinterFeedback(null), 3000);
   };
 
   const handleTestNetworkConnection = async () => {
@@ -148,33 +169,23 @@ export function SettingsView({ onNavigate, systemStatus }: SettingsViewProps) {
     setTimeout(() => setPrinterFeedback(null), 3000);
   };
 
-  const handleTestPrint = () => {
-    const timestamp = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
-    const connLabel = connectionType === 'NETWORK'
-      ? `Network Wi-Fi (${networkIp}:${networkPort})`
-      : connectionType === 'BLUETOOTH'
-      ? (printerStatus.isConnected ? 'Bluetooth Connected' : 'Bluetooth (Not Connected)')
-      : connectionType === 'USB'
-      ? 'USB ESC/POS'
-      : 'Browser Universal 58mm';
-
-    const html = `
-      <div class="center bold large">RD GAME ZONE</div>
-      <div class="center">PRINTER HARDWARE TEST</div>
-      <div class="center">KP206B-UB 58mm ESC/POS</div>
-      <div class="double-divider"></div>
-      <div>Device: KP206B-UB</div>
-      <div>Paper: 58mm (32 chars)</div>
-      <div>Speed: 90mm/s</div>
-      <div>Connection: ${connLabel}</div>
-      ${connectionType === 'NETWORK' ? `<div>Network Target: ${networkIp}:${networkPort}</div>` : ''}
-      <div>Timestamp: ${timestamp}</div>
-      <div class="divider"></div>
-      <div class="center bold">TEST PRINT OK</div>
-    `;
-    printerService.printHtml58mm('KP206B-UB Hardware Test', html);
-    setPrinterFeedback({ type: 'success', text: 'Test print sent to printer.' });
-    setTimeout(() => setPrinterFeedback(null), 3000);
+  const handleTestPrint = async () => {
+    const isDirect = connectionType === 'BLUETOOTH' || connectionType === 'USB';
+    if (isDirect) setPrinterFeedback({ type: 'info', text: 'Sending test page to printer...' });
+    const printedDirectly = await printerService.printTestPage();
+    setPrinterStatus(printerService.getStatus());
+    if (!isDirect) {
+      setPrinterFeedback({ type: 'success', text: 'Test page sent to the system print dialog.' });
+      setTimeout(() => setPrinterFeedback(null), 3000);
+    } else if (printedDirectly) {
+      setPrinterFeedback({ type: 'success', text: 'Test page sent directly to the printer.' });
+      setTimeout(() => setPrinterFeedback(null), 4000);
+    } else {
+      setPrinterFeedback({
+        type: 'error',
+        text: `Direct print failed: ${printerService.getLastError() || 'unknown error'} The system print dialog was opened instead.`,
+      });
+    }
   };
 
   const retryQueuedChanges = async () => {
@@ -358,9 +369,9 @@ export function SettingsView({ onNavigate, systemStatus }: SettingsViewProps) {
                   {connectionType === 'NETWORK'
                     ? 'Wi-Fi / Network IP'
                     : connectionType === 'BLUETOOTH'
-                    ? 'Web Bluetooth'
+                    ? 'Bluetooth (BLE or paired Classic)'
                     : connectionType === 'USB'
-                    ? 'USB ESC/POS'
+                    ? 'USB Direct (WebUSB or COM port)'
                     : 'Universal Browser Print'}
                 </strong>
               </dd>
@@ -376,16 +387,16 @@ export function SettingsView({ onNavigate, systemStatus }: SettingsViewProps) {
                   ) : (
                     <span className="settings-inline-status" style={{ color: '#fbbf24' }}>● Configured ({networkIp}:{networkPort})</span>
                   )
-                ) : connectionType === 'BLUETOOTH' ? (
+                ) : connectionType === 'BLUETOOTH' || connectionType === 'USB' ? (
                   printerStatus.isConnected ? (
                     <span className="settings-inline-status is-online">● Connected ({printerStatus.deviceName})</span>
+                  ) : !printerCaps.secureContext ? (
+                    <span className="settings-inline-status" style={{ color: '#f87171' }}>Needs https:// or localhost</span>
                   ) : printerStatus.isSupported ? (
                     <span className="settings-inline-status" style={{ color: '#94a3b8' }}>● Disconnected</span>
                   ) : (
-                    <span className="settings-inline-status" style={{ color: '#64748b' }}>Not supported in this browser</span>
+                    <span className="settings-inline-status" style={{ color: '#64748b' }}>Not supported in this browser (use Chrome or Edge)</span>
                   )
-                ) : connectionType === 'USB' ? (
-                  <span className="settings-inline-status" style={{ color: '#94a3b8' }}>Ready (via WebUSB)</span>
                 ) : (
                   <span className="settings-inline-status is-online">● Always Ready (System 58mm)</span>
                 )}
@@ -500,20 +511,39 @@ export function SettingsView({ onNavigate, systemStatus }: SettingsViewProps) {
           )}
 
           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem', flexWrap: 'wrap' }}>
-            {connectionType === 'BLUETOOTH' && printerStatus.isSupported && !printerStatus.isConnected && (
-              <button
-                type="button"
-                className="btn btn-secondary compact"
-                onClick={handleConnectBluetooth}
-              >
+            {(connectionType === 'BLUETOOTH' || connectionType === 'USB') && printerStatus.isConnected && (
+              <button type="button" className="btn btn-secondary compact" onClick={() => void handleDisconnectPrinter()}>
+                <span>Disconnect</span>
+              </button>
+            )}
+            {connectionType === 'BLUETOOTH' && !printerStatus.isConnected && printerCaps.serial && (
+              <button type="button" className="btn btn-secondary compact" onClick={() => void handleConnectPrinter('serial')}>
                 <Bluetooth size={14} />
-                <span>Connect Bluetooth</span>
+                <span>Paired Bluetooth (Classic)</span>
+              </button>
+            )}
+            {connectionType === 'BLUETOOTH' && !printerStatus.isConnected && printerCaps.ble && (
+              <button type="button" className="btn btn-secondary compact" onClick={() => void handleConnectPrinter('ble')}>
+                <Bluetooth size={14} />
+                <span>Bluetooth LE</span>
+              </button>
+            )}
+            {connectionType === 'USB' && !printerStatus.isConnected && printerCaps.usb && (
+              <button type="button" className="btn btn-secondary compact" onClick={() => void handleConnectPrinter('usb')}>
+                <Usb size={14} />
+                <span>Connect USB</span>
+              </button>
+            )}
+            {connectionType === 'USB' && !printerStatus.isConnected && printerCaps.serial && (
+              <button type="button" className="btn btn-secondary compact" onClick={() => void handleConnectPrinter('serial')}>
+                <Usb size={14} />
+                <span>USB Serial (COM port)</span>
               </button>
             )}
             <button
               type="button"
               className="btn btn-primary compact"
-              onClick={handleTestPrint}
+              onClick={() => void handleTestPrint()}
             >
               <Printer size={14} />
               <span>Test Print (58mm)</span>
@@ -521,7 +551,12 @@ export function SettingsView({ onNavigate, systemStatus }: SettingsViewProps) {
           </div>
 
           <div className="settings-connection-note" style={{ marginTop: '0.85rem' }}>
-            <span>Supports direct ESC/POS via Network Wi-Fi (IP/Port 9100) or Web Bluetooth, with automatic 58mm system print roll fallback.</span>
+            <span>
+              Bluetooth Classic: pair the printer in your phone/PC Bluetooth settings first (PIN is usually 0000 or 1234), then tap
+              “Paired Bluetooth (Classic)”. Bluetooth LE printers connect straight from “Bluetooth LE”. USB on Windows: use
+              “Universal 58mm” with the printer driver installed. Direct printing needs Chrome or Edge on an https:// page; if it
+              fails, the 58mm system print dialog opens instead.
+            </span>
           </div>
         </article>
 
