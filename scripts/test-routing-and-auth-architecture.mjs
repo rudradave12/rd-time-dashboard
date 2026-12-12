@@ -44,6 +44,8 @@ runTest('isLegitimateAppRoute recognizes all authorized dashboard and public rou
   assert.equal(gateCode.includes("'dashboard'"), true);
   assert.equal(gateCode.includes("'active-sessions'"), true);
   assert.equal(gateCode.includes("'advanced-booking'"), true);
+  assert.equal(gateCode.includes("'pos-bills'"), true);
+  assert.equal(gateCode.includes("'pos'"), true);
   assert.equal(gateCode.includes("'/tv-display'"), true);
   assert.equal(gateCode.includes("'/display'"), true);
   assert.equal(gateCode.includes("'/login'"), true);

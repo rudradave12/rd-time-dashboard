@@ -7,12 +7,13 @@ import {
   LayoutDashboard, 
   PlayCircle,
   Radio,
+  Receipt,
   Settings, 
   Tv,
 } from 'lucide-react';
 import { RdBrandIcon } from '../common/RdBrandIcon.tsx';
 
-export type NavItem = 'dashboard' | 'sessions' | 'bookings' | 'operations' | 'availability' | 'conflicts' | 'history' | 'display' | 'settings';
+export type NavItem = 'dashboard' | 'sessions' | 'bookings' | 'operations' | 'availability' | 'conflicts' | 'history' | 'pos-bills' | 'display' | 'settings';
 
 interface SidebarProps {
   currentView: NavItem;
@@ -49,6 +50,7 @@ export function Sidebar({
       badgeVariant: 'danger'
     },
     { id: 'history', label: 'History', icon: History },
+    { id: 'pos-bills', label: 'POS Bills', icon: Receipt },
     { id: 'display', label: 'TV Display', icon: Tv },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];

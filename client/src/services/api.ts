@@ -1,5 +1,7 @@
 import type {
   BookingConflictRecord,
+  BookingFoodSelection,
+  BookingPaymentStatus,
   BookingRecord,
   ConflictEntity,
   CreateBookingDTO,
@@ -41,6 +43,11 @@ import { supabase } from './supabase.ts';
 import { isSessionActiveInOperatingDay } from '../utils/sessionTiming.ts';
 import { validateRegularDurationMinutes, getOperatingBusinessDateStr, isShopClosed } from '../utils/timeFormat.ts';
 import { checkSlotAvailability, checkExtensionAvailability } from '../utils/availabilityEngine.ts';
+import {
+  normalizeBookingFoodSelections,
+  parseAndValidateBookingAmountInput,
+  validateBookingFoodSelections,
+} from '../utils/bookingEnhancements.ts';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -57,6 +64,7 @@ interface OperationResult {
   queued?: boolean;
   session?: GameSession;
   booking?: BookingRecord;
+  bookings?: BookingRecord[];
   displayProfile?: DisplayProfile;
   conflictData?: unknown;
   message?: string;
@@ -305,6 +313,11 @@ function mapBooking(raw: JsonRecord, station?: PhysicalStationInfo): BookingReco
     tokenNumber: nullableNumber(raw.tokenNumber ?? raw.token_number) ?? undefined,
     tokenDisplay: nullableString(raw.tokenDisplay ?? raw.token_display) ?? undefined,
     businessDate: nullableString(raw.businessDate ?? raw.business_date) ?? undefined,
+    foodItems: normalizeBookingFoodSelections(raw.foodItems ?? raw.food_items),
+    paymentStatus: stringValue(raw.paymentStatus ?? raw.payment_status, 'UNPAID').toUpperCase() === 'PAID'
+      ? 'PAID'
+      : 'UNPAID',
+    paidAmountInr: nullableNumber(raw.paidAmountInr ?? raw.paid_amount_inr),
     createdAt: stringValue(raw.createdAt ?? raw.created_at ?? raw.scheduledStartTime ?? raw.scheduled_start_time),
     updatedAt: stringValue(raw.updatedAt ?? raw.updated_at ?? raw.scheduledStartTime ?? raw.scheduled_start_time),
   };
@@ -326,7 +339,7 @@ function mapDisplayProfile(raw: JsonRecord): DisplayProfile {
     // on a live display profile.
     layoutMode: rawLayoutMode === 'compact'
       ? 'spotlight'
-      : ['board', 'spotlight', 'focus'].includes(rawLayoutMode)
+      : ['board', 'spotlight', 'focus', 'smart'].includes(rawLayoutMode)
         ? rawLayoutMode as DisplayProfile['layoutMode']
         : 'board',
     updatedAt: stringValue(raw.updatedAt ?? raw.updated_at),
@@ -470,17 +483,31 @@ async function persistOperationResult(result: OperationResult): Promise<void> {
     }
     await cacheRecords('sessions', next as unknown as JsonRecord[]);
   }
-  if (result.booking) {
+  const updatedBookings = result.bookings?.length
+    ? result.bookings
+    : result.booking
+      ? [result.booking]
+      : [];
+  if (updatedBookings.length > 0) {
+    const updatedIds = new Set(updatedBookings.map((item) => item.id));
     const current = await readRecords<BookingRecord & JsonRecord>('bookings');
-    const next = current.filter((item) => item.id !== result.booking?.id);
-    if (result.booking.status === 'CANCELLED') {
+    const next = current.filter((item) => !updatedIds.has(item.id));
+    const cancelledItems = updatedBookings.filter((item) => item.status === 'CANCELLED');
+    if (cancelledItems.length > 0) {
+      const cancelledIds = new Set(cancelledItems.map((item) => item.id));
+      const cancelledRecordIds = new Set(cancelledItems.map((item) => `booking-${item.id}`));
       const historyItems = await readRecords<HistoryRecord & JsonRecord>('history');
-      const recordId = `booking-${result.booking.id}`;
-      const nextHistory = historyItems.filter((item) => item.id !== recordId && item.bookingId !== result.booking?.id);
-      nextHistory.unshift(historyRecordFromCancelledBooking(result.booking) as unknown as HistoryRecord & JsonRecord);
+      const nextHistory = historyItems.filter(
+        (item) => !cancelledRecordIds.has(item.id) && !(item.bookingId && cancelledIds.has(item.bookingId)),
+      );
+      for (const cancelled of cancelledItems) {
+        nextHistory.unshift(historyRecordFromCancelledBooking(cancelled) as unknown as HistoryRecord & JsonRecord);
+      }
       await cacheRecords('history', nextHistory as unknown as JsonRecord[]);
     }
-    next.push(result.booking as unknown as BookingRecord & JsonRecord);
+    for (const item of updatedBookings) {
+      next.push(item as unknown as BookingRecord & JsonRecord);
+    }
     await cacheRecords('bookings', next as unknown as JsonRecord[]);
   }
   if (result.displayProfile) await cacheDisplayProfile(result.displayProfile as unknown as JsonRecord);
@@ -505,10 +532,17 @@ function operationEntity(operation: string): OfflineMutation['entityType'] {
 }
 
 function mapOperationResult(raw: JsonRecord): OperationResult {
+  const mappedBookings = Array.isArray(raw.updatedBookings)
+    ? asRecords(raw.updatedBookings).map((item) => mapBooking(item))
+    : undefined;
+  const primaryBooking = raw.booking
+    ? mapBooking(asRecord(raw.booking))
+    : mappedBookings?.[0];
   return {
     ok: booleanValue(raw.ok),
     session: raw.session ? mapSession(asRecord(raw.session)) : undefined,
-    booking: raw.booking ? mapBooking(asRecord(raw.booking)) : undefined,
+    booking: primaryBooking,
+    bookings: mappedBookings?.length ? mappedBookings : primaryBooking ? [primaryBooking] : undefined,
     displayProfile: raw.displayProfile ? mapDisplayProfile(asRecord(raw.displayProfile)) : undefined,
     conflictData: raw.conflictData,
     message: nullableString(raw.message) || undefined,
@@ -533,14 +567,18 @@ function dispatchOperationEvents(operation: string, result: OperationResult): vo
         dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_RESUMED, session);
       } else if (operation === 'extend_session') {
         dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_EXTENDED, session);
-      } else if (operation === 'change_players') {
+      } else if (operation === 'change_players' || operation === 'change_player_count') {
         dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_PLAYER_ADDED, session);
       }
     }
   }
 
-  if (result.booking) {
-    const booking = result.booking;
+  const bookingEvents = result.bookings?.length
+    ? result.bookings
+    : result.booking
+      ? [result.booking]
+      : [];
+  for (const booking of bookingEvents) {
     if (operation === 'create_booking') {
       dispatchLocalSocketEvent(SOCKET_EVENTS.BOOKING_CREATED, booking);
     } else if (booking.status === 'CANCELLED') {
@@ -662,6 +700,8 @@ async function optimisticOperation(
     const duration = numberValue(payload.durationMinutes);
     result.booking = {
       id: `local-${mutationId}`,
+      groupId: nullableString(payload.groupId),
+      groupName: nullableString(payload.groupName),
       stationId,
       stationName: station.name,
       stationLabel: station.label,
@@ -677,6 +717,9 @@ async function optimisticOperation(
       durationMinutes: duration,
       status: 'SCHEDULED',
       mode: 'FIXED',
+      foodItems: normalizeBookingFoodSelections(payload.foodItems),
+      paymentStatus: stringValue(payload.paymentStatus, 'UNPAID').toUpperCase() === 'PAID' ? 'PAID' : 'UNPAID',
+      paidAmountInr: nullableNumber(payload.paidAmountInr),
       createdAt: now,
       updatedAt: now,
     };
@@ -779,8 +822,26 @@ async function optimisticOperation(
         } else {
           next.startTime = editedStart;
         }
-      } else if (operation === 'change_players') {
-        next.playerCount = Math.max(1, next.playerCount + numberValue(payload.delta));
+      } else if (operation === 'change_player_count' || operation === 'change_players') {
+        const prevCount = next.playerCount;
+        const targetCount = operation === 'change_player_count'
+          ? Math.max(1, numberValue(payload.newPlayerCount, prevCount))
+          : Math.max(1, prevCount + numberValue(payload.delta));
+        const delta = targetCount - prevCount;
+        next.playerCount = targetCount;
+        if (delta !== 0) {
+          next.playerChanges = [
+            ...(next.playerChanges || []),
+            {
+              id: `local-spc-${mutationId}`,
+              sessionId: next.id,
+              delta,
+              newPlayerCount: targetCount,
+              timestamp: now,
+              createdAt: now,
+            },
+          ];
+        }
       } else if (operation === 'transfer_session') {
         const targetStationId = stringValue(payload.targetStationId);
         const targetStation = stationById.get(targetStationId);
@@ -861,6 +922,7 @@ async function optimisticOperation(
       await persistOperationResult({ ok: true, booking });
     }
     result.booking = changed[0];
+    result.bookings = changed;
   } else if (operation.includes('booking')) {
     const current = bookings.find((booking) => booking.id === stringValue(payload.bookingId));
     if (current) {
@@ -875,6 +937,24 @@ async function optimisticOperation(
           next.setupTypeId = nextStation.setupTypeId;
           next.setupTitle = nextStation.setupTitle || nextStation.name;
           next.platform = nextStation.platform || '';
+        }
+        if (typeof payload.customerName === 'string' && payload.customerName.trim()) {
+          next.customerName = payload.customerName.trim();
+        }
+        if ('customerPhone' in payload) {
+          next.customerPhone = nullableString(payload.customerPhone) || undefined;
+        }
+        if (typeof payload.playerCount === 'number' && Number.isFinite(payload.playerCount)) {
+          next.playerCount = payload.playerCount;
+        }
+        if (operation === 'update_booking' && 'foodItems' in payload) {
+          next.foodItems = normalizeBookingFoodSelections(payload.foodItems);
+        }
+        if (operation === 'update_booking' && 'paymentStatus' in payload) {
+          next.paymentStatus = stringValue(payload.paymentStatus, 'UNPAID').toUpperCase() === 'PAID' ? 'PAID' : 'UNPAID';
+        }
+        if (operation === 'update_booking' && 'paidAmountInr' in payload) {
+          next.paidAmountInr = nullableNumber(payload.paidAmountInr);
         }
         if (payload.scheduledStartTime) next.scheduledStartTime = stringValue(payload.scheduledStartTime);
         if (payload.durationMinutes) next.durationMinutes = numberValue(payload.durationMinutes);
@@ -1179,13 +1259,29 @@ export async function editSessionStartTimeApi(sessionId: string, actualStartTime
 }
 
 export async function addPlayersApi(sessionId: string, count: number): Promise<GameSession> {
-  const result = await applyOperation('change_players', { sessionId, delta: Math.abs(count) });
+  const snapshot = await getSnapshot();
+  const current = snapshot.sessions.find((item) => item.id === sessionId);
+  if (!current) {
+    throw new CloudOperationError('Active session not found.');
+  }
+  const station = snapshot.stations.find((item) => item.id === current.stationId);
+  const newPlayerCount = Math.max(1, current.playerCount + Math.abs(Math.trunc(count || 1)));
+  if (station?.allowedPlayerCounts?.length && !station.allowedPlayerCounts.includes(newPlayerCount)) {
+    throw new CloudOperationError(`Player count ${newPlayerCount} exceeds setup capacity for ${station.name}.`);
+  }
+  const result = await applyOperation('change_player_count', { sessionId, newPlayerCount });
   if (!result.session) throw new CloudOperationError('Player change was queued but no local copy is available yet.', { queued: true });
   return result.session;
 }
 
 export async function removePlayersApi(sessionId: string, count: number): Promise<GameSession> {
-  const result = await applyOperation('change_players', { sessionId, delta: -Math.abs(count) });
+  const snapshot = await getSnapshot();
+  const current = snapshot.sessions.find((item) => item.id === sessionId);
+  if (!current) {
+    throw new CloudOperationError('Active session not found.');
+  }
+  const newPlayerCount = Math.max(1, current.playerCount - Math.abs(Math.trunc(count || 1)));
+  const result = await applyOperation('change_player_count', { sessionId, newPlayerCount });
   if (!result.session) throw new CloudOperationError('Player change was queued but no local copy is available yet.', { queued: true });
   return result.session;
 }
@@ -1239,9 +1335,14 @@ export type MultiStationBookingDto = CreateBookingDTO & {
   stations?: Array<{ stationId: string; playerCount: number }>;
   scheduledDate?: string;
   allowConflict?: boolean;
+  foodItems?: BookingFoodSelection[];
+  paymentStatus?: BookingPaymentStatus;
+  paidAmountInr?: number | null;
 };
 
-export async function createBookingApi(dto: CreateBookingDTO | MultiStationBookingDto): Promise<BookingRecord> {
+export async function createBookingBatchApi(
+  dto: CreateBookingDTO | MultiStationBookingDto,
+): Promise<{ primary: BookingRecord; bookings: BookingRecord[] }> {
   const source = dto as MultiStationBookingDto;
   if (isShopClosed(source.scheduledStartTime)) {
     throw new CloudOperationError('Booking cannot start outside operating hours (10:00 AM – 11:30 PM IST).');
@@ -1250,6 +1351,20 @@ export async function createBookingApi(dto: CreateBookingDTO | MultiStationBooki
   const durationValidation = validateRegularDurationMinutes(source.durationMinutes);
   if (!durationValidation.valid) {
     throw new CloudOperationError(durationValidation.error || 'Booking duration must be between 1 hour and 5 hours in 30-minute increments.');
+  }
+
+  const foodValidation = validateBookingFoodSelections(source.foodItems);
+  if (!foodValidation.valid) {
+    throw new CloudOperationError(foodValidation.error);
+  }
+
+  if (source.paymentStatus !== undefined && source.paymentStatus !== 'PAID' && source.paymentStatus !== 'UNPAID') {
+    throw new CloudOperationError('Booking payment status must be Paid or Unpaid.');
+  }
+
+  const amountValidation = parseAndValidateBookingAmountInput(source.paidAmountInr);
+  if (!amountValidation.valid) {
+    throw new CloudOperationError(amountValidation.error);
   }
 
   const allocations = source.stations?.length
@@ -1281,7 +1396,7 @@ export async function createBookingApi(dto: CreateBookingDTO | MultiStationBooki
   const created: BookingRecord[] = [];
   try {
     for (const allocation of allocations) {
-      const result = await applyOperation('create_booking', {
+      const mutationPayload: JsonRecord = {
         stationId: allocation.stationId,
         playerCount: allocation.playerCount,
         customerName: source.customerName || 'Customer',
@@ -1291,7 +1406,16 @@ export async function createBookingApi(dto: CreateBookingDTO | MultiStationBooki
         allowConflict: Boolean(source.allowConflict),
         groupId: groupId || '',
         groupName: groupId ? (source.customerName || 'Customer') : '',
-      });
+        foodItems: foodValidation.items,
+      };
+      if (source.paymentStatus !== undefined) {
+        mutationPayload.paymentStatus = source.paymentStatus;
+      }
+      if ('paidAmountInr' in source) {
+        mutationPayload.paidAmountInr = amountValidation.amountInr;
+      }
+
+      const result = await applyOperation('create_booking', mutationPayload);
       if (result.booking) created.push(result.booking);
     }
   } catch (error) {
@@ -1307,13 +1431,56 @@ export async function createBookingApi(dto: CreateBookingDTO | MultiStationBooki
     throw error;
   }
   if (!created[0]) throw new CloudOperationError('Booking was queued but no local copy is available yet.', { queued: true });
-  return created[0];
+  return { primary: created[0], bookings: created };
+}
+
+export async function createBookingApi(dto: CreateBookingDTO | MultiStationBookingDto): Promise<BookingRecord> {
+  const batch = await createBookingBatchApi(dto);
+  return batch.primary;
 }
 
 export async function updateBookingApi(bookingId: string, dto: UpdateBookingDTO): Promise<BookingRecord> {
-  const result = await applyOperation('update_booking', { bookingId, ...dto });
+  const payload: JsonRecord = { bookingId };
+  if (dto.stationId !== undefined) payload.stationId = dto.stationId;
+  if (dto.scheduledStartTime !== undefined) payload.scheduledStartTime = dto.scheduledStartTime;
+  if (dto.durationMinutes !== undefined) payload.durationMinutes = dto.durationMinutes;
+  if (dto.customerName !== undefined) payload.customerName = dto.customerName;
+  if (dto.customerPhone !== undefined) payload.customerPhone = dto.customerPhone;
+  if (dto.playerCount !== undefined) payload.playerCount = dto.playerCount;
+
+  if ('foodItems' in dto) {
+    const foodValidation = validateBookingFoodSelections(dto.foodItems);
+    if (!foodValidation.valid) throw new CloudOperationError(foodValidation.error);
+    payload.foodItems = foodValidation.items;
+  }
+
+  if ('paymentStatus' in dto && dto.paymentStatus !== undefined) {
+    if (dto.paymentStatus !== 'PAID' && dto.paymentStatus !== 'UNPAID') {
+      throw new CloudOperationError('Booking payment status must be Paid or Unpaid.');
+    }
+    payload.paymentStatus = dto.paymentStatus;
+  }
+
+  if ('paidAmountInr' in dto) {
+    const amountValidation = parseAndValidateBookingAmountInput(dto.paidAmountInr);
+    if (!amountValidation.valid) throw new CloudOperationError(amountValidation.error);
+    payload.paidAmountInr = amountValidation.amountInr;
+  }
+
+  const result = await applyOperation('update_booking', payload);
   if (!result.booking) throw new CloudOperationError('Booking update was queued but no local copy is available yet.', { queued: true });
   return result.booking;
+}
+
+export async function updateBookingGroupDetailsApi(
+  bookingIds: string[],
+  dto: Pick<UpdateBookingDTO, 'customerName' | 'customerPhone' | 'foodItems' | 'paymentStatus' | 'paidAmountInr'>,
+): Promise<BookingRecord[]> {
+  const updated: BookingRecord[] = [];
+  for (const id of bookingIds) {
+    updated.push(await updateBookingApi(id, dto));
+  }
+  return updated;
 }
 
 export async function cancelBookingApi(bookingId: string): Promise<BookingRecord> {
@@ -1400,13 +1567,20 @@ export async function rescheduleBookingGroupApi(
     }
   }
 
+  const groupId = assignments
+    .map((assignment) => snapshot.bookings.find((b) => b.id === assignment.bookingId)?.groupId)
+    .find((id): id is string => Boolean(id)) || '';
+
   const result = await applyOperation('reschedule_booking_group', {
+    groupId,
     assignments,
     scheduledStartTime: dto.scheduledStartTime,
+    newStartTime: dto.scheduledStartTime,
     durationMinutes: dto.durationMinutes,
   });
-  if (!result.booking) throw new CloudOperationError('Group reschedule was queued but no local copy is available yet.', { queued: true });
-  return result.booking;
+  const primary = result.bookings?.[0] ?? result.booking;
+  if (!primary) throw new CloudOperationError('Group reschedule was queued but no local copy is available yet.', { queued: true });
+  return primary;
 }
 
 export async function fetchDisplayProfile(profileId = 'default'): Promise<DisplayProfile> {

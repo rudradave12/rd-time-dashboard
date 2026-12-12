@@ -1,7 +1,12 @@
 import { createPortal } from 'react-dom';
 import { formatClockTime12 } from '../../utils/timeFormat.js';
-import { X, Calendar, Clock, Monitor, Users, User, ArrowRight } from 'lucide-react';
+import { X, Calendar, Clock, Monitor, Users, User, ArrowRight, Utensils, Wallet } from 'lucide-react';
 import { BookingRecord, getPublicSetupName } from '@rd-dashboard/shared';
+import {
+  formatBookingAmountDisplay,
+  formatBookingPaymentStatusLabel,
+  normalizeBookingFoodSelections,
+} from '../../utils/bookingEnhancements.ts';
 
 interface BookingDetailModalProps {
   booking: BookingRecord | null;
@@ -21,6 +26,9 @@ export function BookingDetailModal({ booking, onClose, onNavigateToBookings }: B
     year: 'numeric',
   });
   const formattedTime = formatClockTime12(startDate);
+  const foodItems = normalizeBookingFoodSelections(booking.foodItems);
+  const paymentStatusLabel = formatBookingPaymentStatusLabel(booking.paymentStatus);
+  const paidAmountLabel = formatBookingAmountDisplay(booking.paidAmountInr);
 
   return createPortal(
     <div className="apple-sheet-backdrop booking-detail-backdrop" data-scroll-lock-overlay="true" onClick={onClose} role="presentation">
@@ -121,6 +129,52 @@ export function BookingDetailModal({ booking, onClose, onNavigateToBookings }: B
             <span className="badge badge-success" style={{ fontSize: '0.75rem' }}>
               {booking.status.toUpperCase()}
             </span>
+          </div>
+
+          {/* Payment Information */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', padding: '0.7rem 0.85rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--text-muted)', fontSize: '0.8125rem' }}>
+              <Wallet size={15} />
+              <span>Payment Information</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>Payment Status</span>
+              <strong style={{ color: booking.paymentStatus === 'PAID' ? '#9ebca8' : '#d19a6d' }}>
+                {paymentStatusLabel}
+              </strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>Amount Received</span>
+              <strong style={{ color: 'var(--text-primary)' }}>{paidAmountLabel}</strong>
+            </div>
+          </div>
+
+          {/* Food Order (Quantity Only) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', padding: '0.7rem 0.85rem', background: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--text-muted)', fontSize: '0.8125rem' }}>
+              <Utensils size={15} />
+              <span>Food Selection</span>
+            </div>
+            {foodItems.length > 0 ? (
+              <table className="booking-food-summary-table" aria-label="Booking food selections">
+                <thead>
+                  <tr>
+                    <th>Food item</th>
+                    <th className="is-qty">Quantity</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {foodItems.map((item) => (
+                    <tr key={item.itemId}>
+                      <td>{item.name}</td>
+                      <td className="is-qty">{item.quantity}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>No food items selected</span>
+            )}
           </div>
         </div>
 

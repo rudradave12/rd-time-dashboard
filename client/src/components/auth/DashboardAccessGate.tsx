@@ -78,6 +78,8 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
     'operations-board',
     'conflicts',
     'history',
+    'pos-bills',
+    'pos',
     'settings',
   ];
 

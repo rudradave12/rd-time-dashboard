@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   MoreHorizontal,
   PlayCircle,
+  Receipt,
   Settings,
   Tv,
   X,
@@ -40,6 +41,7 @@ const secondaryItems: NavigationItem[] = [
   { id: 'availability', label: 'Availability', icon: Activity },
   { id: 'conflicts', label: 'Conflicts', icon: AlertTriangle, isDanger: true },
   { id: 'history', label: 'History', icon: History },
+  { id: 'pos-bills', label: 'POS Bills', icon: Receipt },
   { id: 'display', label: 'TV Display', icon: Tv },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];

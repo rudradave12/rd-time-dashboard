@@ -37,6 +37,9 @@ const SettingsView = lazy(() =>
 const DisplaySettingsView = lazy(() =>
   import('./components/views/DisplaySettingsView.tsx').then((m) => ({ default: m.DisplaySettingsView }))
 );
+const PosBillsView = lazy(() =>
+  import('./components/views/PosBillsView.tsx').then((m) => ({ default: m.PosBillsView }))
+);
 import { useSystemStatus } from './hooks/useSystemStatus.ts';
 import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
 import { useLiveSessions } from './hooks/useLiveSessions.ts';
@@ -103,6 +106,7 @@ function getViewFromLocation(): AppView {
   if (target === 'operations' || target === 'operations-board') return 'operations';
   if (target === 'conflicts') return 'conflicts';
   if (target === 'history') return 'history';
+  if (target === 'pos-bills' || target === 'pos') return 'pos-bills';
   if (target === 'display' || target === 'tv-display') return 'display';
   if (target === 'settings') return 'settings';
   return 'dashboard';
@@ -305,6 +309,9 @@ function DashboardWorkspace() {
           )}
           {currentView === 'history' && (
             <HistoryView onNavigate={navigateTo} />
+          )}
+          {currentView === 'pos-bills' && (
+            <PosBillsView onNavigate={navigateTo} />
           )}
           {currentView === 'display' && (
             <DisplaySettingsView onNavigate={navigateTo} />

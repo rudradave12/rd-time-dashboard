@@ -118,14 +118,14 @@ export const INITIAL_STATIONS: PhysicalStationInfo[] = [
   { id: '50-ps5-b', setupTypeId: 'tv50_ps5', name: '50 B PS5', label: 'B', type: '50" TV â€¢ PS5', category: '50_ps5', status: 'available', hourlyRate: 130, allowedPlayerCounts: [1, 2] },
   { id: '65-ps5-a', setupTypeId: 'tv65_ps5', name: '65 A PS5', label: 'A', type: '65" TV â€¢ PS5', category: '65_ps5', status: 'available', hourlyRate: 200, allowedPlayerCounts: [1, 2, 3, 4] },
   { id: '65-ps5-b', setupTypeId: 'tv65_ps5', name: '65 B PS5', label: 'B', type: '65" TV â€¢ PS5', category: '65_ps5', status: 'available', hourlyRate: 200, allowedPlayerCounts: [1, 2, 3, 4] },
-  { id: 'pc-01', setupTypeId: 'pc_reg', name: 'PC 01', label: '01', type: 'Computer â€¢ REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
-  { id: 'pc-02', setupTypeId: 'pc_reg', name: 'PC 02', label: '02', type: 'Computer â€¢ REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
-  { id: 'pc-03', setupTypeId: 'pc_reg', name: 'PC 03', label: '03', type: 'Computer â€¢ REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
-  { id: 'pc-04', setupTypeId: 'pc_reg', name: 'PC 04', label: '04', type: 'Computer â€¢ REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
-  { id: 'pc-05', setupTypeId: 'pc_pro', name: 'PC 05', label: '05', type: 'Computer â€¢ PRO', category: 'pc', tier: 'PRO', status: 'available', hourlyRate: 130, allowedPlayerCounts: [1] },
-  { id: 'pc-06', setupTypeId: 'pc_pro', name: 'PC 06', label: '06', type: 'Computer â€¢ PRO', category: 'pc', tier: 'PRO', status: 'available', hourlyRate: 130, allowedPlayerCounts: [1] },
-  { id: 'pc-07', setupTypeId: 'pc_pro', name: 'PC 07', label: '07', type: 'Computer â€¢ PRO', category: 'pc', tier: 'PRO', status: 'available', hourlyRate: 130, allowedPlayerCounts: [1] },
-  { id: 'pc-08', setupTypeId: 'pc_pro', name: 'PC 08', label: '08', type: 'Computer â€¢ PRO', category: 'pc', tier: 'PRO', status: 'available', hourlyRate: 130, allowedPlayerCounts: [1] },
+  { id: 'pc-01', setupTypeId: 'pc_pro', name: 'PRO PC 01', label: '01', type: 'Computer • PRO', category: 'pc', tier: 'PRO', status: 'available', hourlyRate: 130, allowedPlayerCounts: [1] },
+  { id: 'pc-02', setupTypeId: 'pc_pro', name: 'PRO PC 02', label: '02', type: 'Computer • PRO', category: 'pc', tier: 'PRO', status: 'available', hourlyRate: 130, allowedPlayerCounts: [1] },
+  { id: 'pc-03', setupTypeId: 'pc_reg', name: 'PC 03', label: '03', type: 'Computer • REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
+  { id: 'pc-04', setupTypeId: 'pc_reg', name: 'PC 04', label: '04', type: 'Computer • REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
+  { id: 'pc-05', setupTypeId: 'pc_reg', name: 'PC 05', label: '05', type: 'Computer • REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
+  { id: 'pc-06', setupTypeId: 'pc_reg', name: 'PC 06', label: '06', type: 'Computer • REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
+  { id: 'pc-07', setupTypeId: 'pc_reg', name: 'PC 07', label: '07', type: 'Computer • REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
+  { id: 'pc-08', setupTypeId: 'pc_reg', name: 'PC 08', label: '08', type: 'Computer • REG', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 100, allowedPlayerCounts: [1] },
 ];
 
 export interface PublicSetupDef {

@@ -117,14 +117,14 @@ export function seedPricingAndStations(db: Database.Database): void {
     { id: '65-ps5-a', setup_type_id: 'tv65_ps5', name: '65 A PS5', label: 'A', type: 'CONSOLE', category: '65_ps5', tier: null, rate: 180.0 },
     { id: '65-ps5-b', setup_type_id: 'tv65_ps5', name: '65 B PS5', label: 'B', type: 'CONSOLE', category: '65_ps5', tier: null, rate: 180.0 },
 
-    { id: 'pc-01', setup_type_id: 'pc_reg', name: 'PRO PC 01', label: '01', type: 'PC', category: 'pc', tier: 'REG', rate: 100.0 },
-    { id: 'pc-02', setup_type_id: 'pc_reg', name: 'PRO PC 02', label: '02', type: 'PC', category: 'pc', tier: 'REG', rate: 100.0 },
+    { id: 'pc-01', setup_type_id: 'pc_pro', name: 'PRO PC 01', label: '01', type: 'PC', category: 'pc', tier: 'PRO', rate: 130.0 },
+    { id: 'pc-02', setup_type_id: 'pc_pro', name: 'PRO PC 02', label: '02', type: 'PC', category: 'pc', tier: 'PRO', rate: 130.0 },
     { id: 'pc-03', setup_type_id: 'pc_reg', name: 'PC 03', label: '03', type: 'PC', category: 'pc', tier: 'REG', rate: 100.0 },
     { id: 'pc-04', setup_type_id: 'pc_reg', name: 'PC 04', label: '04', type: 'PC', category: 'pc', tier: 'REG', rate: 100.0 },
     { id: 'pc-05', setup_type_id: 'pc_reg', name: 'PC 05', label: '05', type: 'PC', category: 'pc', tier: 'REG', rate: 100.0 },
     { id: 'pc-06', setup_type_id: 'pc_reg', name: 'PC 06', label: '06', type: 'PC', category: 'pc', tier: 'REG', rate: 100.0 },
-    { id: 'pc-07', setup_type_id: 'pc_pro', name: 'PC 07', label: '07', type: 'PC', category: 'pc', tier: 'PRO', rate: 140.0 },
-    { id: 'pc-08', setup_type_id: 'pc_pro', name: 'PC 08', label: '08', type: 'PC', category: 'pc', tier: 'PRO', rate: 140.0 },
+    { id: 'pc-07', setup_type_id: 'pc_reg', name: 'PC 07', label: '07', type: 'PC', category: 'pc', tier: 'REG', rate: 100.0 },
+    { id: 'pc-08', setup_type_id: 'pc_reg', name: 'PC 08', label: '08', type: 'PC', category: 'pc', tier: 'REG', rate: 100.0 },
   ];
 
   const seedTxn = db.transaction(() => {
@@ -246,6 +246,8 @@ export function initDatabase(options: DatabaseOptions = {}): Database.Database {
     for (const [sId, sName] of Object.entries(nameUpdates)) {
       dbInstance.prepare('UPDATE stations SET name = ? WHERE id = ?').run(sName, sId);
     }
+    dbInstance.prepare("UPDATE stations SET setup_type_id = 'pc_pro', tier = 'PRO' WHERE id IN ('pc-01', 'pc-02')").run();
+    dbInstance.prepare("UPDATE stations SET setup_type_id = 'pc_reg', tier = 'REG' WHERE id IN ('pc-03', 'pc-04', 'pc-05', 'pc-06', 'pc-07', 'pc-08')").run();
   } catch (err: any) {
     console.error('Migration error:', err);
   }
@@ -423,7 +425,6 @@ export function startSessionInDb(dto: CreateSessionDTO): GameSession {
 
   const isOpenTimer = dto.mode === 'OPEN_TIMER';
   const mode = isOpenTimer ? 'OPEN_TIMER' : 'FIXED';
-  const isShortGap = Boolean(dto.isShortGap);
   const durationMinutes = isOpenTimer ? 0 : Number(dto.plannedDurationMinutes || 60);
 
   const customerName = (dto.customerName && dto.customerName.trim().length > 0) ? dto.customerName.trim() : 'Customer';
@@ -453,28 +454,8 @@ export function startSessionInDb(dto: CreateSessionDTO): GameSession {
       }
     }
   } else {
-    // FIXED session
-    if (isShortGap) {
-      if (durationMinutes < 10 || durationMinutes > 300) {
-        throw new Error('Short-gap session duration must be at least 10 minutes and cannot exceed 5 hours.');
-      }
-      // Re-verify that an upcoming booking exists and ends at least 5 minutes before
-      const upcoming = db.prepare(`
-        SELECT * FROM bookings 
-        WHERE station_id = ? 
-          AND status IN ('SCHEDULED', 'READY') 
-          AND id != ?
-          AND scheduled_start_time >= ?
-        ORDER BY scheduled_start_time ASC LIMIT 1
-      `).get(dto.stationId, dto.bookingId || '', actualStartTimeIso) as any;
-      if (!upcoming) {
-        throw new Error('SHORT SLOT NO LONGER AVAILABLE');
-      }
-      const upcomingStartMs = new Date(upcoming.scheduled_start_time).getTime();
-      if (sessionStart.getTime() + durationMinutes * 60000 + 5 * 60000 > upcomingStartMs) {
-        throw new Error('SHORT SLOT NO LONGER AVAILABLE');
-      }
-    } else if (durationMinutes < 60 || durationMinutes > 300 || durationMinutes % 30 !== 0) {
+    // FIXED session: enforce clean 1h–5h durations in 30-minute increments
+    if (durationMinutes < 60 || durationMinutes > 300 || durationMinutes % 30 !== 0) {
       throw new Error('Session duration must be between 1 hour and 5 hours in 30-minute increments (60 to 300 minutes).');
     }
 

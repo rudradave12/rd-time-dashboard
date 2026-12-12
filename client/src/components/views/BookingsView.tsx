@@ -10,6 +10,8 @@ import {
   RefreshCw,
   ArrowRightLeft,
   Zap,
+  Edit3,
+  Printer,
 } from 'lucide-react';
 import { BookingRecord, PhysicalStationInfo, SOCKET_EVENTS, GameSession } from '@rd-dashboard/shared';
 import { 
@@ -23,8 +25,16 @@ import { getSocket } from '../../services/socket.ts';
 import { formatClockTime12, formatSlot12, formatDurationHuman } from '../../utils/timeFormat.js';
 import { LateStartConflictModal } from '../booking/LateStartConflictModal';
 import { RescheduleModal } from '../booking/RescheduleModal';
+import { EditBookingModal } from '../booking/EditBookingModal.tsx';
 import { TransferModal } from '../session/TransferModal';
 import { NextAvailableModal } from '../booking/NextAvailableModal.tsx';
+import { printerService } from '../../services/printerService.ts';
+import {
+  formatBookingAmountDisplay,
+  formatBookingPaymentStatusLabel,
+  normalizeBookingFoodSelections,
+  selectCanonicalGroupBookingLead,
+} from '../../utils/bookingEnhancements.ts';
 
 interface BookingsViewProps {
   onNavigate?: (nav: string, focusedId?: string) => void;
@@ -78,6 +88,10 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
   const [rescheduleOpen, setRescheduleOpen]       = useState<boolean>(false);
   const [rescheduleBooking, setRescheduleBooking] = useState<BookingRecord | null>(null);
   const [rescheduleBookings, setRescheduleBookings] = useState<BookingRecord[]>([]);
+
+  // Edit Booking Modal (Food, Payment, Customer & Schedule)
+  const [editBookingTarget, setEditBookingTarget] = useState<BookingRecord | null>(null);
+  const [editRelatedBookings, setEditRelatedBookings] = useState<BookingRecord[] | undefined>(undefined);
 
   // Transfer Modal
   const [transferSession, setTransferSession] = useState<GameSession | null>(null);
@@ -365,20 +379,11 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
           <button
             id="btn-next-available-bookings"
             type="button"
-            className="btn btn-secondary"
-            style={{
-              borderColor: 'rgba(56, 189, 248, 0.4)',
-              color: '#38bdf8',
-              background: 'rgba(56, 189, 248, 0.08)',
-              fontWeight: 700,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
+            className="btn btn-secondary bookings-next-available-btn"
             onClick={() => setIsNextAvailableOpen(true)}
             title="Find Next Available Slot Instantly (Quick Booking Mode)"
           >
-            <Zap size={15} fill="#38bdf8" color="#38bdf8" />
+            <Zap size={15} />
             <span>Next Available</span>
           </button>
 
@@ -408,9 +413,11 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
           <p style={{ margin: '0 0 1.5rem', color: 'var(--text-muted)', fontSize: '0.85rem', maxWidth: '400px' }}>
             No operational reservations for today. Create the first booking when a guest calls or arrives.
           </p>
-          <button type="button" className="btn btn-action-primary"
+          <button
+            type="button"
+            className="btn btn-action-primary"
             onClick={() => onNavigate && onNavigate('new-booking')}
-            style={{ background: 'var(--accent-purple)' }}>
+          >
             <Plus size={16} /> Create advance booking
           </button>
         </div>
@@ -751,7 +758,43 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
                                 </span>
                               </div>
                             </div>
+
+                            <div>
+                              <div style={{ fontSize: '0.66rem', fontWeight: 800, color: 'var(--text-muted)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>PAYMENT STATUS</div>
+                              <div style={{ marginTop: '0.25rem', fontSize: '0.88rem', fontWeight: 800, color: singleItem?.paymentStatus === 'PAID' ? '#9ebca8' : '#d19a6d' }}>
+                                {formatBookingPaymentStatusLabel(singleItem?.paymentStatus)}
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ fontSize: '0.66rem', fontWeight: 800, color: 'var(--text-muted)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>AMOUNT RECEIVED</div>
+                              <div style={{ marginTop: '0.25rem', fontSize: '0.88rem', fontWeight: 800, color: '#fff' }}>
+                                {formatBookingAmountDisplay(singleItem?.paidAmountInr)}
+                              </div>
+                            </div>
                           </div>
+
+                          {singleItem && normalizeBookingFoodSelections(singleItem.foodItems).length > 0 && (
+                            <div className="bookings-food-card" style={{ marginBottom: '1rem' }}>
+                              <div className="bookings-food-card-title">FOOD ORDER (QUANTITY ONLY)</div>
+                              <table className="booking-food-summary-table" aria-label="Booked food items">
+                                <thead>
+                                  <tr>
+                                    <th>Food item</th>
+                                    <th className="is-qty">Quantity</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {normalizeBookingFoodSelections(singleItem.foodItems).map((item) => (
+                                    <tr key={item.itemId}>
+                                      <td>{item.name}</td>
+                                      <td className="is-qty">{item.quantity}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
 
                           {/* Action Buttons for Single Booking */}
                           {singleItem && (
@@ -773,6 +816,24 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
                                     >
                                       <Play size={14} fill="#000" />
                                       <span>START TIMER</span>
+                                    </button>
+
+                                    <button
+                                      id={`btn-edit-booking-${singleItem.id}`}
+                                      type="button"
+                                      className="btn btn-secondary"
+                                      style={{
+                                        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem',
+                                        fontSize: '0.8rem', fontWeight: 700, padding: '0.5rem 1rem', minHeight: '40px', flex: '1 1 auto',
+                                      }}
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        setEditRelatedBookings(undefined);
+                                        setEditBookingTarget(singleItem);
+                                      }}
+                                    >
+                                      <Edit3 size={14} />
+                                      <span>EDIT</span>
                                     </button>
 
                                     <button
@@ -807,6 +868,23 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
                                     </button>
                                   </>
                                 )}
+
+                                <button
+                                  id={`btn-print-booking-${singleItem.id}`}
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  style={{
+                                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem',
+                                    fontSize: '0.8rem', fontWeight: 700, padding: '0.5rem 1rem', minHeight: '40px', flex: '0 1 auto',
+                                  }}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    void printerService.printBookingTicket(singleItem);
+                                  }}
+                                >
+                                  <Printer size={14} />
+                                  <span>PRINT</span>
+                                </button>
 
                                 {(singleItem.status === 'ACTIVE' || Boolean((singleItem as any)?.actualStartTime)) && (
                                   <>
@@ -1044,6 +1122,51 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
                             })}
                           </div>
 
+                          {/* Group-Level Food & Payment Summary */}
+                          {(() => {
+                            const groupLead = selectCanonicalGroupBookingLead(g.items);
+                            const groupFood = normalizeBookingFoodSelections(groupLead?.foodItems);
+                            return (
+                              <div className="bookings-group-enhancements" style={{ marginBottom: '0.75rem' }}>
+                                <div className="bookings-group-payment-strip">
+                                  <div>
+                                    <span style={{ color: 'var(--text-muted)' }}>Payment Status: </span>
+                                    <strong style={{ color: groupLead?.paymentStatus === 'PAID' ? '#9ebca8' : '#d19a6d' }}>
+                                      {formatBookingPaymentStatusLabel(groupLead?.paymentStatus)}
+                                    </strong>
+                                  </div>
+                                  <div>
+                                    <span style={{ color: 'var(--text-muted)' }}>Amount Received: </span>
+                                    <strong style={{ color: '#fff' }}>
+                                      {formatBookingAmountDisplay(groupLead?.paidAmountInr)}
+                                    </strong>
+                                  </div>
+                                </div>
+                                {groupFood.length > 0 && (
+                                  <div className="bookings-food-card" style={{ marginTop: '0.55rem' }}>
+                                    <div className="bookings-food-card-title">FOOD ORDER (QUANTITY ONLY)</div>
+                                    <table className="booking-food-summary-table" aria-label="Group food selections">
+                                      <thead>
+                                        <tr>
+                                          <th>Food item</th>
+                                          <th className="is-qty">Quantity</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {groupFood.map((item) => (
+                                          <tr key={item.itemId}>
+                                            <td>{item.name}</td>
+                                            <td className="is-qty">{item.quantity}</td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+
                           {/* Group-Level Details & Actions */}
                           <div className="bookings-group-footer" style={{
                             display: 'flex',
@@ -1090,6 +1213,33 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
                                   <span>{isStartingAll ? 'Starting...' : 'Start All Available'}</span>
                                 </button>
                               )}
+                              {movableGroupItems.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  style={{ fontSize: '0.75rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setEditRelatedBookings(movableGroupItems);
+                                    setEditBookingTarget(movableGroupItems[0]);
+                                  }}
+                                >
+                                  <Edit3 size={12} />
+                                  <span>Edit Details</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ fontSize: '0.75rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  void printerService.printBookingTicket(g.items);
+                                }}
+                              >
+                                <Printer size={12} />
+                                <span>Print</span>
+                              </button>
                               <button
                                 type="button"
                                 className="btn btn-secondary"
@@ -1324,6 +1474,16 @@ export const BookingsView: React.FC<BookingsViewProps> = ({ onNavigate }) => {
           loadData(true);
           if (onNavigate) onNavigate('sessions');
         }}
+      />
+
+      <EditBookingModal
+        booking={editBookingTarget}
+        relatedBookings={editRelatedBookings}
+        onClose={() => {
+          setEditBookingTarget(null);
+          setEditRelatedBookings(undefined);
+        }}
+        onSuccess={() => loadData(true)}
       />
     </div>
   );

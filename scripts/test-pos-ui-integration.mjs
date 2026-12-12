@@ -1,0 +1,568 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import esbuild from 'esbuild';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  POS_PRICING_RULES,
+  POS_PRICING_VERSION,
+  POS_SETUPS,
+} from '@rd-dashboard/shared';
+import { createPosBillSnapshot } from '../client/src/utils/posPricing.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
+const clientRequire = createRequire(path.join(rootDir, 'client/package.json'));
+
+let passed = 0;
+let failed = 0;
+
+async function runTest(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  [PASS] ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  [FAIL] ${name}`);
+    console.error(`         ${err instanceof Error ? err.stack || err.message : String(err)}`);
+  }
+}
+
+async function loadBundledPosUiModule() {
+  const tmpFile = path.join(os.tmpdir(), `rd-pos-ui-bundle-${Date.now()}-${Math.random().toString(16).slice(2)}.mjs`);
+  const virtualEntry = `
+    export * from ${JSON.stringify(path.join(rootDir, 'client/src/components/pos/PosPaymentSplitPanel.tsx'))};
+    export * from ${JSON.stringify(path.join(rootDir, 'client/src/components/pos/PosBillBuilder.tsx'))};
+    export * from ${JSON.stringify(path.join(rootDir, 'client/src/components/pos/PosHistoryTable.tsx'))};
+    export * from ${JSON.stringify(path.join(rootDir, 'client/src/components/pos/PosBillDetailModal.tsx'))};
+    export * from ${JSON.stringify(path.join(rootDir, 'client/src/components/pos/PosBillCorrectionModal.tsx'))};
+    export * from ${JSON.stringify(path.join(rootDir, 'client/src/components/pos/PosBillDeleteModal.tsx'))};
+    export * from ${JSON.stringify(path.join(rootDir, 'client/src/components/pos/PosFinancialsView.tsx'))};
+    export * from ${JSON.stringify(path.join(rootDir, 'client/src/components/views/PosBillsView.tsx'))};
+  `;
+
+  const externalResolvePlugin = {
+    name: 'rd-pos-test-externals',
+    setup(build) {
+      build.onResolve({ filter: /^(react|react-dom|react\/jsx-runtime|lucide-react|@rd-dashboard\/shared)$/ }, (args) => {
+        if (args.path === '@rd-dashboard/shared') {
+          return { path: pathToFileURL(path.join(rootDir, 'shared/dist/index.js')).href, external: true };
+        }
+        return { path: pathToFileURL(clientRequire.resolve(args.path)).href, external: true };
+      });
+      build.onResolve({ filter: /^(firebase|@supabase|jspdf|jspdf-autotable|exceljs|idb)/ }, (args) => ({
+        path: args.path,
+        namespace: 'stub-vendor',
+      }));
+      build.onResolve({ filter: /[\\/](firebase|supabase)\.ts$/ }, (args) => ({
+        path: args.path,
+        namespace: 'stub-client-auth',
+      }));
+      build.onLoad({ filter: /.*/, namespace: 'stub-vendor' }, () => ({
+        contents: `
+          export const openDB = async () => ({});
+          export const createClient = () => ({});
+          export default {};
+        `,
+        loader: 'js',
+      }));
+      build.onLoad({ filter: /.*/, namespace: 'stub-client-auth' }, () => ({
+        contents: `
+          export const supabase = { rpc: async () => ({ data: null, error: null }), realtime: { setAuth: async () => {} } };
+          export const firebaseAuth = { onIdTokenChanged: () => () => {} };
+          export const getFirebaseIdToken = async () => null;
+          export default {};
+        `,
+        loader: 'js',
+      }));
+    },
+  };
+
+  await esbuild.build({
+    stdin: {
+      contents: virtualEntry,
+      resolveDir: path.join(rootDir, 'client'),
+      sourcefile: 'pos-ui-test-entry.tsx',
+      loader: 'tsx',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    loader: { '.css': 'empty' },
+    plugins: [externalResolvePlugin],
+    outfile: tmpFile,
+  });
+
+  const mod = await import(pathToFileURL(tmpFile).href);
+  return { mod, cleanup: () => { try { fs.unlinkSync(tmpFile); } catch { /* ignore */ } } };
+}
+
+function makeFixtureData() {
+  const rules = POS_SETUPS.flatMap((setup) =>
+    POS_PRICING_RULES.filter((r) => r.category === setup.category).map((r) => ({
+      id: `pos-rule-${setup.id}-${r.playerCount}p`,
+      setupId: setup.id,
+      setupCode: setup.code,
+      displayName: setup.name,
+      category: setup.category,
+      categoryLabel: setup.categoryLabel,
+      platform: setup.platform,
+      maxPlayers: setup.maxPlayers,
+      playerCount: r.playerCount,
+      hourlyRateInr: r.hourlyRateInr,
+      extensionRateInr: r.extensionRate30mInr,
+      isActive: true,
+    })),
+  );
+
+  const pricingMatrix = {
+    pricingVersion: POS_PRICING_VERSION,
+    setups: POS_SETUPS.map((s) => ({
+      id: s.id,
+      setupCode: s.code,
+      displayName: s.name,
+      category: s.category,
+      categoryLabel: s.categoryLabel,
+      platform: s.platform,
+      maxPlayers: s.maxPlayers,
+      sortOrder: s.sortOrder,
+      isActive: true,
+    })),
+    rules,
+  };
+
+  const snap1 = createPosBillSnapshot(
+    {
+      billId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+      billNumber: 'RD-00011',
+      customerName: 'Kavya Nair',
+      customerPhone: '9876501234',
+      lines: [
+        { setupId: '50-A', playerCount: 2, initialHours: 2, extensionCount: 1 }, // 560
+        { setupId: 'PC-02', playerCount: 1, initialHours: 1, extensionCount: 0 }, // 100
+      ],
+      payment: { mode: 'PARTIAL_CASH_UPI', manualCashAmountInr: 200 },
+    },
+    '2026-12-11T15:00:00+05:30',
+  ).bill;
+
+  const bill1 = {
+    ...snap1,
+    createdBy: 'staff_counter_1',
+    updatedBy: 'staff_counter_1',
+    corrections: [
+      {
+        id: 'corr-1',
+        billId: snap1.id,
+        billNumber: snap1.billNumber,
+        correctionReason: 'Customer added 30m ext on 50-A',
+        beforeSnapshot: { totalAmountInr: 540, cashAmountInr: 200, upiAmountInr: 340 },
+        afterSnapshot: { totalAmountInr: 660, cashAmountInr: 200, upiAmountInr: 460 },
+        correctedBy: 'staff_counter_1',
+        correctedAtIso: '2026-12-11T15:10:00+05:30',
+      },
+    ],
+  };
+
+  const financials = {
+    timeZone: 'Asia/Kolkata',
+    dateRange: 'today',
+    startDate: '2026-12-11',
+    endDate: '2026-12-11',
+    billCount: 1,
+    totalBilledSalesInr: 660,
+    totalCashInr: 200,
+    totalUpiInr: 460,
+    totalReceivedInr: 660,
+    paymentBreakdown: {
+      fullCashCount: 0,
+      fullCashTotalInr: 0,
+      fullUpiCount: 0,
+      fullUpiTotalInr: 0,
+      partialSplitCount: 1,
+      partialCashInr: 200,
+      partialUpiInr: 460,
+      partialTotalInr: 660,
+      ledgerCashInr: 200,
+      ledgerUpiInr: 460,
+    },
+    setupRevenue: POS_SETUPS.map((s) => ({
+      setupId: s.id,
+      setupCode: s.code,
+      setupName: s.name,
+      category: s.category,
+      categoryLabel: s.categoryLabel,
+      billCount: s.id === '50-A' || s.id === 'PC-02' ? 1 : 0,
+      totalPlayers: s.id === '50-A' ? 2 : s.id === 'PC-02' ? 1 : 0,
+      totalHours: s.id === '50-A' ? 2 : s.id === 'PC-02' ? 1 : 0,
+      totalExtensions: s.id === '50-A' ? 1 : 0,
+      initialRevenueInr: s.id === '50-A' ? 440 : s.id === 'PC-02' ? 100 : 0,
+      extensionRevenueInr: s.id === '50-A' ? 120 : 0,
+      totalRevenueInr: s.id === '50-A' ? 560 : s.id === 'PC-02' ? 100 : 0,
+    })),
+    categoryRevenue: [
+      { category: '32_ps4', categoryLabel: '32-inch PS4', billCount: 0, totalRevenueInr: 0 },
+      { category: '50_ps5', categoryLabel: '50-inch PS5', billCount: 1, totalRevenueInr: 560 },
+      { category: '50_ps4', categoryLabel: '50-inch PS4', billCount: 0, totalRevenueInr: 0 },
+      { category: '65_ps5', categoryLabel: '65-inch PS5', billCount: 0, totalRevenueInr: 0 },
+      { category: 'pro_pc', categoryLabel: 'Pro PC', billCount: 0, totalRevenueInr: 0 },
+      { category: 'regular_pc', categoryLabel: 'Regular PC', billCount: 1, totalRevenueInr: 100 },
+    ],
+    dailyBreakdown: [
+      {
+        businessDate: '2026-12-11',
+        billCount: 1,
+        totalBilledSalesInr: 660,
+        totalCashInr: 200,
+        totalUpiInr: 460,
+        totalReceivedInr: 660,
+      },
+    ],
+  };
+
+  return { pricingMatrix, bill1, financials };
+}
+
+console.log('\n====================================================================');
+console.log('  RD TIME DASHBOARD — PHASE 4 POS UI & INTEGRATION TESTS');
+console.log('====================================================================\n');
+
+const { mod: uiMod, cleanup } = await loadBundledPosUiModule();
+
+try {
+  const { pricingMatrix, bill1, financials } = makeFixtureData();
+
+  await runTest('Desktop Sidebar, Mobile More Menu, and App Router expose POS Bills cleanly without altering 4 primary mobile tabs', () => {
+    const sidebarSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/layout/Sidebar.tsx'), 'utf8');
+    const mobileSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/layout/MobileNavigation.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(rootDir, 'client/src/App.tsx'), 'utf8');
+
+    assert.match(sidebarSrc, /'pos-bills'/);
+    assert.match(sidebarSrc, /label:\s*'POS Bills'/);
+
+    const primaryBlockMatch = mobileSrc.match(/const primaryItems:[\s\S]*?\];/);
+    assert.ok(primaryBlockMatch);
+    assert.doesNotMatch(primaryBlockMatch[0], /pos-bills/);
+    const secondaryBlockMatch = mobileSrc.match(/const secondaryItems:[\s\S]*?\];/);
+    assert.ok(secondaryBlockMatch);
+    assert.match(secondaryBlockMatch[0], /id:\s*'pos-bills',\s*label:\s*'POS Bills'/);
+
+    assert.match(appSrc, /const PosBillsView = lazy\(/);
+    assert.match(appSrc, /currentView === 'pos-bills'/);
+  });
+
+  await runTest('All POS UI components, hooks & utils have zero session, timer, availability, or booking dependencies', () => {
+    const posFiles = [
+      'client/src/components/views/PosBillsView.tsx',
+      'client/src/components/pos/PosBillBuilder.tsx',
+      'client/src/components/pos/PosHistoryTable.tsx',
+      'client/src/components/pos/PosBillDetailModal.tsx',
+      'client/src/components/pos/PosBillCorrectionModal.tsx',
+      'client/src/components/pos/PosBillDeleteModal.tsx',
+      'client/src/components/pos/PosFinancialsView.tsx',
+      'client/src/components/pos/PosPaymentSplitPanel.tsx',
+      'client/src/services/posApi.ts',
+      'client/src/services/posOfflineStore.ts',
+      'client/src/hooks/usePosBills.ts',
+      'client/src/utils/posPricing.ts',
+      'client/src/utils/posReceiptFormatter.ts',
+      'client/src/utils/posReportExporter.ts',
+      'shared/src/types/posBilling.ts',
+    ];
+
+    const forbiddenPatterns = [
+      /fetchActiveSessions|fetchUpcomingBookings|availabilityEngine|posAvailability|posTiming|PosActiveBillCard/,
+      /INITIAL_PRICING_RULES|GameSession|BookingRecord/,
+      /BONUS_GRACE|WARNING_5M|HARD_CLOSED|hardCloseTime|warningTime|bookedEndTime|includeActiveAcrossDates/,
+    ];
+
+    for (const rel of posFiles) {
+      const content = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+      for (const pat of forbiddenPatterns) {
+        assert.doesNotMatch(content, pat, `${rel} contains forbidden session/timer/booking reference: ${pat}`);
+      }
+    }
+  });
+
+  await runTest('Payment split panel auto-calculates Cash <-> UPI remainder, rejects invalid sums, & renders two inputs', () => {
+    assert.deepEqual(uiMod.deriveSplitAfterCashChange(500, '200', '0'), { cashStr: '200', upiStr: '300' });
+    assert.deepEqual(uiMod.deriveSplitAfterUpiChange(500, '350', '0'), { cashStr: '150', upiStr: '350' });
+    assert.deepEqual(uiMod.reconcileSplitStringsOnTotalChange(650, 'FULL_CASH', '0'), { cashStr: '650', upiStr: '0' });
+    assert.deepEqual(uiMod.reconcileSplitStringsOnTotalChange(650, 'FULL_UPI', '650'), { cashStr: '0', upiStr: '650' });
+
+    const invalidNegative = uiMod.parsePaymentSplitState(500, 'PARTIAL_CASH_UPI', '-50', '550');
+    assert.equal(invalidNegative.isValid, false);
+    const invalidMismatch = uiMod.parsePaymentSplitState(500, 'PARTIAL_CASH_UPI', '200', '250');
+    assert.equal(invalidMismatch.isValid, false);
+    const validSplit = uiMod.parsePaymentSplitState(500, 'PARTIAL_CASH_UPI', '200', '300');
+    assert.equal(validSplit.isValid, true);
+    assert.equal(validSplit.cashAmountInr, 200);
+    assert.equal(validSplit.upiAmountInr, 300);
+
+    const htmlSplit = renderToStaticMarkup(
+      React.createElement(uiMod.PosPaymentSplitPanel, {
+        totalAmountInr: 500,
+        mode: 'PARTIAL_CASH_UPI',
+        cashAmountStr: '200',
+        upiAmountStr: '300',
+        referenceNote: '',
+        onChangeMode: () => {},
+        onChangeCash: () => {},
+        onChangeUpi: () => {},
+        onChangeReferenceNote: () => {},
+      }),
+    );
+    assert.match(htmlSplit, /Cash Received \(INR\)/);
+    assert.match(htmlSplit, /UPI Received \(INR\)/);
+    assert.match(htmlSplit, /CASH COLLECTED/);
+    assert.match(htmlSplit, /UPI COLLECTED/);
+  });
+
+  await runTest('New Bill Builder renders all 6 setup categories & all 16 setups, blocks submission without pricing, & preserves stable mutation ID wiring', () => {
+    const builderNoPricing = renderToStaticMarkup(
+      React.createElement(uiMod.PosBillBuilder, {
+        pricingMatrix: null,
+        pricingLoading: false,
+        pricingError: 'Connection offline',
+        onRetryPricing: () => {},
+        onBillCreated: () => {},
+        onViewBill: () => {},
+        onOpenAllBills: () => {},
+        onUnresolvedCreate: () => {},
+      }),
+    );
+    assert.match(builderNoPricing, /Connection offline/);
+    assert.match(builderNoPricing, /disabled=""/);
+
+    const builderReady = renderToStaticMarkup(
+      React.createElement(uiMod.PosBillBuilder, {
+        pricingMatrix,
+        pricingLoading: false,
+        pricingError: null,
+        onRetryPricing: () => {},
+        onBillCreated: () => {},
+        onViewBill: () => {},
+        onOpenAllBills: () => {},
+        onUnresolvedCreate: () => {},
+      }),
+    );
+
+    for (const cat of ['32-inch PS4', '50-inch PS5', '50-inch PS4', '65-inch PS5', 'Pro PC', 'Regular PC']) {
+      assert.match(builderReady, new RegExp(cat), `Missing category heading: ${cat}`);
+    }
+    for (const setup of POS_SETUPS) {
+      assert.match(builderReady, new RegExp(`>${setup.code}<`), `Missing setup tile: ${setup.code}`);
+    }
+    assert.doesNotMatch(builderReady, /Available Now|Occupied|Waiting Time/i);
+
+    const builderSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/pos/PosBillBuilder.tsx'), 'utf8');
+    assert.match(builderSrc, /draftMutationIdRef/);
+    assert.match(builderSrc, /submitLockRef/);
+    assert.match(builderSrc, /retryUnresolvedOperation/);
+  });
+
+  await runTest('All Bills table resolves ID/Customer/Mobile/Setup search, renders desktop & mobile rows with 4 actions, and handles empty states', () => {
+    assert.deepEqual(
+      uiMod.resolvePosHistorySearchQuery('RD-00011').serverFilterPatch.customerQuery,
+      'RD-00011',
+    );
+    assert.deepEqual(
+      uiMod.resolvePosHistorySearchQuery('50-A').serverFilterPatch.setupId,
+      '50-A',
+    );
+    const catSearch = uiMod.resolvePosHistorySearchQuery('PS5');
+    assert.equal(catSearch.serverFilterPatch.setupQuery, 'ps5');
+    assert.equal(catSearch.serverFilterPatch.limit, 50);
+    assert.deepEqual(
+      uiMod.resolvePosHistorySearchQuery('50 A').serverFilterPatch.setupId,
+      '50-A',
+    );
+    assert.equal(
+      uiMod.resolvePosHistorySearchQuery('').serverFilterPatch.limit,
+      50,
+    );
+    assert.equal(uiMod.filterVisibleHistoryBillsBySetupQuery([bill1], 'ps5').length, 1);
+    assert.equal(uiMod.filterVisibleHistoryBillsBySetupQuery([bill1], 'ps4').length, 0);
+
+    const historyHtml = renderToStaticMarkup(
+      React.createElement(uiMod.PosHistoryTable, {
+        bills: [bill1],
+        loading: false,
+        filter: { dateRange: 'today', page: 1, limit: 50 },
+        page: 1,
+        totalCount: 1,
+        totalPages: 1,
+        onChangeFilter: () => {},
+        onSelectBill: () => {},
+        onCorrectBill: () => {},
+        onDeleteBill: () => {},
+      }),
+    );
+
+    assert.match(historyHtml, /RD-00011/);
+    assert.match(historyHtml, /Kavya Nair/);
+    assert.match(historyHtml, /View/);
+    assert.match(historyHtml, /Reprint/);
+    assert.match(historyHtml, /Correct/);
+    assert.match(historyHtml, /Delete/);
+    assert.match(historyHtml, /pos-mobile-bill-list/);
+    for (const rangeLabel of ['Today', 'Yesterday', 'Last 7 Days', 'This Month', 'This Year', 'Custom']) {
+      assert.match(historyHtml, new RegExp(rangeLabel));
+    }
+
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(uiMod.PosHistoryTable, {
+        bills: [],
+        loading: false,
+        filter: { dateRange: 'yesterday', page: 1, limit: 50 },
+        page: 1,
+        totalCount: 0,
+        totalPages: 1,
+        onChangeFilter: () => {},
+        onSelectBill: () => {},
+        onCorrectBill: () => {},
+        onDeleteBill: () => {},
+      }),
+    );
+    assert.match(emptyHtml, /No POS bills found/);
+  });
+
+  await runTest('Detail, Correction, and Delete modals render required info, before/after comparison, version conflict guard, and permanent delete checkbox', () => {
+    const detailHtml = renderToStaticMarkup(
+      React.createElement(uiMod.PosBillDetailModal, {
+        bill: bill1,
+        isFreshCreation: true,
+        onClose: () => {},
+        onCorrectBill: () => {},
+        onDeleteBill: () => {},
+      }),
+    );
+    assert.match(detailHtml, /RD-00011/);
+    assert.match(detailHtml, /11 December 2026/);
+    assert.match(detailHtml, /Customer added 30m ext on 50-A/);
+    assert.match(detailHtml, /Print Original/);
+    assert.match(detailHtml, /Print \*\*\* REPRINT \*\*\*/);
+    assert.match(detailHtml, /Correct Bill/);
+    assert.match(detailHtml, /Delete Permanently/);
+
+    const corrHtml = renderToStaticMarkup(
+      React.createElement(uiMod.PosBillCorrectionModal, {
+        bill: bill1,
+        pricingMatrix,
+        onClose: () => {},
+        onCorrected: () => {},
+      }),
+    );
+    assert.match(corrHtml, /Edit Bill &amp; Reconcile Payments/);
+    assert.match(corrHtml, /Original Bill Total/);
+    assert.match(corrHtml, /Corrected Bill Total/);
+    assert.match(corrHtml, /Correction Reason \(Required\)/);
+
+    const corrSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/pos/PosBillCorrectionModal.tsx'), 'utf8');
+    assert.match(corrSrc, /expectedVersion:\s*sourceBill\.version/);
+    assert.match(corrSrc, /CONCURRENCY_CONFLICT/);
+    assert.match(corrSrc, /Reload Latest Bill/);
+
+    const delHtml = renderToStaticMarkup(
+      React.createElement(uiMod.PosBillDeleteModal, {
+        bill: bill1,
+        onClose: () => {},
+        onDeleted: () => {},
+      }),
+    );
+    assert.match(delHtml, /Permanently Delete POS Bill/);
+    assert.match(delHtml, /RD-00011/);
+    assert.match(delHtml, /There is no restore feature or recycle bin/);
+    assert.match(delHtml, /Deletion Reason \(Required\)/);
+    assert.match(delHtml, /I confirm permanently deleting bill/);
+    assert.match(delHtml, /Delete RD-00011 Permanently/);
+
+    const delSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/pos/PosBillDeleteModal.tsx'), 'utf8');
+    assert.match(delSrc, /expectedVersion:\s*bill\.version/);
+    assert.match(delSrc, /deletePosBill/);
+  });
+
+  await runTest('Financials view renders 5 KPIs, breakdown, all 16 setups, daily drilldown, reconciliation warning & PDF/Excel/CSV downloads', () => {
+    const balancedRecon = uiMod.computeFinancialReconciliationSummary(financials);
+    assert.equal(balancedRecon.isBalanced, true);
+    assert.equal(balancedRecon.salesVsReceivedDiffInr, 0);
+
+    const skewedFinancials = {
+      ...financials,
+      totalReceivedInr: 600,
+    };
+    const skewedRecon = uiMod.computeFinancialReconciliationSummary(skewedFinancials);
+    assert.equal(skewedRecon.isBalanced, false);
+    assert.ok(skewedRecon.warningReasons.length >= 1);
+
+    const finHtml = renderToStaticMarkup(
+      React.createElement(uiMod.PosFinancialsView, {
+        financials: skewedFinancials,
+        loading: false,
+        error: null,
+        filter: { dateRange: 'today' },
+        onChangeFilter: () => {},
+        onRefresh: () => {},
+        onInspectDateBills: () => {},
+      }),
+    );
+    assert.match(finHtml, /Total Sales/);
+    assert.match(finHtml, /Cash Received/);
+    assert.match(finHtml, /UPI Received/);
+    assert.match(finHtml, /Total Received/);
+    assert.match(finHtml, /Number of Bills/);
+    assert.match(finHtml, /Reconciliation Warning/);
+    assert.match(finHtml, /Payment Mode Breakdown/);
+    assert.match(finHtml, /Category-wise Revenue/);
+    assert.match(finHtml, /Setup-wise Revenue \(All 16 Setups\)/);
+    for (const setup of POS_SETUPS) {
+      assert.match(finHtml, new RegExp(`>${setup.code}<`), `Financials setup table missing ${setup.code}`);
+    }
+    assert.match(finHtml, /Daily Breakdown/);
+    assert.match(finHtml, /Inspect Bills/);
+    assert.match(finHtml, /Download PDF/);
+    assert.match(finHtml, /Download Excel/);
+    assert.match(finHtml, /Download CSV/);
+
+    const finSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/pos/PosFinancialsView.tsx'), 'utf8');
+    assert.match(finSrc, /fetchAllPosBillsForExport/);
+    assert.match(finSrc, /exportPosFinancialsToPdf/);
+    assert.match(finSrc, /exportPosFinancialsToExcel/);
+    assert.match(finSrc, /exportPosFinancialsToCsv/);
+    assert.doesNotMatch(finSrc, /jszip|zip/i);
+  });
+
+  await runTest('PosBillsView connects all 3 primary tabs and pos-bills.css keeps responsive dark slate without neon/glow/gold', () => {
+    const viewSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/views/PosBillsView.tsx'), 'utf8');
+    assert.match(viewSrc, /NEW BILL/);
+    assert.match(viewSrc, /ALL BILLS/);
+    assert.match(viewSrc, /FINANCIALS/);
+    assert.match(viewSrc, /PosBillCorrectionModal/);
+    assert.match(viewSrc, /PosBillDeleteModal/);
+    assert.match(viewSrc, /PosFinancialsView/);
+    assert.match(viewSrc, /retryUnresolvedOperation/);
+
+    const cssSrc = fs.readFileSync(path.join(rootDir, 'client/src/styles/pos-bills.css'), 'utf8');
+    assert.match(cssSrc, /@media \(max-width: 1120px\)/);
+    assert.match(cssSrc, /@media \(max-width: 820px\)/);
+    assert.match(cssSrc, /@media \(max-width: 540px\)/);
+    assert.match(cssSrc, /\.pos-mobile-bill-list/);
+    assert.doesNotMatch(cssSrc, /gold|box-shadow:\s*0\s+0\s+1|neon/i);
+  });
+} finally {
+  cleanup();
+}
+
+console.log('\n--------------------------------------------------------------------');
+console.log(`POS Phase 4 UI & Integration Tests: ${passed} passed, ${failed} failed`);
+console.log('--------------------------------------------------------------------\n');
+
+if (failed > 0) {
+  process.exit(1);
+}

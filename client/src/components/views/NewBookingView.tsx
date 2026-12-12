@@ -9,10 +9,22 @@ import {
   Minus,
   Printer,
 } from 'lucide-react';
-import { BookingRecord } from '@rd-dashboard/shared';
-import { createBookingApi } from '../../services/api.ts';
+import {
+  BookingRecord,
+  type BookingFoodSelection,
+  type BookingPaymentStatus,
+} from '@rd-dashboard/shared';
+import { createBookingBatchApi } from '../../services/api.ts';
 import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { useBookings } from '../../hooks/useBookings.ts';
+import { BookingFoodSelector } from '../booking/BookingFoodSelector.tsx';
+import { BookingPaymentFields } from '../booking/BookingPaymentFields.tsx';
+import {
+  formatBookingAmountDisplay,
+  formatBookingPaymentStatusLabel,
+  validateBookingFoodSelections,
+  validateBookingPaymentInput,
+} from '../../utils/bookingEnhancements.ts';
 import {
   SETUP_CAPACITY_REGISTRY,
   SetupCapacityRule,
@@ -80,6 +92,11 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
   const [customerName, setCustomerName] = useState<string>('Customer');
   const [customerPhone, setCustomerPhone] = useState<string>('');
 
+  // Advanced Booking Food Selection & Manual Payment Status
+  const [foodItems, setFoodItems] = useState<BookingFoodSelection[]>([]);
+  const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus | null>(null);
+  const [paymentAmountInput, setPaymentAmountInput] = useState<string>('');
+
   // Duration in minutes (1h to 5h in 30m steps, default 60 min)
   const [durationMinutes, setDurationMinutes] = useState<number>(() => {
     if (initialDuration && initialDuration >= 60 && initialDuration <= 300) {
@@ -127,7 +144,11 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
     timingDisplay: string;
     customerName: string;
     totalPlayers: number;
+    foodItems: BookingFoodSelection[];
+    paymentStatus?: BookingPaymentStatus;
+    paidAmountInr?: number | null;
     rawBooking: BookingRecord;
+    rawBookings: BookingRecord[];
   } | null>(null);
 
   // Proposed Start Time for ADVANCED booking
@@ -237,6 +258,7 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
   const handleConfirmBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
+    setErrorMessage(null);
 
     if (totalSetupsSelected === 0) {
       setErrorMessage('Please select at least one physical setup.');
@@ -246,6 +268,29 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
     if (isShopClosed(targetStartMs)) {
       setErrorMessage('Booking time is outside operating hours (10:00 AM – 11:30 PM IST).');
       return;
+    }
+
+    let validatedFood: BookingFoodSelection[] = [];
+    let validatedPayment: { paymentStatus: BookingPaymentStatus; paidAmountInr: number | null } | null = null;
+    if (mode === 'ADVANCED') {
+      const foodValidation = validateBookingFoodSelections(foodItems);
+      if (!foodValidation.valid) {
+        setErrorMessage(foodValidation.error);
+        return;
+      }
+      const paymentValidation = validateBookingPaymentInput({
+        paymentStatus,
+        amountInput: paymentAmountInput,
+      });
+      if (!paymentValidation.valid) {
+        setErrorMessage(paymentValidation.error);
+        return;
+      }
+      validatedFood = foodValidation.items;
+      validatedPayment = {
+        paymentStatus: paymentValidation.paymentStatus,
+        paidAmountInr: paymentValidation.paidAmountInr,
+      };
     }
 
     // Pre-validate slot availability for all selected setups
@@ -277,9 +322,17 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
         durationMinutes,
         stations: stationAllocations,
         allowConflict: false,
+        ...(mode === 'ADVANCED' && validatedPayment
+          ? {
+              foodItems: validatedFood,
+              paymentStatus: validatedPayment.paymentStatus,
+              paidAmountInr: validatedPayment.paidAmountInr,
+            }
+          : {}),
       };
 
-      const result = await createBookingApi(bookingDto as any);
+      const batch = await createBookingBatchApi(bookingDto as any);
+      const result = batch.primary;
       refreshBookings();
       if (onBookingCreated) onBookingCreated(result);
 
@@ -295,7 +348,11 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
         timingDisplay: `${formatClockTime12(targetStartMs)} → ${formatClockTime12(targetEndMs)} (${formatDurationHumanFriendly(durationMinutes)})`,
         customerName: customerName.trim() || 'Customer',
         totalPlayers: totalPlayersAllocated,
+        foodItems: mode === 'ADVANCED' ? validatedFood : [],
+        paymentStatus: mode === 'ADVANCED' ? result.paymentStatus : undefined,
+        paidAmountInr: mode === 'ADVANCED' ? result.paidAmountInr : undefined,
         rawBooking: result,
+        rawBookings: batch.bookings,
       });
     } catch (err: any) {
       setErrorMessage(err?.message || 'Failed to create booking. Please check availability and try again.');
@@ -312,6 +369,9 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
     setSelectedSetups({});
     setCustomerName('Customer');
     setCustomerPhone('');
+    setFoodItems([]);
+    setPaymentStatus(null);
+    setPaymentAmountInput('');
   };
 
   return (
@@ -402,20 +462,10 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
       {/* ─── ERROR BANNER ─── */}
       {errorMessage && (
         <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.75rem',
-            padding: '0.85rem 1rem',
-            borderRadius: '10px',
-            background: 'rgba(239, 68, 68, 0.15)',
-            border: '1px solid #ef4444',
-            color: '#fca5a5',
-            marginBottom: '1.25rem',
-            fontSize: '0.9rem',
-          }}
+          aria-live="polite"
+          className="booking-error-banner"
         >
-          <AlertCircle size={20} color="#ef4444" style={{ flexShrink: 0 }} />
+          <AlertCircle size={20} style={{ flexShrink: 0 }} />
           <span>{errorMessage}</span>
         </div>
       )}
@@ -425,16 +475,14 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
         {/* ─── STEP 1: CUSTOMER DETAILS ─── */}
         <div className="booking-form-panel booking-customer-panel">
           <div className="booking-step-heading">
-                      <span style={{ fontSize: '0.75rem', fontWeight: 800, padding: '0.2rem 0.55rem', borderRadius: '4px', background: '#3b82f6', color: '#fff' }}>
-              STEP 1
-            </span>
-            <span style={{ fontSize: '0.95rem', fontWeight: 700, color: '#e2e8f0' }}>Customer Details</span>
+            <span className="booking-step-badge">STEP 1</span>
+            <span className="booking-step-title">Customer Details</span>
           </div>
 
           <div className="booking-customer-fields">
             <div>
               <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.35rem' }}>
-                Customer Name <span style={{ color: '#ef4444' }}>*</span>
+                Customer Name <span style={{ color: '#d17b76' }}>*</span>
               </label>
               <input
                 type="text"
@@ -466,10 +514,8 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
         {/* ─── STEP 2: DURATION & TIME CONFIGURATION ─── */}
         <div className="booking-form-panel booking-time-panel">
           <div className="booking-step-heading">
-            <span style={{ fontSize: '0.75rem', fontWeight: 800, padding: '0.2rem 0.55rem', borderRadius: '4px', background: '#3b82f6', color: '#fff' }}>
-              STEP 2
-            </span>
-                      <span style={{ fontSize: '0.95rem', fontWeight: 700, color: '#e2e8f0' }}>
+            <span className="booking-step-badge">STEP 2</span>
+            <span className="booking-step-title">
               {mode === 'ADVANCED' ? 'Scheduled Start Time & Duration' : 'Desired Duration & Category'}
             </span>
           </div>
@@ -479,25 +525,14 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
             <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.5rem' }}>
               Select Duration (1H to 5H)
             </label>
-            <div className="booking-duration-options">
+            <div className="booking-duration-options" role="group" aria-label="Booking duration presets">
               {DURATION_PRESETS.map((preset) => (
                 <button
                   key={preset.minutes}
                   type="button"
                   onClick={() => setDurationMinutes(preset.minutes)}
-                  className={`duration-pill-btn booking-duration-option ${durationMinutes === preset.minutes ? 'is-selected' : ''}`}
-                  style={{
-                    padding: '0.55rem 0.9rem',
-                    borderRadius: '8px',
-                    border: durationMinutes === preset.minutes ? '2px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.1)',
-                    background: durationMinutes === preset.minutes ? 'rgba(56, 189, 248, 0.2)' : 'rgba(30, 41, 59, 0.5)',
-                    color: durationMinutes === preset.minutes ? '#38bdf8' : '#cbd5e1',
-                    fontWeight: 700,
-                    fontSize: '0.85rem',
-                    cursor: 'pointer',
-                    minHeight: '44px',
-                    minWidth: '58px',
-                  }}
+                  aria-pressed={durationMinutes === preset.minutes}
+                  className={`booking-duration-option ${durationMinutes === preset.minutes ? 'is-selected' : ''}`}
                 >
                   {preset.label}
                 </button>
@@ -518,20 +553,12 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                   amPm={timeState.amPm}
                   onChange={(t) => setTimeState({ ...t, isPastClosing: false })}
                 />
-                <div
-                  className="booking-calculated-window"
-                  style={{
-                    padding: '0.75rem 1rem',
-                    borderRadius: '8px',
-                    background: 'rgba(30, 41, 59, 0.6)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                  }}
-                >
-                  <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>CALCULATED TIME WINDOW</div>
-                  <div style={{ fontSize: '1rem', fontWeight: 800, color: '#38bdf8', marginTop: '0.2rem' }}>
+                <div className="booking-calculated-window">
+                  <div className="booking-calculated-label">CALCULATED TIME WINDOW</div>
+                  <div className="booking-calculated-range">
                     {formatClockTime12(advancedStartMs)} → {formatClockTime12(advancedEndMs)}
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                  <div className="booking-calculated-sub">
                     {formatDurationHumanFriendly(durationMinutes)} duration
                   </div>
                 </div>
@@ -547,7 +574,7 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                 <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.5rem' }}>
                   Filter by Setup Category
                 </label>
-                <div className="booking-category-options">
+                <div className="booking-category-options" role="group" aria-label="Setup category filters">
                   {CATEGORY_TABS.map((cat) => (
                     <button
                       key={cat.id}
@@ -556,18 +583,8 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                         setCategoryFilter(cat.id);
                         setSelectedSlotIndex(0);
                       }}
+                      aria-pressed={categoryFilter === cat.id}
                       className={`booking-category-option ${categoryFilter === cat.id ? 'is-selected' : ''}`}
-                      style={{
-                        padding: '0.5rem 0.85rem',
-                        borderRadius: '8px',
-                        border: categoryFilter === cat.id ? '2px solid #10b981' : '1px solid rgba(255, 255, 255, 0.1)',
-                        background: categoryFilter === cat.id ? 'rgba(16, 185, 129, 0.2)' : 'rgba(30, 41, 59, 0.5)',
-                        color: categoryFilter === cat.id ? '#10b981' : '#cbd5e1',
-                        fontWeight: 700,
-                        fontSize: '0.82rem',
-                        cursor: 'pointer',
-                        minHeight: '44px',
-                      }}
                     >
                       {cat.label}
                     </button>
@@ -577,37 +594,27 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
 
               {/* Spotlight Capacity Card */}
               {activeSlotGroup ? (
-                <div
-                  className="availability-spotlight-card"
-                  style={{
-                    padding: '1.25rem',
-                    borderRadius: '12px',
-                    background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.15) 0%, rgba(6, 78, 59, 0.25) 100%)',
-                    border: '2px solid #10b981',
-                    marginBottom: '1rem',
-                  }}
-                >
+                <div className="availability-spotlight-card">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                       <span
+                        className="booking-spotlight-badge"
                         style={{
                           fontSize: '0.75rem',
                           fontWeight: 800,
                           padding: '0.25rem 0.6rem',
                           borderRadius: '6px',
-                          background: '#10b981',
-                          color: '#064e3b',
                           letterSpacing: '0.04em',
                         }}
                       >
                         NEXT COMPLETE SLOT (≥ 1H)
                       </span>
                       {activeSlotGroup.isAvailableNow ? (
-                        <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#34d399' }}>
+                        <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#9ebca8' }}>
                           ⚡ AVAILABLE NOW
                         </span>
                       ) : (
-                        <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#fbbf24' }}>
+                        <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#d19a6d' }}>
                           ⏳ {activeSlotGroup.waitFormatted}
                         </span>
                       )}
@@ -616,27 +623,18 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSelectAllInGroup(activeSlotGroup)}
-                      style={{
-                        padding: '0.35rem 0.75rem',
-                        borderRadius: '6px',
-                        background: 'rgba(16, 185, 129, 0.25)',
-                        border: '1px solid #10b981',
-                        color: '#34d399',
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
+                      className="booking-spotlight-select-all"
                     >
                       + Select All {activeSlotGroup.totalSetups} Setups
                     </button>
                   </div>
 
                   {/* DIRECT CAPACITY INFORMATION */}
-                  <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#ffffff', letterSpacing: '0.01em', marginBottom: '0.35rem' }}>
+                  <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#ffffff', letterSpacing: '0.01em', marginBottom: '0.35rem' }}>
                     NEXT AVAILABLE · {activeSlotGroup.startTimeFormatted} — {activeSlotGroup.totalSetups} SETUPS, {activeSlotGroup.totalPlayerCapacity} PLAYERS
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', color: '#a7f3d0', fontSize: '0.88rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', fontSize: '0.88rem' }}>
                     <span>Slot: <strong>{activeSlotGroup.startTimeFormatted} → {activeSlotGroup.endTimeFormatted}</strong></span>
                     <span>•</span>
                     <span>Duration: <strong>{formatDurationHumanFriendly(durationMinutes)}</strong></span>
@@ -646,11 +644,11 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
 
                   {/* Multiple slot time picker if multiple times exist */}
                   {slotGroups.length > 1 && (
-                    <div style={{ marginTop: '1rem', paddingTop: '0.75rem', borderTop: '1px solid rgba(16, 185, 129, 0.2)' }}>
-                      <span style={{ fontSize: '0.78rem', color: '#94a3b8', display: 'block', marginBottom: '0.4rem' }}>
+                    <div style={{ marginTop: '1rem', paddingTop: '0.75rem', borderTop: '1px solid rgba(190, 207, 219, 0.16)' }}>
+                      <span style={{ fontSize: '0.78rem', color: '#aeb8c2', display: 'block', marginBottom: '0.45rem' }}>
                         Other available times for {formatDurationHumanFriendly(durationMinutes)}:
                       </span>
-                      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <div className="booking-slot-pills-list" role="group" aria-label="Alternative slot start times">
                         {slotGroups.map((g, idx) => (
                           <button
                             key={g.startMs}
@@ -659,16 +657,8 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                               setSelectedSlotIndex(idx);
                               setSelectedSetups({});
                             }}
-                            style={{
-                              padding: '0.35rem 0.7rem',
-                              borderRadius: '6px',
-                              background: selectedSlotIndex === idx ? '#10b981' : 'rgba(15, 23, 42, 0.6)',
-                              border: selectedSlotIndex === idx ? '1px solid #34d399' : '1px solid rgba(255, 255, 255, 0.1)',
-                              color: selectedSlotIndex === idx ? '#064e3b' : '#cbd5e1',
-                              fontSize: '0.8rem',
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                            }}
+                            aria-pressed={selectedSlotIndex === idx}
+                            className={`booking-slot-pill ${selectedSlotIndex === idx ? 'is-selected' : ''}`}
                           >
                             {g.startTimeFormatted} ({g.totalSetups} setups)
                           </button>
@@ -678,18 +668,9 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                   )}
                 </div>
               ) : (
-                <div
-                  style={{
-                    padding: '1.5rem',
-                    borderRadius: '12px',
-                    background: 'rgba(239, 68, 68, 0.1)',
-                    border: '1px solid #ef4444',
-                    color: '#fca5a5',
-                    textAlign: 'center',
-                  }}
-                >
-                  <AlertCircle size={28} color="#ef4444" style={{ margin: '0 auto 0.5rem' }} />
-                  <div style={{ fontWeight: 700, fontSize: '1rem' }}>No Setups Available Today</div>
+                <div className="booking-empty-availability-box">
+                  <AlertCircle size={28} style={{ margin: '0 auto 0.5rem', color: '#d17b76' }} />
+                  <div style={{ fontWeight: 700, fontSize: '1rem', color: '#f4f6f8' }}>No Setups Available Today</div>
                   <div style={{ fontSize: '0.82rem', marginTop: '0.25rem', color: '#cbd5e1' }}>
                     RD Game Zone operating hours end at 11:30 PM. No complete {formatDurationHumanFriendly(durationMinutes)} window fits before close.
                   </div>
@@ -703,16 +684,14 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
         <div className="booking-form-panel booking-setup-panel">
           <div className="booking-step-heading booking-setup-heading">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span style={{ fontSize: '0.75rem', fontWeight: 800, padding: '0.2rem 0.55rem', borderRadius: '4px', background: '#3b82f6', color: '#fff' }}>
-                STEP 3
-              </span>
-              <span style={{ fontSize: '0.95rem', fontWeight: 700, color: '#e2e8f0' }}>
+              <span className="booking-step-badge">STEP 3</span>
+              <span className="booking-step-title">
                 Select Physical Setup(s) & Assign Players
               </span>
             </div>
 
             <div className="booking-selection-counts">
-              Selected: <strong style={{ color: '#38bdf8' }}>{totalSetupsSelected} Setups</strong> · <strong style={{ color: '#34d399' }}>{totalPlayersAllocated} Players</strong>
+              Selected: <strong>{totalSetupsSelected} Setups</strong> · <strong>{totalPlayersAllocated} Players</strong>
             </div>
           </div>
 
@@ -743,57 +722,28 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                       if (!isAvailable && !isSelected) return;
                       handleToggleSetup(setup);
                     }}
-                    style={{
-                      borderRadius: '10px',
-                      padding: '0.85rem',
-                      background: isSelected
-                        ? 'rgba(56, 189, 248, 0.15)'
-                        : !isAvailable
-                        ? 'rgba(15, 23, 42, 0.4)'
-                        : 'rgba(30, 41, 59, 0.6)',
-                      border: isSelected
-                        ? '2px solid #38bdf8'
-                        : !isAvailable
-                        ? '1px solid rgba(255, 255, 255, 0.05)'
-                        : '1px solid rgba(255, 255, 255, 0.1)',
-                      cursor: !isAvailable && !isSelected ? 'not-allowed' : 'pointer',
-                      opacity: !isAvailable && !isSelected ? 0.5 : 1,
-                      transition: 'all 0.18s ease',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      minHeight: '110px',
-                    }}
                   >
                     <div>
                       <div className="booking-setup-card-heading" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.35rem' }}>
                         <div>
-                          <strong className="booking-setup-name" style={{ fontSize: '0.95rem', color: isSelected ? '#38bdf8' : '#fff' }}>
+                          <strong className="booking-setup-name">
                             {setup.name}
                           </strong>
-                          <span className="booking-setup-meta" style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8' }}>
+                          <span className="booking-setup-meta">
                             {setup.platform} · Max {setup.maxPlayers}P
                           </span>
                         </div>
                         {isSelected && (
-                          <span className="booking-setup-selected" style={{ padding: '0.15rem 0.45rem', borderRadius: '4px', background: '#38bdf8', color: '#0f172a', fontSize: '0.72rem', fontWeight: 800 }}>
+                          <span className="booking-setup-selected">
                             SELECTED
                           </span>
                         )}
                       </div>
 
                       {/* Status badge */}
-                      <div className="booking-setup-status-wrap" style={{ marginTop: '0.4rem' }}>
+                      <div className="booking-setup-status-wrap">
                         <span
-                          className="booking-setup-status"
-                          style={{
-                            fontSize: '0.72rem',
-                            fontWeight: 700,
-                            padding: '0.15rem 0.45rem',
-                            borderRadius: '4px',
-                            background: isAvailable ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-                            color: isAvailable ? '#34d399' : '#f87171',
-                          }}
+                          className={`booking-setup-status ${isAvailable ? 'is-available' : 'is-unavailable'}`}
                         >
                           {isAvailable ? 'AVAILABLE FOR SLOT' : (state.windowStatusBadgeText || 'UNAVAILABLE')}
                         </span>
@@ -806,40 +756,23 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                         className="booking-player-stepper"
                         onClick={(e) => e.stopPropagation()}
                         style={{
-                          marginTop: '0.75rem',
-                          paddingTop: '0.5rem',
-                          borderTop: '1px solid rgba(56, 189, 248, 0.2)',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
                         }}
                       >
-                        <span style={{ fontSize: '0.78rem', color: '#cbd5e1', fontWeight: 600 }}>
-                          Players:
-                        </span>
-                        <div className="booking-player-controls" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                        <span>Players:</span>
+                        <div className="booking-player-controls" style={{ display: 'flex', alignItems: 'center' }}>
                           <button
                             type="button"
                             className="booking-player-button"
                             disabled={allocatedPlayers <= 1}
                             onClick={(e) => handleAdjustPlayers(setup, -1, e)}
-                            style={{
-                              width: '28px',
-                              height: '28px',
-                              borderRadius: '6px',
-                              border: '1px solid rgba(255, 255, 255, 0.2)',
-                              background: '#1e293b',
-                              color: '#fff',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              cursor: allocatedPlayers <= 1 ? 'not-allowed' : 'pointer',
-                              opacity: allocatedPlayers <= 1 ? 0.4 : 1,
-                            }}
+                            aria-label={`Decrease players for ${setup.name}`}
                           >
                             <Minus size={14} />
                           </button>
-                          <span className="booking-player-count" style={{ fontSize: '0.9rem', fontWeight: 800, color: '#38bdf8', minWidth: '24px', textAlign: 'center' }}>
+                          <span className="booking-player-count">
                             {allocatedPlayers}P
                           </span>
                           <button
@@ -847,19 +780,7 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                             className="booking-player-button"
                             disabled={allocatedPlayers >= setup.maxPlayers}
                             onClick={(e) => handleAdjustPlayers(setup, 1, e)}
-                            style={{
-                              width: '28px',
-                              height: '28px',
-                              borderRadius: '6px',
-                              border: '1px solid rgba(255, 255, 255, 0.2)',
-                              background: '#1e293b',
-                              color: '#fff',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              cursor: allocatedPlayers >= setup.maxPlayers ? 'not-allowed' : 'pointer',
-                              opacity: allocatedPlayers >= setup.maxPlayers ? 0.4 : 1,
-                            }}
+                            aria-label={`Increase players for ${setup.name}`}
                           >
                             <Plus size={14} />
                           </button>
@@ -898,52 +819,26 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                           event.preventDefault();
                           handleToggleSetup(setup);
                         }}
-                        style={{
-                          borderRadius: '10px',
-                          padding: '0.85rem',
-                          background: isSelected
-                            ? 'rgba(16, 185, 129, 0.15)'
-                            : 'rgba(30, 41, 59, 0.6)',
-                          border: isSelected
-                            ? '2px solid #10b981'
-                            : '1px solid rgba(255, 255, 255, 0.1)',
-                          cursor: 'pointer',
-                          transition: 'all 0.18s ease',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          justifyContent: 'space-between',
-                          minHeight: '110px',
-                        }}
                       >
                         <div>
                           <div className="booking-setup-card-heading" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.35rem' }}>
                             <div>
-                              <strong className="booking-setup-name" style={{ fontSize: '0.95rem', color: isSelected ? '#10b981' : '#fff' }}>
+                              <strong className="booking-setup-name">
                                 {setup.name}
                               </strong>
-                              <span className="booking-setup-meta" style={{ display: 'block', fontSize: '0.75rem', color: '#94a3b8' }}>
+                              <span className="booking-setup-meta">
                                 {setup.platform} · Max {setup.maxPlayers}P
                               </span>
                             </div>
                             {isSelected && (
-                              <span className="booking-setup-selected" style={{ padding: '0.15rem 0.45rem', borderRadius: '4px', background: '#10b981', color: '#064e3b', fontSize: '0.72rem', fontWeight: 800 }}>
+                              <span className="booking-setup-selected">
                                 SELECTED
                               </span>
                             )}
                           </div>
 
-                          <div className="booking-setup-status-wrap" style={{ marginTop: '0.4rem' }}>
-                            <span
-                              className="booking-setup-status"
-                              style={{
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                padding: '0.15rem 0.45rem',
-                                borderRadius: '4px',
-                                background: 'rgba(16, 185, 129, 0.2)',
-                                color: '#34d399',
-                              }}
-                            >
+                          <div className="booking-setup-status-wrap">
+                            <span className="booking-setup-status is-available">
                               READY AT <strong className="booking-slot-start-time">{cand.startTimeFormatted}</strong>
                             </span>
                           </div>
@@ -955,40 +850,23 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                             className="booking-player-stepper"
                             onClick={(e) => e.stopPropagation()}
                             style={{
-                              marginTop: '0.75rem',
-                              paddingTop: '0.5rem',
-                              borderTop: '1px solid rgba(16, 185, 129, 0.2)',
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'space-between',
                             }}
                           >
-                            <span style={{ fontSize: '0.78rem', color: '#cbd5e1', fontWeight: 600 }}>
-                              Players:
-                            </span>
-                            <div className="booking-player-controls" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                            <span>Players:</span>
+                            <div className="booking-player-controls" style={{ display: 'flex', alignItems: 'center' }}>
                               <button
                                 type="button"
                                 className="booking-player-button"
                                 disabled={allocatedPlayers <= 1}
                                 onClick={(e) => handleAdjustPlayers(setup, -1, e)}
-                                style={{
-                                  width: '28px',
-                                  height: '28px',
-                                  borderRadius: '6px',
-                                  border: '1px solid rgba(255, 255, 255, 0.2)',
-                                  background: '#1e293b',
-                                  color: '#fff',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  cursor: allocatedPlayers <= 1 ? 'not-allowed' : 'pointer',
-                                  opacity: allocatedPlayers <= 1 ? 0.4 : 1,
-                                }}
+                                aria-label={`Decrease players for ${setup.name}`}
                               >
                                 <Minus size={14} />
                               </button>
-                              <span className="booking-player-count" style={{ fontSize: '0.9rem', fontWeight: 800, color: '#10b981', minWidth: '24px', textAlign: 'center' }}>
+                              <span className="booking-player-count">
                                 {allocatedPlayers}P
                               </span>
                               <button
@@ -996,19 +874,7 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                                 className="booking-player-button"
                                 disabled={allocatedPlayers >= setup.maxPlayers}
                                 onClick={(e) => handleAdjustPlayers(setup, 1, e)}
-                                style={{
-                                  width: '28px',
-                                  height: '28px',
-                                  borderRadius: '6px',
-                                  border: '1px solid rgba(255, 255, 255, 0.2)',
-                                  background: '#1e293b',
-                                  color: '#fff',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  cursor: allocatedPlayers >= setup.maxPlayers ? 'not-allowed' : 'pointer',
-                                  opacity: allocatedPlayers >= setup.maxPlayers ? 0.4 : 1,
-                                }}
+                                aria-label={`Increase players for ${setup.name}`}
                               >
                                 <Plus size={14} />
                               </button>
@@ -1028,28 +894,61 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
           )}
         </div>
 
-        {/* ─── STEP 4: MULTI-SETUP SUMMARY & CONFIRMATION ─── */}
+        {/* ─── STEP 4 (ADVANCED BOOKING ONLY): FOOD SELECTION MENU ─── */}
+        {mode === 'ADVANCED' && (
+          <div className="booking-form-panel booking-food-panel">
+            <div className="booking-step-heading">
+              <span className="booking-step-badge">STEP 4</span>
+              <span className="booking-step-title">
+                Food Selection (Optional · Quantity Only)
+              </span>
+            </div>
+
+            <BookingFoodSelector
+              value={foodItems}
+              onChange={setFoodItems}
+              disabled={isSubmitting}
+            />
+          </div>
+        )}
+
+        {/* ─── STEP 5 (ADVANCED BOOKING ONLY): MANUAL PAYMENT INFORMATION ─── */}
+        {mode === 'ADVANCED' && (
+          <div className="booking-form-panel booking-payment-panel">
+            <div className="booking-step-heading">
+              <span className="booking-step-badge">STEP 5</span>
+              <span className="booking-step-title">
+                Payment Information
+              </span>
+            </div>
+
+            <BookingPaymentFields
+              paymentStatus={paymentStatus}
+              onPaymentStatusChange={setPaymentStatus}
+              amountInput={paymentAmountInput}
+              onAmountInputChange={setPaymentAmountInput}
+              disabled={isSubmitting}
+              idPrefix="new-booking"
+            />
+          </div>
+        )}
+
+        {/* ─── MULTI-SETUP SUMMARY & CONFIRMATION ─── */}
         <div
-          className="multi-setup-summary-card"
-          style={{
-            background: 'rgba(15, 23, 42, 0.85)',
-            borderRadius: '12px',
-            padding: '1.25rem',
-            border: totalSetupsSelected > 0 ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.08)',
-          }}
+          className={`multi-setup-summary-card ${totalSetupsSelected > 0 ? 'has-selection' : ''}`}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.85rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '1rem', fontWeight: 800, color: '#f8fafc' }}>
+          <div className="booking-summary-top-row">
+            <span className="booking-summary-heading">
               Booking Summary
             </span>
-            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <span style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', fontSize: '0.8rem', fontWeight: 700 }}>
+            <div className="booking-summary-badges">
+              <span className="booking-summary-chip">
                 {totalSetupsSelected} {totalSetupsSelected === 1 ? 'Setup' : 'Setups'}
               </span>
-              <span style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', fontSize: '0.8rem', fontWeight: 700 }}>
+              <span className="booking-summary-chip is-players">
                 {totalPlayersAllocated} {totalPlayersAllocated === 1 ? 'Player' : 'Players'}
               </span>
-              <span style={{ padding: '0.2rem 0.6rem', borderRadius: '6px', background: 'rgba(255, 255, 255, 0.1)', color: '#cbd5e1', fontSize: '0.8rem', fontWeight: 700 }}>
+              <span className="booking-summary-chip">
                 {formatDurationHumanFriendly(durationMinutes)}
               </span>
             </div>
@@ -1057,27 +956,53 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
 
           {/* Setup Breakdown List */}
           {totalSetupsSelected > 0 ? (
-            <div style={{ marginBottom: '1rem', background: 'rgba(30, 41, 59, 0.5)', borderRadius: '8px', padding: '0.75rem' }}>
-              <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginBottom: '0.4rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            <div className="booking-summary-breakdown">
+              <div className="booking-summary-breakdown-title">
                 Assigned Setups & Player Breakdown:
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                 {selectedEntries.map(([stId, pCount]) => {
                   const s = SETUP_CAPACITY_REGISTRY[stId];
                   return (
-                    <div key={stId} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: '#e2e8f0' }}>
+                    <div key={stId} className="booking-summary-setup-line">
                       <span>• <strong>{s?.name || stId}</strong> ({s?.platform})</span>
-                      <span style={{ color: '#38bdf8', fontWeight: 700 }}>{pCount} {pCount === 1 ? 'Player' : 'Players'}</span>
+                      <span className="booking-summary-setup-players">{pCount} {pCount === 1 ? 'Player' : 'Players'}</span>
                     </div>
                   );
                 })}
               </div>
-              <div style={{ marginTop: '0.65rem', paddingTop: '0.5rem', borderTop: '1px solid rgba(255, 255, 255, 0.08)', fontSize: '0.82rem', color: '#94a3b8' }}>
-                Scheduled Slot: <strong className="booking-scheduled-slot" style={{ color: '#fff' }}>{formatClockTime12(targetStartMs)} → {formatClockTime12(targetEndMs)}</strong>
+              <div className="booking-summary-slot-row">
+                Scheduled Slot: <strong className="booking-scheduled-slot">{formatClockTime12(targetStartMs)} → {formatClockTime12(targetEndMs)}</strong>
               </div>
+              {mode === 'ADVANCED' && (
+                <div className="booking-summary-enhancements">
+                  <div className="booking-summary-subrow">
+                    <span>Food Order:</span>
+                    <strong>
+                      {foodItems.length > 0
+                        ? foodItems.map((item) => `${item.name} × ${item.quantity}`).join(', ')
+                        : 'None selected'}
+                    </strong>
+                  </div>
+                  <div className="booking-summary-subrow">
+                    <span>Payment Status:</span>
+                    <strong>{paymentStatus ? formatBookingPaymentStatusLabel(paymentStatus) : 'Not selected'}</strong>
+                  </div>
+                  <div className="booking-summary-subrow">
+                    <span>Amount Received:</span>
+                    <strong>
+                      {paymentAmountInput.trim() === ''
+                        ? 'Not entered'
+                        : formatBookingAmountDisplay(
+                            /^\d+$/.test(paymentAmountInput.trim()) ? Number(paymentAmountInput.trim()) : null,
+                          )}
+                    </strong>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
-            <div style={{ padding: '0.75rem', borderRadius: '8px', background: 'rgba(255, 255, 255, 0.03)', color: '#94a3b8', fontSize: '0.85rem', marginBottom: '1rem' }}>
+            <div className="booking-summary-empty">
               Please select at least one physical setup above to proceed.
             </div>
           )}
@@ -1087,24 +1012,6 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
             type="submit"
             className="booking-confirm-button"
             disabled={isSubmitting || totalSetupsSelected === 0}
-            style={{
-              width: '100%',
-              minHeight: '48px',
-              padding: '0.85rem',
-              borderRadius: '10px',
-              border: 'none',
-              background: mode === 'ADVANCED' ? '#38bdf8' : '#10b981',
-              color: '#0f172a',
-              fontSize: '1rem',
-              fontWeight: 800,
-              cursor: isSubmitting || totalSetupsSelected === 0 ? 'not-allowed' : 'pointer',
-              opacity: isSubmitting || totalSetupsSelected === 0 ? 0.5 : 1,
-              transition: 'all 0.2s ease',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.5rem',
-            }}
           >
             {isSubmitting ? (
               <span>Creating Booking...</span>
@@ -1126,6 +1033,7 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
       {/* ─── CONFIRMATION MODAL ─── */}
       {confirmedBooking && (
         <div
+          className="booking-confirmation-backdrop"
           style={{
             position: 'fixed',
             inset: 0,
@@ -1138,89 +1046,72 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
             padding: '1rem',
           }}
         >
-          <div
-            style={{
-              background: '#0f172a',
-              borderRadius: '16px',
-              border: '2px solid #38bdf8',
-              padding: '1.75rem',
-              maxWidth: '480px',
-              width: '100%',
-              textAlign: 'center',
-              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7)',
-            }}
-          >
-            <div
-              style={{
-                width: '56px',
-                height: '56px',
-                borderRadius: '50%',
-                background: 'rgba(56, 189, 248, 0.2)',
-                border: '2px solid #38bdf8',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                margin: '0 auto 1rem',
-                color: '#38bdf8',
-              }}
-            >
-              <Check size={32} />
+          <div className="booking-confirmation-dialog" role="dialog" aria-modal="true" aria-label="Booking Confirmed">
+            <div className="booking-confirmation-check">
+              <Check size={30} />
             </div>
 
-            <h2 style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0 0 0.5rem', color: '#fff' }}>
+            <h2 style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0 0 0.5rem', color: '#f4f6f8' }}>
               Booking Confirmed!
             </h2>
 
             {/* Token Badge */}
             {confirmedBooking.tokenDisplay && (
-              <div
-                style={{
-                  display: 'inline-block',
-                  padding: '0.4rem 1.25rem',
-                  borderRadius: '8px',
-                  background: '#38bdf8',
-                  color: '#0f172a',
-                  fontWeight: 900,
-                  fontSize: '1.25rem',
-                  letterSpacing: '0.04em',
-                  margin: '0.5rem auto 1.25rem',
-                }}
-              >
+              <div className="booking-confirmation-token">
                 {confirmedBooking.tokenDisplay}
               </div>
             )}
 
-            <div style={{ background: 'rgba(30, 41, 59, 0.7)', borderRadius: '10px', padding: '1rem', marginBottom: '1.5rem', textAlign: 'left' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.4rem', fontSize: '0.85rem' }}>
-                <span style={{ color: '#94a3b8' }}>Customer:</span>
-                <strong style={{ color: '#fff' }}>{confirmedBooking.customerName}</strong>
+            <div className="booking-confirmation-details">
+              <div className="booking-confirmation-row">
+                <span>Customer:</span>
+                <strong>{confirmedBooking.customerName}</strong>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.4rem', fontSize: '0.85rem' }}>
-                <span style={{ color: '#94a3b8' }}>Setups:</span>
-                <strong style={{ color: '#38bdf8' }}>{confirmedBooking.setupSummary}</strong>
+              <div className="booking-confirmation-row">
+                <span>Setups:</span>
+                <strong className="is-accent">{confirmedBooking.setupSummary}</strong>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.4rem', fontSize: '0.85rem' }}>
-                <span style={{ color: '#94a3b8' }}>Time:</span>
-                <strong style={{ color: '#fff' }}>{confirmedBooking.timingDisplay}</strong>
+              <div className="booking-confirmation-row">
+                <span>Time:</span>
+                <strong>{confirmedBooking.timingDisplay}</strong>
               </div>
+              {confirmedBooking.foodItems.length > 0 && (
+                <div style={{ marginTop: '0.55rem', paddingTop: '0.55rem', borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: '0.83rem' }}>
+                  <div style={{ color: '#94a3b8', marginBottom: '0.25rem' }}>Food Order:</div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                    {confirmedBooking.foodItems.map((item) => (
+                      <div key={item.itemId} style={{ display: 'flex', justifyContent: 'space-between', color: '#e2e8f0' }}>
+                        <span>{item.name}</span>
+                        <strong>× {item.quantity}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {confirmedBooking.paymentStatus !== undefined && (
+                <div style={{ marginTop: '0.55rem', paddingTop: '0.55rem', borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: '0.84rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#94a3b8' }}>Payment Status:</span>
+                    <strong style={{ color: confirmedBooking.paymentStatus === 'PAID' ? '#9ebca8' : '#d19a6d' }}>
+                      {formatBookingPaymentStatusLabel(confirmedBooking.paymentStatus)}
+                    </strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#94a3b8' }}>Amount Received:</span>
+                    <strong style={{ color: '#f4f6f8' }}>
+                      {formatBookingAmountDisplay(confirmedBooking.paidAmountInr)}
+                    </strong>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Print & Navigation buttons */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
               <button
                 type="button"
-                onClick={() => printerService.printBookingTicket(confirmedBooking.rawBooking)}
+                onClick={() => printerService.printBookingTicket(confirmedBooking.rawBookings)}
                 className="action-btn-primary"
-                style={{
-                  minHeight: '44px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '0.5rem',
-                  background: '#38bdf8',
-                  color: '#0f172a',
-                  fontWeight: 800,
-                }}
               >
                 <Printer size={18} />
                 <span>Print Receipt</span>
@@ -1231,7 +1122,6 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                   type="button"
                   onClick={handleResetForAnother}
                   className="action-btn-secondary"
-                  style={{ minHeight: '44px', fontWeight: 700 }}
                 >
                   + Book Another
                 </button>
@@ -1239,7 +1129,6 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                   type="button"
                   onClick={() => onNavigate('bookings')}
                   className="action-btn-secondary"
-                  style={{ minHeight: '44px', fontWeight: 700 }}
                 >
                   View Bookings
                 </button>
@@ -1249,7 +1138,6 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                 type="button"
                 onClick={() => onNavigate('dashboard')}
                 className="action-btn-outline"
-                style={{ minHeight: '44px', fontSize: '0.85rem' }}
               >
                 Back to Dashboard
               </button>

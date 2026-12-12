@@ -1,5 +1,43 @@
 export type BookingStatus = 'SCHEDULED' | 'READY' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
 
+export type BookingPaymentStatus = 'PAID' | 'UNPAID';
+
+export type BookingFoodItemId =
+  | 'maggi'
+  | 'chinese_bhel'
+  | 'sweet_corn'
+  | 'kulhad_pizza'
+  | 'pasta'
+  | 'masala_khakhra'
+  | 'cold_coffee'
+  | 'hot_coffee'
+  | 'cupcake'
+  | 'milkshakes';
+
+export interface BookingFoodMenuItem {
+  readonly id: BookingFoodItemId;
+  readonly name: string;
+}
+
+export const ADVANCE_BOOKING_FOOD_MENU: readonly BookingFoodMenuItem[] = [
+  { id: 'maggi', name: 'Maggi' },
+  { id: 'chinese_bhel', name: 'Chinese Bhel' },
+  { id: 'sweet_corn', name: 'Sweet Corn' },
+  { id: 'kulhad_pizza', name: 'Kulhad Pizza' },
+  { id: 'pasta', name: 'Pasta' },
+  { id: 'masala_khakhra', name: 'Masala Khakhra' },
+  { id: 'cold_coffee', name: 'Cold Coffee' },
+  { id: 'hot_coffee', name: 'Hot Coffee' },
+  { id: 'cupcake', name: 'Cupcake' },
+  { id: 'milkshakes', name: 'Milkshakes' },
+] as const;
+
+export interface BookingFoodSelection {
+  itemId: BookingFoodItemId;
+  name: string;
+  quantity: number;
+}
+
 export interface BookingStationItem {
   stationId: string;
   stationName: string;
@@ -35,6 +73,9 @@ export interface BookingRecord {
   tokenNumber?: number;
   tokenDisplay?: string;
   businessDate?: string;
+  foodItems?: BookingFoodSelection[];
+  paymentStatus?: BookingPaymentStatus;
+  paidAmountInr?: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -52,6 +93,9 @@ export interface CreateBookingGroupDTO {
   durationMinutes: number;      // 60, 90, 120, 150, 180, 210, 240, 270, 300
   stations: CreateBookingStationDTO[];
   allowConflict?: boolean;
+  foodItems?: BookingFoodSelection[];
+  paymentStatus?: BookingPaymentStatus;
+  paidAmountInr?: number | null;
 }
 
 export interface CreateBookingDTO {
@@ -63,6 +107,9 @@ export interface CreateBookingDTO {
   scheduledStartTime: string;
   durationMinutes: number;
   groupId?: string;
+  foodItems?: BookingFoodSelection[];
+  paymentStatus?: BookingPaymentStatus;
+  paidAmountInr?: number | null;
 }
 
 export interface UpdateBookingDTO {
@@ -72,6 +119,9 @@ export interface UpdateBookingDTO {
   customerName?: string;
   customerPhone?: string;
   playerCount?: number;
+  foodItems?: BookingFoodSelection[];
+  paymentStatus?: BookingPaymentStatus;
+  paidAmountInr?: number | null;
 }
 
 export interface TransferBookingDTO {

@@ -1,3 +1,11 @@
+import {
+  formatBookingAmountAscii,
+  formatBookingAmountDisplay,
+  formatBookingPaymentStatusLabel,
+  normalizeBookingFoodSelections,
+  selectCanonicalGroupBookingLead,
+} from '../utils/bookingEnhancements.ts';
+
 /**
  * Printer Service — RD Dashboard
  * Supports KP206B-UB 58mm ESC/POS Thermal Printer (Bluetooth / USB)
@@ -87,6 +95,9 @@ export interface AdvanceBookingBillData {
   totalPlayers: number;
   totalSetups: number;
   status: string;
+  foodItems?: Array<{ name: string; quantity: number }>;
+  paymentStatus?: 'PAID' | 'UNPAID';
+  paidAmountInr?: number | null;
 }
 
 const STORAGE_KEY_CONN_TYPE = 'rd_printer_connection_type';
@@ -237,6 +248,8 @@ export function groupSessionLines(data: GroupSessionTicketData): PrinterTicketLi
 }
 
 export function advanceBookingLines(data: AdvanceBookingBillData): PrinterTicketLine[] {
+  const foodItems = Array.isArray(data.foodItems) ? data.foodItems.filter((item) => item && item.quantity > 0) : [];
+  const hasPayment = data.paymentStatus !== undefined || data.paidAmountInr !== undefined;
   return [
     { text: 'RD GAME ZONE', align: 'center', large: true },
     { text: 'ADVANCE BOOKING', align: 'center', bold: true },
@@ -252,6 +265,21 @@ export function advanceBookingLines(data: AdvanceBookingBillData): PrinterTicket
     ...data.setups.map((s) => ({ text: row(s.name, `${s.players}P`), bold: true })),
     { text: DIVIDER },
     { text: row(`Players: ${data.totalPlayers}`, `Setups: ${data.totalSetups}`), bold: true },
+    ...(foodItems.length > 0
+      ? [
+          { text: DIVIDER },
+          { text: row('FOOD ORDER', 'QTY'), bold: true },
+          ...foodItems.map((item) => ({ text: row(item.name, `x${item.quantity}`) })),
+        ]
+      : []),
+    ...(hasPayment
+      ? [
+          { text: DIVIDER },
+          { text: row('Payment Status:', formatBookingPaymentStatusLabel(data.paymentStatus)), bold: true },
+          { text: row('Amount Received:', formatBookingAmountAscii(data.paidAmountInr)) },
+        ]
+      : []),
+    { text: DIVIDER },
     { text: 'STATUS', align: 'center' },
     { text: data.status || 'CONFIRMED', align: 'center', large: true },
     { text: DIVIDER },
@@ -261,19 +289,35 @@ export function advanceBookingLines(data: AdvanceBookingBillData): PrinterTicket
 }
 
 export function bookingLines(list: any[]): PrinterTicketLine[] {
-  const b = list[0];
+  const b = selectCanonicalGroupBookingLead(list) ?? list[0];
+  const foodItems = normalizeBookingFoodSelections(b?.foodItems ?? b?.food_items);
+  const paymentStatus = b?.paymentStatus ?? b?.payment_status;
+  const paidAmountInr = b?.paidAmountInr ?? b?.paid_amount_inr ?? null;
   return [
     { text: 'RD GAME ZONE', align: 'center', large: true },
     { text: 'BOOKING CONFIRMATION', align: 'center' },
     { text: DIVIDER },
     ...when(b.tokenDisplay, { text: String(b.tokenDisplay ?? ''), align: 'center', large: true }),
     { text: `Customer: ${b.customerName || 'Customer'}` },
+    ...when(b.customerPhone, { text: `Phone: ${String(b.customerPhone ?? '')}` }),
     { text: `Date: ${b.scheduledDate || ''}` },
     { text: DIVIDER },
     { text: row('Setup', 'Start  Players'), bold: true },
     ...list.map((item) => ({
       text: row(String(item.stationName || item.stationId), `${formatBookingTime(item.scheduledStartTime)}  ${item.playerCount}P`),
     })),
+    ...(foodItems.length > 0
+      ? [
+          { text: DIVIDER },
+          { text: row('Food Item', 'Qty'), bold: true },
+          ...foodItems.map((item) => ({
+            text: row(item.name, `x${item.quantity}`),
+          })),
+        ]
+      : []),
+    { text: DIVIDER },
+    { text: row('Payment Status:', formatBookingPaymentStatusLabel(paymentStatus)), bold: true },
+    { text: row('Amount Received:', formatBookingAmountAscii(paidAmountInr)) },
     { text: DIVIDER },
     { text: 'Please arrive 5 mins early', align: 'center' },
     { text: 'THANK YOU!', align: 'center', bold: true },
@@ -1000,6 +1044,29 @@ class PrinterService {
         <span>Setups: ${data.totalSetups}</span>
       </div>
 
+      ${Array.isArray(data.foodItems) && data.foodItems.length > 0 ? `
+      <div class="divider"></div>
+      <div class="bold" style="margin: 4px 0 2px 0; font-size: 10px; letter-spacing: 1px;">FOOD ORDER</div>
+      <table class="table" style="margin: 2px 0;">
+        ${data.foodItems.filter((item) => item && item.quantity > 0).map((item) => `
+          <tr>
+            <td>${escapeHtml(item.name)}</td>
+            <td class="num bold">${item.quantity}</td>
+          </tr>
+        `).join('')}
+      </table>` : ''}
+
+      ${(data.paymentStatus !== undefined || data.paidAmountInr !== undefined) ? `
+      <div class="divider"></div>
+      <div class="row" style="margin: 3px 0;">
+        <span>Payment Status:</span>
+        <span class="bold">${escapeHtml(formatBookingPaymentStatusLabel(data.paymentStatus))}</span>
+      </div>
+      <div class="row" style="margin: 3px 0;">
+        <span>Amount Received:</span>
+        <span class="bold">${escapeHtml(formatBookingAmountDisplay(data.paidAmountInr))}</span>
+      </div>` : ''}
+
       <div style="margin: 6px 0; text-align: center;">
         <div style="font-size: 9px; color: #333; font-weight: bold;">STATUS</div>
         <div class="bold large" style="letter-spacing: 1px;">${escapeHtml(data.status || 'CONFIRMED')}</div>
@@ -1019,18 +1086,33 @@ class PrinterService {
   }
 
   /**
+   * Prints a 58mm POS billing receipt (or historical reprint) via existing direct/browser transports.
+   */
+  public async printPosBillTicket(
+    title: string,
+    html: string,
+    lines: PrinterTicketLine[],
+  ): Promise<boolean> {
+    return this.printTicket(title, html, lines);
+  }
+
+  /**
    * Quick utility to print a 58mm booking confirmation ticket
    */
   public async printBookingTicket(booking: any): Promise<void> {
     const list = Array.isArray(booking) ? booking : [booking];
     if (list.length === 0) return;
-    const b = list[0];
+    const b = selectCanonicalGroupBookingLead(list) ?? list[0];
+    const foodItems = normalizeBookingFoodSelections(b?.foodItems ?? b?.food_items);
+    const paymentStatus = b?.paymentStatus ?? b?.payment_status;
+    const paidAmountInr = b?.paidAmountInr ?? b?.paid_amount_inr ?? null;
     const html = `
       <div class="center bold large">RD GAME ZONE</div>
       <div class="center">BOOKING CONFIRMATION</div>
       <div class="divider"></div>
       ${b.tokenDisplay ? `<div class="center bold large" style="font-size: 15px; letter-spacing: 1px; border: 1px dashed #000; padding: 3px 0; margin: 4px 0;">${escapeHtml(b.tokenDisplay)}</div>` : ''}
       <div><strong>Customer:</strong> ${escapeHtml(b.customerName || 'Customer')}</div>
+      ${b.customerPhone ? `<div><strong>Phone:</strong> ${escapeHtml(b.customerPhone)}</div>` : ''}
       <div><strong>Date:</strong> ${escapeHtml(b.scheduledDate || '')}</div>
       <div class="divider"></div>
       <table class="table">
@@ -1043,6 +1125,27 @@ class PrinterService {
           </tr>
         `).join('')}
       </table>
+      ${foodItems.length > 0 ? `
+      <div class="divider"></div>
+      <div class="bold" style="margin: 3px 0 2px 0; font-size: 10px; letter-spacing: 0.5px;">FOOD ORDER</div>
+      <table class="table">
+        <tr><th>Food item</th><th class="num">Qty</th></tr>
+        ${foodItems.map((item) => `
+          <tr>
+            <td>${escapeHtml(item.name)}</td>
+            <td class="num bold">${item.quantity}</td>
+          </tr>
+        `).join('')}
+      </table>` : ''}
+      <div class="divider"></div>
+      <div class="row" style="margin: 3px 0;">
+        <span><strong>Payment Status:</strong></span>
+        <span class="bold">${escapeHtml(formatBookingPaymentStatusLabel(paymentStatus))}</span>
+      </div>
+      <div class="row" style="margin: 3px 0;">
+        <span><strong>Amount Received:</strong></span>
+        <span class="bold">${escapeHtml(formatBookingAmountDisplay(paidAmountInr))}</span>
+      </div>
       <div class="divider"></div>
       <div class="center" style="font-size: 9px; margin-top: 4px;">Please arrive 5 mins before start time</div>
       <div class="center bold" style="margin-top: 6px;">THANK YOU!</div>

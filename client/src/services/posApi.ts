@@ -1,0 +1,1176 @@
+import {
+  POS_PRICING_VERSION,
+  type PosBill,
+  type PosBillCorrectInput,
+  type PosBillCreateInput,
+  type PosBillCreateResult,
+  type PosBillDeleteInput,
+  type PosBillDeleteResult,
+  type PosBillHistoryFilter,
+  type PosBillSummary,
+  type PosBillsListResponse,
+  type PosFinancialsFilter,
+  type PosFinancialsReport,
+  type PosPendingOperation,
+  type PosPricingMatrixEntry,
+  type PosPricingMatrixResponse,
+  type PosSetupCatalogEntry,
+  type PosSyncStatus,
+} from '@rd-dashboard/shared';
+import {
+  calculatePosBillPricing,
+  derivePosPaymentMode,
+  resolvePosPaymentInput,
+} from '../utils/posPricing.ts';
+import {
+  posOfflineStore,
+  type PosCachedFinancialsEntry,
+  type PosOfflineStorageAdapter,
+} from './posOfflineStore.ts';
+
+type JsonRecord = Record<string, unknown>;
+
+const RD_BILL_ID_REGEX = /^RD-[0-9]{5,}$/i;
+
+export type PosApiErrorCode =
+  | 'AUTH_REQUIRED'
+  | 'AUTH_EXPIRED'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'CONCURRENCY_CONFLICT'
+  | 'OFFLINE_PAYMENT_BLOCKED'
+  | 'UNCERTAIN_NETWORK_RESULT'
+  | 'VALIDATION_ERROR'
+  | 'DUPLICATE_MUTATION'
+  | 'NETWORK_ERROR'
+  | 'SERVER_ERROR';
+
+export interface PosFinancialsWithCacheInfo {
+  readonly report: PosFinancialsReport;
+  readonly fromCache: boolean;
+  readonly syncedAtIso: string | null;
+}
+
+export interface PosCacheStatus {
+  readonly lastSyncedAtIso: string | null;
+  readonly pricingVersion: string | null;
+  readonly unresolvedOpsCount: number;
+}
+
+export interface PosPricingFetchOptions {
+  readonly forceRefresh?: boolean;
+}
+
+export interface PosFinancialsFetchOptions {
+  readonly allowOfflineCache?: boolean;
+}
+
+export interface PosApiErrorOptions {
+  readonly code: PosApiErrorCode;
+  readonly status?: number;
+  readonly mutationId?: string;
+  readonly isNetworkError?: boolean;
+  readonly isUnresolved?: boolean;
+  readonly cause?: unknown;
+}
+
+export class PosApiError extends Error {
+  readonly code: PosApiErrorCode;
+  readonly status?: number;
+  readonly mutationId?: string;
+  readonly isNetworkError: boolean;
+  readonly isUnresolved: boolean;
+
+  constructor(message: string, options: PosApiErrorOptions) {
+    super(message);
+    this.name = 'PosApiError';
+    this.code = options.code;
+    this.status = options.status;
+    this.mutationId = options.mutationId;
+    this.isNetworkError = Boolean(options.isNetworkError);
+    this.isUnresolved = Boolean(options.isUnresolved);
+  }
+}
+
+export interface RpcErrorShape {
+  readonly message: string;
+  readonly code?: string;
+  readonly details?: string | null;
+  readonly hint?: string | null;
+  readonly status?: number;
+}
+
+export interface RpcResponseShape<TData = unknown> {
+  readonly data: TData | null;
+  readonly error: RpcErrorShape | null;
+}
+
+export interface PosApiDeps {
+  readonly invokeRpc: <TData = unknown>(
+    fnName: string,
+    params?: Record<string, unknown>,
+  ) => Promise<RpcResponseShape<TData>>;
+  readonly getAuthToken: () => Promise<string | null>;
+  readonly storage: PosOfflineStorageAdapter;
+  readonly isOnline: () => boolean;
+  readonly nowIso?: () => string;
+  readonly generateMutationId?: (prefix: string) => string;
+}
+
+export interface PosCreateBillSubmissionResult {
+  readonly status: 'CONFIRMED' | 'UNRESOLVED';
+  readonly bill?: PosBill;
+  readonly localPreview?: PosBillCreateResult;
+  readonly mutationId: string;
+  readonly syncStatus: PosSyncStatus;
+  readonly message?: string;
+}
+
+export interface PosReconcileResult {
+  readonly resolved: number;
+  readonly remaining: number;
+  readonly unresolvedPayments: number;
+  readonly syncStatus: PosSyncStatus;
+}
+
+function asRecord(value: unknown): JsonRecord {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as JsonRecord)
+    : {};
+}
+
+function defaultGenerateMutationId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+}
+
+function isNetworkFailureMessage(message: string): boolean {
+  return /network|failed to fetch|fetch failed|load failed|timeout|timed out|abort|econnrefused|offline|socket/i.test(
+    message,
+  );
+}
+
+function classifyRpcError(
+  error: RpcErrorShape,
+  mutationId?: string,
+): PosApiError {
+  const rawMessage = error.message || 'POS request failed.';
+  const code = String(error.code || '').toUpperCase();
+
+  if (isNetworkFailureMessage(rawMessage)) {
+    return new PosApiError(rawMessage, {
+      code: 'NETWORK_ERROR',
+      mutationId,
+      isNetworkError: true,
+    });
+  }
+
+  if (code === '40001' || /concurrency conflict/i.test(rawMessage)) {
+    return new PosApiError(rawMessage, {
+      code: 'CONCURRENCY_CONFLICT',
+      status: 409,
+      mutationId,
+    });
+  }
+
+  if (code === '42501' || /authenticated rd dashboard staff access is required|permission denied/i.test(rawMessage)) {
+    const expired = /\bjwt\b|token\s*expired|expired\s*(?:jwt|token)|invalid\s*(?:jwt|token)/i.test(rawMessage);
+    return new PosApiError(rawMessage, {
+      code: expired ? 'AUTH_EXPIRED' : 'FORBIDDEN',
+      status: expired ? 401 : 403,
+      mutationId,
+    });
+  }
+
+  if (code === '23505' || /duplicate mutation id|belongs to another user/i.test(rawMessage)) {
+    return new PosApiError(rawMessage, {
+      code: 'DUPLICATE_MUTATION',
+      status: 409,
+      mutationId,
+    });
+  }
+
+  if (/jwt/i.test(rawMessage) && /expired|invalid|missing/i.test(rawMessage)) {
+    return new PosApiError('Your authentication session expired. Please sign in again.', {
+      code: 'AUTH_EXPIRED',
+      status: 401,
+      mutationId,
+    });
+  }
+
+  if (/not found/i.test(rawMessage)) {
+    return new PosApiError(rawMessage, {
+      code: 'NOT_FOUND',
+      status: 404,
+      mutationId,
+    });
+  }
+
+  return new PosApiError(rawMessage, {
+    code: 'VALIDATION_ERROR',
+    status: error.status ?? 400,
+    mutationId,
+  });
+}
+
+function normalizePosSummary(raw: JsonRecord, items: readonly PosBill[]): PosBillSummary {
+  const numberField = (key: string): number => {
+    const val = Number(raw[key]);
+    return Number.isFinite(val) ? val : 0;
+  };
+
+  if (Object.keys(raw).length === 0) {
+    let totalBilledInr = 0;
+    let totalCashInr = 0;
+    let totalUpiInr = 0;
+    let totalReceivedInr = 0;
+    let fullCashCount = 0;
+    let fullUpiCount = 0;
+    let partialSplitCount = 0;
+
+    for (const bill of items) {
+      totalBilledInr += bill.totalAmountInr;
+      totalCashInr += bill.cashAmountInr;
+      totalUpiInr += bill.upiAmountInr;
+      totalReceivedInr += bill.totalReceivedInr;
+      if (bill.paymentMode === 'FULL_CASH') fullCashCount += 1;
+      else if (bill.paymentMode === 'FULL_UPI') fullUpiCount += 1;
+      else partialSplitCount += 1;
+    }
+
+    return {
+      totalBills: items.length,
+      totalBilledInr,
+      totalCashInr,
+      totalUpiInr,
+      totalReceivedInr,
+      fullCashCount,
+      fullUpiCount,
+      partialSplitCount,
+    };
+  }
+
+  return {
+    totalBills: numberField('totalBills'),
+    totalBilledInr: numberField('totalBilledInr'),
+    totalCashInr: numberField('totalCashInr'),
+    totalUpiInr: numberField('totalUpiInr'),
+    totalReceivedInr: numberField('totalReceivedInr'),
+    fullCashCount: numberField('fullCashCount'),
+    fullUpiCount: numberField('fullUpiCount'),
+    partialSplitCount: numberField('partialSplitCount'),
+  };
+}
+
+function normalizePosBill(raw: unknown): PosBill {
+  const rec = asRecord(raw);
+  if (typeof rec.id !== 'string' || typeof rec.billNumber !== 'string') {
+    throw new PosApiError('Malformed POS bill payload received from server.', {
+      code: 'SERVER_ERROR',
+      status: 500,
+    });
+  }
+  const bill = rec as unknown as PosBill;
+  const cashAmountInr = Number(bill.cashAmountInr ?? 0);
+  const upiAmountInr = Number(bill.upiAmountInr ?? 0);
+  return {
+    ...bill,
+    cashAmountInr,
+    upiAmountInr,
+    totalReceivedInr: Number(bill.totalReceivedInr ?? cashAmountInr + upiAmountInr),
+    paymentStatus: 'PAID',
+    correctionCount: Number(bill.correctionCount ?? 0),
+    version: Number(bill.version ?? 1),
+    items: Array.isArray(bill.items) ? bill.items : [],
+    categorySubtotals: Array.isArray(bill.categorySubtotals) ? bill.categorySubtotals : [],
+    payments: Array.isArray(bill.payments) ? bill.payments : [],
+    corrections: Array.isArray(bill.corrections) ? bill.corrections : [],
+  };
+}
+
+function getPosIstDateKey(offsetDays = 0, nowMs: number = Date.now()): string {
+  const targetMs = nowMs + offsetDays * 86_400_000;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(targetMs));
+}
+
+export function resolvePosFilterDateWindow(
+  filter: Pick<PosBillHistoryFilter, 'dateRange' | 'businessDate' | 'startDate' | 'endDate'>,
+  nowMs: number = Date.now(),
+): { startDate: string | null; endDate: string | null } {
+  const dateRange = filter.dateRange ?? 'today';
+  const todayKey = getPosIstDateKey(0, nowMs);
+
+  if (filter.businessDate) {
+    return { startDate: filter.businessDate, endDate: filter.businessDate };
+  }
+  if (dateRange === 'today') {
+    return { startDate: todayKey, endDate: todayKey };
+  }
+  if (dateRange === 'yesterday') {
+    const yesterdayKey = getPosIstDateKey(-1, nowMs);
+    return { startDate: yesterdayKey, endDate: yesterdayKey };
+  }
+  if (dateRange === 'last7days') {
+    return { startDate: getPosIstDateKey(-6, nowMs), endDate: todayKey };
+  }
+  if (dateRange === 'thismonth') {
+    return { startDate: `${todayKey.slice(0, 7)}-01`, endDate: todayKey };
+  }
+  if (dateRange === 'thisyear') {
+    return { startDate: `${todayKey.slice(0, 4)}-01-01`, endDate: todayKey };
+  }
+  if (dateRange === 'custom') {
+    return { startDate: filter.startDate ?? null, endDate: filter.endDate ?? null };
+  }
+  return { startDate: null, endDate: null };
+}
+
+function buildFinancialsCacheKey(filter: PosFinancialsFilter): string {
+  return JSON.stringify({
+    dateRange: filter.dateRange ?? 'today',
+    businessDate: filter.businessDate ?? null,
+    startDate: filter.startDate ?? null,
+    endDate: filter.endDate ?? null,
+  });
+}
+
+function filterCachedBills(
+  bills: readonly PosBill[],
+  filter: PosBillHistoryFilter,
+  nowMs: number = Date.now(),
+): PosBill[] {
+  const paymentMode = filter.paymentMode && filter.paymentMode !== 'ALL' ? filter.paymentMode : null;
+  const paymentMethod = filter.paymentMethod && filter.paymentMethod !== 'ALL' ? filter.paymentMethod : null;
+  const setupId = filter.setupId && filter.setupId !== 'ALL' ? filter.setupId : null;
+  const setupQuery = filter.setupQuery?.trim().toLowerCase() || '';
+  const billNumberQuery = filter.billNumber?.trim().toLowerCase() || '';
+  const customerQuery = filter.customerQuery?.trim().toLowerCase() || '';
+  const { startDate, endDate } = resolvePosFilterDateWindow(filter, nowMs);
+
+  return bills
+    .filter((bill) => {
+      if (startDate && bill.businessDate < startDate) return false;
+      if (endDate && bill.businessDate > endDate) return false;
+      if (paymentMode && bill.paymentMode !== paymentMode) return false;
+      if (paymentMethod) {
+        const net = bill.payments
+          .filter((p) => p.method === paymentMethod)
+          .reduce((acc, p) => acc + p.amountInr, 0);
+        if (net <= 0) return false;
+      }
+      if (setupId && !bill.items.some((i) => i.setupId === setupId)) return false;
+      if (
+        setupQuery
+        && !bill.items.some(
+          (i) =>
+            i.setupId.toLowerCase().includes(setupQuery)
+            || i.setupCodeSnapshot.toLowerCase().includes(setupQuery)
+            || i.setupNameSnapshot.toLowerCase().includes(setupQuery)
+            || i.categorySnapshot.toLowerCase().includes(setupQuery)
+            || i.categoryLabelSnapshot.toLowerCase().includes(setupQuery),
+        )
+      ) {
+        return false;
+      }
+      if (billNumberQuery && !bill.billNumber.toLowerCase().includes(billNumberQuery)) return false;
+      if (
+        customerQuery
+        && !bill.customerName.toLowerCase().includes(customerQuery)
+        && !(bill.customerPhone || '').toLowerCase().includes(customerQuery)
+        && !bill.billNumber.toLowerCase().includes(customerQuery)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+}
+
+function buildCreateBillPayload(input: PosBillCreateInput): JsonRecord {
+  const pricing = calculatePosBillPricing(input.lines);
+  const payment = resolvePosPaymentInput(pricing.totalAmountInr, input.payment);
+
+  return {
+    customerName: input.customerName?.trim() || 'Walk-in Customer',
+    customerPhone: input.customerPhone?.trim() || null,
+    lines: input.lines.map((line) => ({
+      setupId: line.setupId,
+      playerCount: line.playerCount,
+      initialHours: line.initialHours,
+      extensionCount: line.extensionCount ?? 0,
+    })),
+    payment: {
+      mode: payment.mode,
+      cashAmountInr: payment.cashAmountInr,
+      upiAmountInr: payment.upiAmountInr,
+      referenceNote: input.payment.referenceNote?.trim() || null,
+    },
+  };
+}
+
+function buildCorrectBillPayload(input: PosBillCorrectInput): JsonRecord {
+  const billId = input.billId?.trim();
+  if (!billId) {
+    throw new PosApiError('billId is required to correct a POS bill.', {
+      code: 'VALIDATION_ERROR',
+      status: 400,
+    });
+  }
+  const reason = input.correctionReason?.trim() || '';
+  if (reason.length < 2) {
+    throw new PosApiError('A correction reason (at least 2 characters) is required.', {
+      code: 'VALIDATION_ERROR',
+      status: 400,
+    });
+  }
+  const pricing = calculatePosBillPricing(input.lines);
+  derivePosPaymentMode(pricing.totalAmountInr, input.cashAmountInr, input.upiAmountInr);
+
+  return {
+    billId,
+    expectedVersion: input.expectedVersion ?? null,
+    correctionReason: reason,
+    customerName: input.customerName?.trim() || 'Walk-in Customer',
+    customerPhone: input.customerPhone?.trim() || null,
+    lines: input.lines.map((line) => ({
+      setupId: line.setupId,
+      playerCount: line.playerCount,
+      initialHours: line.initialHours,
+      extensionCount: line.extensionCount ?? 0,
+    })),
+    cashAmountInr: input.cashAmountInr,
+    upiAmountInr: input.upiAmountInr,
+    referenceNote: input.referenceNote?.trim() || null,
+  };
+}
+
+export function createPosApi(deps: PosApiDeps) {
+  const genId = deps.generateMutationId ?? defaultGenerateMutationId;
+  const getNowIso = deps.nowIso ?? (() => new Date().toISOString());
+
+  async function requireAuth(): Promise<void> {
+    const token = await deps.getAuthToken();
+    if (!token || token.trim().length === 0) {
+      throw new PosApiError('Staff authentication required. Please sign in to access POS Billing.', {
+        code: 'AUTH_REQUIRED',
+        status: 401,
+      });
+    }
+  }
+
+  async function callRpc<TData = unknown>(
+    fnName: string,
+    params?: Record<string, unknown>,
+    mutationId?: string,
+  ): Promise<TData> {
+    await requireAuth();
+    let response: RpcResponseShape<TData>;
+    try {
+      response = await deps.invokeRpc<TData>(fnName, params);
+    } catch (thrown) {
+      const msg = thrown instanceof Error ? thrown.message : String(thrown || 'Network request failed.');
+      throw new PosApiError(msg, {
+        code: isNetworkFailureMessage(msg) ? 'NETWORK_ERROR' : 'SERVER_ERROR',
+        mutationId,
+        isNetworkError: isNetworkFailureMessage(msg),
+        cause: thrown,
+      });
+    }
+
+    if (response.error) {
+      throw classifyRpcError(response.error, mutationId);
+    }
+    return response.data as TData;
+  }
+
+  async function invalidatePricingCache(): Promise<void> {
+    await deps.storage.clearPricingMatrix();
+  }
+
+  async function invalidateFinancialsCache(): Promise<void> {
+    await deps.storage.clearFinancialsCache();
+  }
+
+  async function fetchPosPricingRules(
+    options: PosPricingFetchOptions = {},
+  ): Promise<PosPricingMatrixResponse> {
+    if (options.forceRefresh && deps.isOnline()) {
+      await deps.storage.clearPricingMatrix();
+    }
+
+    if (!deps.isOnline()) {
+      const cached = await deps.storage.readPricingMatrix();
+      if (cached) return cached;
+      throw new PosApiError('Offline and no cached POS pricing matrix is available.', {
+        code: 'NETWORK_ERROR',
+        isNetworkError: true,
+      });
+    }
+
+    try {
+      const previousCached = await deps.storage.readPricingMatrix();
+      const data = await callRpc<unknown>('rd_pos_get_pricing_rules');
+      const rec = asRecord(data);
+      const matrix: PosPricingMatrixResponse = {
+        pricingVersion: String(rec.pricingVersion || POS_PRICING_VERSION),
+        setups: (Array.isArray(rec.setups) ? rec.setups : []) as PosSetupCatalogEntry[],
+        rules: (Array.isArray(rec.rules) ? rec.rules : []) as PosPricingMatrixEntry[],
+      };
+
+      const rulesChanged =
+        !previousCached
+        || previousCached.pricingVersion !== matrix.pricingVersion
+        || JSON.stringify(previousCached.rules) !== JSON.stringify(matrix.rules);
+
+      if (rulesChanged) {
+        await deps.storage.clearPricingMatrix();
+        await deps.storage.setMetadata('pricingUpdatedAtIso', getNowIso());
+      }
+      await deps.storage.cachePricingMatrix(matrix);
+      return matrix;
+    } catch (error) {
+      if (error instanceof PosApiError && error.isNetworkError) {
+        const cached = await deps.storage.readPricingMatrix();
+        if (cached) return cached;
+      }
+      throw error;
+    }
+  }
+
+  async function createPosBill(input: PosBillCreateInput): Promise<PosCreateBillSubmissionResult> {
+    const payload = buildCreateBillPayload(input);
+    const mutationId = input.mutationId?.trim() || genId('posmut');
+    const nowIso = getNowIso();
+
+    if (!deps.isOnline()) {
+      throw new PosApiError(
+        'Creating a paid POS bill requires an active server connection so the RD Bill ID and Cash/UPI records persist atomically.',
+        {
+          code: 'OFFLINE_PAYMENT_BLOCKED',
+          mutationId,
+          isNetworkError: true,
+          isUnresolved: true,
+        },
+      );
+    }
+
+    try {
+      const raw = await callRpc<unknown>(
+        'rd_pos_create_bill',
+        {
+          p_payload: payload,
+          p_mutation_id: mutationId,
+          p_client_timestamp: nowIso,
+        },
+        mutationId,
+      );
+      const rec = asRecord(raw);
+      const bill = normalizePosBill(rec.bill);
+      await deps.storage.upsertBill(bill);
+      await deps.storage.clearFinancialsCache();
+      await deps.storage.removePendingOp(mutationId);
+      await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+      return {
+        status: 'CONFIRMED',
+        bill,
+        mutationId,
+        syncStatus: 'SYNCED',
+      };
+    } catch (error) {
+      if (error instanceof PosApiError && error.isNetworkError) {
+        const op: PosPendingOperation = {
+          mutationId,
+          operation: 'pos_create_bill',
+          payload,
+          state: 'manual_confirmation_required',
+          isFinancialPayment: true,
+          attempts: 1,
+          lastError: error.message,
+          createdAtIso: nowIso,
+          updatedAtIso: nowIso,
+        };
+        await deps.storage.upsertPendingOp(op);
+        return {
+          status: 'UNRESOLVED',
+          mutationId,
+          syncStatus: 'UNRESOLVED_PENDING',
+          message: 'Connection interrupted during bill and payment creation. Verify bill history before retrying with the original mutation ID.',
+        };
+      }
+      throw error;
+    }
+  }
+
+  async function correctPosBill(input: PosBillCorrectInput): Promise<PosBill> {
+    const payload = buildCorrectBillPayload(input);
+    const mutationId = input.mutationId?.trim() || genId('poscorr');
+    const nowIso = getNowIso();
+
+    if (!deps.isOnline()) {
+      throw new PosApiError(
+        'Bill corrections require an active cloud connection.',
+        {
+          code: 'OFFLINE_PAYMENT_BLOCKED',
+          mutationId,
+          isNetworkError: true,
+        },
+      );
+    }
+
+    try {
+      const raw = await callRpc<unknown>(
+        'rd_pos_correct_bill',
+        {
+          p_payload: payload,
+          p_mutation_id: mutationId,
+          p_client_timestamp: nowIso,
+        },
+        mutationId,
+      );
+      const rec = asRecord(raw);
+      const bill = normalizePosBill(rec.bill);
+      await deps.storage.upsertBill(bill);
+      await deps.storage.clearFinancialsCache();
+      await deps.storage.removePendingOp(mutationId);
+      await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+      return bill;
+    } catch (error) {
+      if (error instanceof PosApiError && error.isNetworkError) {
+        const op: PosPendingOperation = {
+          mutationId,
+          operation: 'pos_correct_bill',
+          billId: input.billId,
+          payload,
+          state: 'manual_confirmation_required',
+          isFinancialPayment: true,
+          attempts: 1,
+          lastError: error.message,
+          createdAtIso: nowIso,
+          updatedAtIso: nowIso,
+        };
+        await deps.storage.upsertPendingOp(op);
+        throw new PosApiError(
+          'Connection interrupted during bill correction. Verify the bill before retrying with the original mutation ID.',
+          {
+            code: 'UNCERTAIN_NETWORK_RESULT',
+            mutationId,
+            isNetworkError: true,
+            isUnresolved: true,
+            cause: error,
+          },
+        );
+      }
+      throw error;
+    }
+  }
+
+  async function deletePosBill(input: PosBillDeleteInput): Promise<PosBillDeleteResult> {
+    const billId = input.billId?.trim();
+    const deletionReason = input.deletionReason?.trim() || '';
+    if (!billId) {
+      throw new PosApiError('billId is required for permanent deletion.', {
+        code: 'VALIDATION_ERROR',
+        status: 400,
+      });
+    }
+    if (deletionReason.length < 2) {
+      throw new PosApiError('A deletion reason (at least 2 characters) is required.', {
+        code: 'VALIDATION_ERROR',
+        status: 400,
+      });
+    }
+    const mutationId = input.mutationId?.trim() || genId('posdel');
+    const nowIso = getNowIso();
+
+    if (!deps.isOnline()) {
+      throw new PosApiError('Permanent bill deletion requires an active cloud connection.', {
+        code: 'NETWORK_ERROR',
+        mutationId,
+        isNetworkError: true,
+      });
+    }
+
+    const raw = await callRpc<unknown>(
+      'rd_pos_delete_bill',
+      {
+        p_payload: {
+          billId,
+          expectedVersion: input.expectedVersion ?? null,
+          deletionReason,
+        },
+        p_mutation_id: mutationId,
+        p_client_timestamp: nowIso,
+      },
+      mutationId,
+    );
+    const rec = asRecord(raw);
+    await deps.storage.deleteBill(billId);
+    await deps.storage.clearFinancialsCache();
+    await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+    return rec as unknown as PosBillDeleteResult;
+  }
+
+  async function fetchPosBills(filter: PosBillHistoryFilter = {}): Promise<PosBillsListResponse> {
+    const normalizedFilter: JsonRecord = {
+      dateRange: filter.dateRange ?? 'today',
+      businessDate: filter.businessDate ?? null,
+      startDate: filter.startDate ?? null,
+      endDate: filter.endDate ?? null,
+      paymentMode: filter.paymentMode ?? 'ALL',
+      paymentMethod: filter.paymentMethod ?? 'ALL',
+      setupId: filter.setupId ?? 'ALL',
+      setupQuery: filter.setupQuery ?? '',
+      billNumber: filter.billNumber ?? '',
+      customerQuery: filter.customerQuery ?? '',
+      page: filter.page ?? 1,
+      limit: filter.limit ?? 20,
+    };
+
+    if (!deps.isOnline()) {
+      const cachedAll = await deps.storage.readBills();
+      const nowMs = Date.parse(getNowIso());
+      const filtered = filterCachedBills(
+        cachedAll,
+        filter,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      const pendingOps = await deps.storage.readPendingOps();
+      const page = Math.max(1, filter.page ?? 1);
+      const limit = Math.max(1, filter.limit ?? 20);
+      const paged = filtered.slice((page - 1) * limit, page * limit);
+      return {
+        items: paged,
+        totalCount: filtered.length,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
+        summary: normalizePosSummary({}, filtered),
+        fromCache: true,
+        syncStatus: pendingOps.length > 0 ? 'UNRESOLVED_PENDING' : 'OFFLINE_CACHED',
+      };
+    }
+
+    try {
+      const raw = await callRpc<unknown>('rd_pos_list_bills', { p_filter: normalizedFilter });
+      const rec = asRecord(raw);
+      const items = (Array.isArray(rec.items) ? rec.items : []).map(normalizePosBill);
+      const totalCount = Number(rec.totalCount ?? items.length);
+      const page = Number(rec.page ?? filter.page ?? 1);
+
+      const hasNarrowingFilter = Boolean(
+        (filter.paymentMode && filter.paymentMode !== 'ALL')
+        || (filter.paymentMethod && filter.paymentMethod !== 'ALL')
+        || (filter.setupId && filter.setupId !== 'ALL')
+        || Boolean(filter.setupQuery?.trim())
+        || filter.billNumber?.trim()
+        || filter.customerQuery?.trim(),
+      );
+
+      if (!hasNarrowingFilter && page === 1 && totalCount <= items.length) {
+        const nowMs = Date.parse(getNowIso());
+        const { startDate, endDate } = resolvePosFilterDateWindow(
+          filter,
+          Number.isFinite(nowMs) ? nowMs : Date.now(),
+        );
+        await deps.storage.reconcileDateWindow(
+          startDate,
+          endDate,
+          new Set(items.map((bill) => bill.id)),
+        );
+      }
+
+      await deps.storage.cacheBills(items);
+      await deps.storage.setMetadata('lastSyncedAtIso', getNowIso());
+      const pendingOps = await deps.storage.readPendingOps();
+
+      return {
+        items,
+        totalCount,
+        page,
+        limit: Number(rec.limit ?? filter.limit ?? 20),
+        totalPages: Math.max(1, Number(rec.totalPages ?? 1)),
+        summary: normalizePosSummary(asRecord(rec.summary), items),
+        fromCache: false,
+        syncStatus: pendingOps.length > 0 ? 'UNRESOLVED_PENDING' : 'SYNCED',
+      };
+    } catch (error) {
+      if (error instanceof PosApiError && error.isNetworkError) {
+        const cachedAll = await deps.storage.readBills();
+        const nowMs = Date.parse(getNowIso());
+        const filtered = filterCachedBills(
+          cachedAll,
+          filter,
+          Number.isFinite(nowMs) ? nowMs : Date.now(),
+        );
+        const page = Math.max(1, filter.page ?? 1);
+        const limit = Math.max(1, filter.limit ?? 20);
+        const paged = filtered.slice((page - 1) * limit, page * limit);
+        return {
+          items: paged,
+          totalCount: filtered.length,
+          page,
+          limit,
+          totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
+          summary: normalizePosSummary({}, filtered),
+          fromCache: true,
+          syncStatus: 'OFFLINE_CACHED',
+        };
+      }
+      throw error;
+    }
+  }
+
+  async function readCachedBillByIdOrNumber(cleanIdentifier: string): Promise<PosBill | null> {
+    if (RD_BILL_ID_REGEX.test(cleanIdentifier)) {
+      return deps.storage.readBillByNumber(cleanIdentifier);
+    }
+    return (await deps.storage.readBill(cleanIdentifier)) ?? deps.storage.readBillByNumber(cleanIdentifier);
+  }
+
+  async function evictStaleBillByIdOrNumber(cleanIdentifier: string): Promise<void> {
+    if (RD_BILL_ID_REGEX.test(cleanIdentifier)) {
+      const cached = await deps.storage.readBillByNumber(cleanIdentifier);
+      if (cached) await deps.storage.deleteBill(cached.id);
+      return;
+    }
+    await deps.storage.deleteBill(cleanIdentifier);
+  }
+
+  async function fetchPosBillDetails(billIdOrNumber: string): Promise<PosBill> {
+    const cleanId = billIdOrNumber.trim();
+    if (!cleanId) {
+      throw new PosApiError('billId or RD Bill ID is required.', {
+        code: 'VALIDATION_ERROR',
+        status: 400,
+      });
+    }
+
+    const rpcParam = RD_BILL_ID_REGEX.test(cleanId) ? cleanId.toUpperCase() : cleanId;
+
+    if (!deps.isOnline()) {
+      const cached = await readCachedBillByIdOrNumber(rpcParam);
+      if (cached) return cached;
+      throw new PosApiError('Offline and this bill is not in local read-only cache.', {
+        code: 'NETWORK_ERROR',
+        isNetworkError: true,
+      });
+    }
+
+    try {
+      const raw = await callRpc<unknown>('rd_pos_get_bill', { p_bill_id: rpcParam });
+      const bill = normalizePosBill(raw);
+      await deps.storage.upsertBill(bill);
+      return bill;
+    } catch (error) {
+      if (error instanceof PosApiError && error.code === 'NOT_FOUND') {
+        await evictStaleBillByIdOrNumber(rpcParam);
+      } else if (error instanceof PosApiError && error.isNetworkError) {
+        const cached = await readCachedBillByIdOrNumber(rpcParam);
+        if (cached) return cached;
+      }
+      throw error;
+    }
+  }
+
+  async function fetchPosBillByNumber(billNumber: string): Promise<PosBill> {
+    const normalized = billNumber.trim().toUpperCase();
+    if (!RD_BILL_ID_REGEX.test(normalized)) {
+      throw new PosApiError(`Invalid RD Bill ID format (${billNumber}). Expected format like RD-00001.`, {
+        code: 'VALIDATION_ERROR',
+        status: 400,
+      });
+    }
+    return fetchPosBillDetails(normalized);
+  }
+
+  async function fetchAllPosBillsForExport(filter: PosFinancialsFilter = {}): Promise<PosBill[]> {
+    if (!deps.isOnline()) {
+      throw new PosApiError('Exporting detailed POS bills requires an active server connection.', {
+        code: 'NETWORK_ERROR',
+        isNetworkError: true,
+      });
+    }
+
+    const allBills: PosBill[] = [];
+    const seenIds = new Set<string>();
+    const pageLimit = 100;
+    let currentPage = 1;
+    let totalPages = 1;
+
+    do {
+      const response = await fetchPosBills({
+        dateRange: filter.dateRange ?? 'today',
+        businessDate: filter.businessDate,
+        startDate: filter.startDate,
+        endDate: filter.endDate,
+        page: currentPage,
+        limit: pageLimit,
+      });
+      if (response.fromCache) {
+        throw new PosApiError('Unable to fetch complete authoritative bills for export while offline.', {
+          code: 'NETWORK_ERROR',
+          isNetworkError: true,
+        });
+      }
+      for (const bill of response.items) {
+        if (!seenIds.has(bill.id)) {
+          seenIds.add(bill.id);
+          allBills.push(bill);
+        }
+      }
+      totalPages = Math.max(1, response.totalPages);
+      currentPage += 1;
+    } while (currentPage <= totalPages && currentPage <= 100);
+
+    return allBills;
+  }
+
+  async function fetchPosFinancialsWithCacheInfo(
+    filter: PosFinancialsFilter = {},
+    options: PosFinancialsFetchOptions = {},
+  ): Promise<PosFinancialsWithCacheInfo> {
+    const cacheKey = buildFinancialsCacheKey(filter);
+    const readCachedOrThrow = async (causeError?: PosApiError): Promise<PosFinancialsWithCacheInfo> => {
+      if (options.allowOfflineCache) {
+        const cached: PosCachedFinancialsEntry | null = await deps.storage.readFinancialsSnapshot(cacheKey);
+        if (cached) {
+          return {
+            report: cached.report,
+            fromCache: true,
+            syncedAtIso: cached.cachedAtIso,
+          };
+        }
+      }
+      if (causeError) throw causeError;
+      throw new PosApiError('Financial reports require an active server connection.', {
+        code: 'NETWORK_ERROR',
+        isNetworkError: true,
+      });
+    };
+
+    if (!deps.isOnline()) {
+      return readCachedOrThrow();
+    }
+
+    try {
+      const raw = await callRpc<unknown>('rd_pos_get_financials', {
+        p_filter: {
+          dateRange: filter.dateRange ?? 'today',
+          businessDate: filter.businessDate ?? null,
+          startDate: filter.startDate ?? null,
+          endDate: filter.endDate ?? null,
+        },
+      });
+      const report = raw as PosFinancialsReport;
+      const nowIso = getNowIso();
+      await deps.storage.cacheFinancialsSnapshot(cacheKey, report);
+      await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+      return {
+        report,
+        fromCache: false,
+        syncedAtIso: nowIso,
+      };
+    } catch (error) {
+      if (error instanceof PosApiError && error.isNetworkError) {
+        return readCachedOrThrow(error);
+      }
+      throw error;
+    }
+  }
+
+  async function fetchPosFinancials(filter: PosFinancialsFilter = {}): Promise<PosFinancialsReport> {
+    const result = await fetchPosFinancialsWithCacheInfo(filter, { allowOfflineCache: false });
+    return result.report;
+  }
+
+  async function reconcilePendingPosOperations(): Promise<PosReconcileResult> {
+    const pending = await deps.storage.readPendingOps();
+    if (pending.length === 0) {
+      return { resolved: 0, remaining: 0, unresolvedPayments: 0, syncStatus: 'SYNCED' };
+    }
+    if (!deps.isOnline()) {
+      const unresolvedPayments = pending.filter((op) => op.isFinancialPayment).length;
+      return {
+        resolved: 0,
+        remaining: pending.length,
+        unresolvedPayments,
+        syncStatus: 'UNRESOLVED_PENDING',
+      };
+    }
+
+    // Never auto-replay financial creation/correction mutations after a timeout without explicit staff confirmation.
+    for (const op of pending) {
+      if (op.state !== 'manual_confirmation_required') {
+        await deps.storage.upsertPendingOp({
+          ...op,
+          state: 'manual_confirmation_required',
+          updatedAtIso: getNowIso(),
+        });
+      }
+    }
+
+    const remainingOps = await deps.storage.readPendingOps();
+    return {
+      resolved: 0,
+      remaining: remainingOps.length,
+      unresolvedPayments: remainingOps.filter((op) => op.isFinancialPayment).length,
+      syncStatus: remainingOps.length > 0 ? 'UNRESOLVED_PENDING' : 'SYNCED',
+    };
+  }
+
+  async function retryUnresolvedOperation(mutationId: string): Promise<{ ok: true; bill: PosBill; mutationId: string }> {
+    const cleanMutationId = mutationId.trim();
+    const ops = await deps.storage.readPendingOps();
+    const target = ops.find((op) => op.mutationId === cleanMutationId);
+    if (!target) {
+      throw new PosApiError(`No pending POS operation found for mutation ID ${cleanMutationId}.`, {
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+    if (!deps.isOnline()) {
+      throw new PosApiError('Retrying an unresolved bill mutation requires an active server connection.', {
+        code: 'OFFLINE_PAYMENT_BLOCKED',
+        mutationId: cleanMutationId,
+        isNetworkError: true,
+        isUnresolved: true,
+      });
+    }
+
+    const nowIso = getNowIso();
+    const rpcName = target.operation === 'pos_correct_bill' ? 'rd_pos_correct_bill' : 'rd_pos_create_bill';
+    try {
+      const raw = await callRpc<unknown>(
+        rpcName,
+        {
+          p_payload: target.payload,
+          p_mutation_id: target.mutationId,
+          p_client_timestamp: nowIso,
+        },
+        target.mutationId,
+      );
+      const rec = asRecord(raw);
+      const bill = normalizePosBill(rec.bill);
+      await deps.storage.upsertBill(bill);
+      await deps.storage.clearFinancialsCache();
+      await deps.storage.removePendingOp(target.mutationId);
+      await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+      return { ok: true, bill, mutationId: target.mutationId };
+    } catch (error) {
+      await deps.storage.upsertPendingOp({
+        ...target,
+        attempts: target.attempts + 1,
+        lastError: error instanceof Error ? error.message : String(error),
+        updatedAtIso: nowIso,
+      });
+      throw error;
+    }
+  }
+
+  async function getPendingPosOperations(): Promise<PosPendingOperation[]> {
+    return deps.storage.readPendingOps();
+  }
+
+  async function dismissPendingPosOperation(mutationId: string): Promise<void> {
+    await deps.storage.removePendingOp(mutationId);
+  }
+
+  async function getPosCacheStatus(): Promise<PosCacheStatus> {
+    const [lastSyncedAtIso, pricing, pending] = await Promise.all([
+      deps.storage.getMetadata('lastSyncedAtIso'),
+      deps.storage.readPricingMatrix(),
+      deps.storage.readPendingOps(),
+    ]);
+    return {
+      lastSyncedAtIso,
+      pricingVersion: pricing?.pricingVersion ?? null,
+      unresolvedOpsCount: pending.length,
+    };
+  }
+
+  return {
+    fetchPosPricingRules,
+    invalidatePricingCache,
+    invalidateFinancialsCache,
+    createPosBill,
+    correctPosBill,
+    deletePosBill,
+    fetchPosBills,
+    fetchPosBillDetails,
+    fetchPosBillByNumber,
+    fetchAllPosBillsForExport,
+    fetchPosFinancials,
+    fetchPosFinancialsWithCacheInfo,
+    reconcilePendingPosOperations,
+    retryUnresolvedOperation,
+    getPendingPosOperations,
+    dismissPendingPosOperation,
+    getPosCacheStatus,
+  };
+}
+
+async function defaultInvokeRpc<TData = unknown>(
+  fnName: string,
+  params?: Record<string, unknown>,
+): Promise<RpcResponseShape<TData>> {
+  const { supabase } = await import('./supabase.ts');
+  const { data, error } = await supabase.rpc(fnName, params ?? {});
+  return {
+    data: (data ?? null) as TData | null,
+    error: error
+      ? {
+          message: error.message,
+          code: error.code,
+          details: error.details,
+          hint: error.hint,
+        }
+      : null,
+  };
+}
+
+async function defaultGetAuthToken(): Promise<string | null> {
+  const { getFirebaseIdToken } = await import('./firebase.ts');
+  return getFirebaseIdToken();
+}
+
+export const defaultPosApi = createPosApi({
+  invokeRpc: defaultInvokeRpc,
+  getAuthToken: defaultGetAuthToken,
+  storage: posOfflineStore,
+  isOnline: () => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true),
+});
+
+export const fetchPosPricingRules = (options?: PosPricingFetchOptions) =>
+  defaultPosApi.fetchPosPricingRules(options);
+export const invalidatePricingCache = () => defaultPosApi.invalidatePricingCache();
+export const invalidateFinancialsCache = () => defaultPosApi.invalidateFinancialsCache();
+export const createPosBill = (input: PosBillCreateInput) => defaultPosApi.createPosBill(input);
+export const correctPosBill = (input: PosBillCorrectInput) => defaultPosApi.correctPosBill(input);
+export const deletePosBill = (input: PosBillDeleteInput) => defaultPosApi.deletePosBill(input);
+export const fetchPosBills = (filter?: PosBillHistoryFilter) => defaultPosApi.fetchPosBills(filter);
+export const fetchPosBillDetails = (billIdOrNumber: string) =>
+  defaultPosApi.fetchPosBillDetails(billIdOrNumber);
+export const fetchPosBillByNumber = (billNumber: string) =>
+  defaultPosApi.fetchPosBillByNumber(billNumber);
+export const fetchAllPosBillsForExport = (filter?: PosFinancialsFilter) =>
+  defaultPosApi.fetchAllPosBillsForExport(filter);
+export const fetchPosFinancials = (filter?: PosFinancialsFilter) =>
+  defaultPosApi.fetchPosFinancials(filter);
+export const fetchPosFinancialsWithCacheInfo = (
+  filter?: PosFinancialsFilter,
+  options?: PosFinancialsFetchOptions,
+) => defaultPosApi.fetchPosFinancialsWithCacheInfo(filter, options);
+export const reconcilePendingPosOperations = () => defaultPosApi.reconcilePendingPosOperations();
+export const retryUnresolvedOperation = (mutationId: string) =>
+  defaultPosApi.retryUnresolvedOperation(mutationId);
+export const getPendingPosOperations = () => defaultPosApi.getPendingPosOperations();
+export const dismissPendingPosOperation = (mutationId: string) =>
+  defaultPosApi.dismissPendingPosOperation(mutationId);
+export const getPosCacheStatus = () => defaultPosApi.getPosCacheStatus();

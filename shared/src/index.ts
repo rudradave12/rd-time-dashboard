@@ -1,6 +1,7 @@
 export * from './types/health.js';
 export * from './types/dashboard.js';
 export * from './types/pricing.js';
+export * from './types/posBilling.js';
 export * from './types/session.js';
 export * from './types/booking.js';
 export * from './events/socketEvents.js';
