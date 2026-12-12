@@ -731,11 +731,11 @@ export function ActiveSessionsView({ onNavigate, onOpenBooking, onOpenFoodItems 
                           display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem',
                           minHeight: '40px'
                         }}
-                        title="Open full-screen Session Food Items page"
+                        title="Open full-screen Session Billing & Food page"
                       >
                         <Utensils size={13} />
                         <span>
-                          Food Items{session.foodOrders && session.foodOrders.length > 0 ? ` (${session.foodOrders.length})` : ''}
+                          Food Items &amp; Bill{session.foodOrders && session.foodOrders.length > 0 ? ` (${session.foodOrders.length})` : ''}
                         </span>
                       </button>
 
@@ -931,6 +931,7 @@ export function ActiveSessionsView({ onNavigate, onOpenBooking, onOpenFoodItems 
                 setIsEndConfirmOpen(false);
               }}
               onFinalizedBill={(outcome) => setFinalizedBillOutcome(outcome)}
+              onOpenFoodItems={onOpenFoodItems}
             />
           )}
 

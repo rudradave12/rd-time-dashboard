@@ -84,6 +84,20 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
       setSessions(prev =>
         (prev ?? []).map(s => {
           if (s.id !== updatedSession.id) return s;
+          if (
+            typeof s.version === 'number'
+            && typeof updatedSession.version === 'number'
+            && updatedSession.version < s.version
+          ) {
+            return s;
+          }
+          if (
+            s.billingDraft
+            && updatedSession.billingDraft
+            && updatedSession.billingDraft.draftVersion < s.billingDraft.draftVersion
+          ) {
+            return s;
+          }
           const prevTime = new Date((s as any).updatedAt || s.actualStartTime || 0).getTime();
           const nextTime = new Date((updatedSession as any).updatedAt || updatedSession.actualStartTime || 0).getTime();
           if (nextTime < prevTime) {

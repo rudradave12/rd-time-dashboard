@@ -5,6 +5,8 @@ import {
   type ConsolidatedSessionFoodSummary,
   type GameSession,
   type HistoryRecord,
+  type RemovedBookingFoodLine,
+  type SessionBillItemSourceType,
   type SessionFoodCatalogItem,
   type SessionFoodCategory,
   type SessionFoodItemType,
@@ -94,39 +96,63 @@ export function parseSessionGameplayAmountInput(
   rawInput: string | number | null | undefined,
 ): { readonly valid: true; readonly amountInr: number } | { readonly valid: false; readonly error: string } {
   if (rawInput === null || rawInput === undefined) {
-    return { valid: false, error: 'Gameplay amount is required. Enter a whole-rupee INR amount (or 0 explicitly).' };
+    return { valid: false, error: 'Game Charge is required. Enter a whole-rupee INR amount (or 0 explicitly).' };
   }
 
   if (typeof rawInput === 'number') {
     if (!Number.isFinite(rawInput) || !Number.isInteger(rawInput)) {
-      return { valid: false, error: 'Gameplay amount must be a whole integer INR amount.' };
+      return { valid: false, error: 'Game Charge must be a whole integer INR amount.' };
     }
     if (rawInput < 0) {
-      return { valid: false, error: 'Gameplay amount cannot be negative.' };
+      return { valid: false, error: 'Game Charge cannot be negative.' };
     }
     if (rawInput > MAX_GAMEPLAY_INR) {
-      return { valid: false, error: `Gameplay amount cannot exceed ₹${MAX_GAMEPLAY_INR.toLocaleString('en-IN')}.` };
+      return { valid: false, error: `Game Charge cannot exceed ₹${MAX_GAMEPLAY_INR.toLocaleString('en-IN')}.` };
     }
     return { valid: true, amountInr: rawInput };
   }
 
   const trimmed = rawInput.trim();
   if (trimmed.length === 0) {
-    return { valid: false, error: 'Gameplay amount is required. Enter an explicit integer INR amount.' };
+    return { valid: false, error: 'Game Charge is required. Enter an explicit integer INR amount.' };
   }
   if (trimmed.startsWith('-')) {
-    return { valid: false, error: 'Gameplay amount cannot be negative.' };
+    return { valid: false, error: 'Game Charge cannot be negative.' };
   }
   if (!/^\d+$/.test(trimmed)) {
-    return { valid: false, error: 'Enter a valid whole-rupee INR gameplay amount (digits only).' };
+    return { valid: false, error: 'Enter a valid whole-rupee INR Game Charge (digits only).' };
   }
 
   const parsed = Number(trimmed);
   if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_GAMEPLAY_INR) {
-    return { valid: false, error: `Gameplay amount must be between ₹0 and ₹${MAX_GAMEPLAY_INR.toLocaleString('en-IN')}.` };
+    return { valid: false, error: `Game Charge must be between ₹0 and ₹${MAX_GAMEPLAY_INR.toLocaleString('en-IN')}.` };
   }
 
   return { valid: true, amountInr: parsed };
+}
+
+export const parseGameChargeInput = parseSessionGameplayAmountInput;
+
+/**
+ * Parses Game Charge for Save Draft (allows leaving Game Charge blank as null,
+ * while strictly rejecting decimals, negatives, or non-digits when entered).
+ */
+export function parseGameChargeDraftInput(
+  rawInput: string | number | null | undefined,
+): { readonly valid: true; readonly amountInr: number | null } | { readonly valid: false; readonly error: string } {
+  if (rawInput === null || rawInput === undefined) {
+    return { valid: true, amountInr: null };
+  }
+  if (typeof rawInput === 'string' && rawInput.trim() === '') {
+    return { valid: true, amountInr: null };
+  }
+  return parseGameChargeInput(rawInput);
+}
+
+export function calculateTotalAmountInr(gameChargeInr: number, foodSubtotalInr: number): number {
+  const safeGame = Math.max(0, Math.trunc(Number.isSafeInteger(gameChargeInr) ? gameChargeInr : 0));
+  const safeFood = Math.max(0, Math.trunc(Number.isSafeInteger(foodSubtotalInr) ? foodSubtotalInr : 0));
+  return safeGame + safeFood;
 }
 
 export function validateSessionFoodSaveItems(
@@ -180,15 +206,28 @@ export interface ConsolidateSessionFoodInput {
   readonly bookingGroupId?: string | null;
   readonly bookingFoodAlreadyClaimedByBillNumber?: string | null;
   readonly bookingFoodItems?: readonly (BookingFoodSelection | { itemId?: string; item_id?: string; name?: string; quantity?: unknown })[];
+  readonly bookingFoodOverrides?: Readonly<Record<string, number>> | null;
   readonly sessionFoodOrders?: readonly SessionFoodOrder[];
   readonly catalog?: readonly SessionFoodCatalogItem[];
+  readonly gameChargeInr?: number | null;
+  readonly draftVersion?: number;
+  readonly draftUpdatedAtIso?: string | null;
+}
+
+function resolveLineSourceType(
+  bookingQuantity: number,
+  sessionQuantity: number,
+): SessionBillItemSourceType {
+  if (bookingQuantity > 0 && sessionQuantity > 0) return 'CONSOLIDATED';
+  if (bookingQuantity > 0) return 'ADVANCE_BOOKING';
+  return 'RUNNING_SESSION';
 }
 
 /**
  * Consolidates originating Advanced Booking food (unless already claimed on a
  * sibling session in the same multi-setup group) with live session food orders
- * using stable food item IDs, never silently dropping unknown items or coercing
- * unconfigured/inactive prices to zero.
+ * using stable food item IDs and optional non-destructive draft overrides,
+ * never mutating booking history or coercing unconfigured/inactive prices to zero.
  */
 export function consolidateSessionFoodItems(
   input: ConsolidateSessionFoodInput,
@@ -198,6 +237,17 @@ export function consolidateSessionFoodItems(
     catalog.map((entry) => [entry.id.trim().toLowerCase(), entry]),
   );
 
+  const normalizedOverrides: Record<string, number> = {};
+  if (input.bookingFoodOverrides && typeof input.bookingFoodOverrides === 'object') {
+    for (const [rawKey, rawVal] of Object.entries(input.bookingFoodOverrides)) {
+      const key = rawKey.trim().toLowerCase();
+      const val = Number(rawVal);
+      if (key && Number.isInteger(val) && val >= 0 && val <= MAX_FOOD_QUANTITY) {
+        normalizedOverrides[key] = val;
+      }
+    }
+  }
+
   interface Bucket {
     foodItemId: string;
     fallbackName: string;
@@ -205,6 +255,7 @@ export function consolidateSessionFoodItems(
     fallbackCategoryLabel: string;
     fallbackCategorySortOrder: number;
     fallbackItemType: SessionFoodItemType;
+    originalBookingQuantity: number;
     bookingQuantity: number;
     sessionQuantity: number;
     sourceBookingId: string | null;
@@ -230,6 +281,7 @@ export function consolidateSessionFoodItems(
       fallbackCategoryLabel,
       fallbackCategorySortOrder,
       fallbackItemType,
+      originalBookingQuantity: 0,
       bookingQuantity: 0,
       sessionQuantity: 0,
       sourceBookingId: null,
@@ -266,8 +318,15 @@ export function consolidateSessionFoodItems(
         bucket.invalidQtyError = `Invalid booking food quantity for "${rawName}".`;
         continue;
       }
+      bucket.originalBookingQuantity += qty;
       bucket.bookingQuantity += qty;
       bucket.sourceBookingId = input.bookingId ?? null;
+    }
+
+    for (const bucket of buckets.values()) {
+      if (bucket.originalBookingQuantity > 0 && Object.prototype.hasOwnProperty.call(normalizedOverrides, bucket.foodItemId)) {
+        bucket.bookingQuantity = normalizedOverrides[bucket.foodItemId];
+      }
     }
   }
 
@@ -296,6 +355,7 @@ export function consolidateSessionFoodItems(
   }
 
   const lines: ConsolidatedSessionFoodLine[] = [];
+  const removedBookingFoodLines: RemovedBookingFoodLine[] = [];
   const blockingIssues: string[] = [];
   let foodSubtotalInr = 0;
 
@@ -319,6 +379,22 @@ export function consolidateSessionFoodItems(
     const categoryName = catalogEntry?.categoryName || catalogEntry?.categoryLabel || bucket.fallbackCategoryLabel;
     const categorySortOrder = catalogEntry?.categorySortOrder ?? bucket.fallbackCategorySortOrder;
     const itemType: SessionFoodItemType = catalogEntry?.itemType ?? bucket.fallbackItemType;
+
+    if (totalQuantity <= 0 && !bucket.invalidQtyError) {
+      if (bucket.originalBookingQuantity > 0) {
+        removedBookingFoodLines.push({
+          foodItemId: bucket.foodItemId,
+          foodName,
+          originalBookingQuantity: bucket.originalBookingQuantity,
+          categoryId,
+          categoryName,
+          itemType,
+          sourceBookingId: bucket.sourceBookingId,
+        });
+      }
+      continue;
+    }
+
     const isActive = Boolean(catalogEntry?.isActive);
     const rawPrice = catalogEntry?.priceInr ?? null;
     const isPriceConfigured =
@@ -356,6 +432,7 @@ export function consolidateSessionFoodItems(
       categorySortOrder,
       itemType,
       bookingQuantity: bucket.bookingQuantity,
+      originalBookingQuantity: bucket.originalBookingQuantity,
       sessionQuantity: bucket.sessionQuantity,
       quantity: totalQuantity,
       unitPriceInr: isPriceConfigured ? rawPrice : null,
@@ -365,6 +442,7 @@ export function consolidateSessionFoodItems(
       issueReason,
       sourceBookingId: bucket.sourceBookingId,
       sourceSessionOrderIds: bucket.sourceSessionOrderIds,
+      sourceType: resolveLineSourceType(bucket.bookingQuantity, bucket.sessionQuantity),
     });
   }
 
@@ -376,8 +454,13 @@ export function consolidateSessionFoodItems(
     lines,
     hasFood: lines.length > 0,
     foodSubtotalInr,
-    canFinalize: lines.length > 0 && blockingIssues.length === 0,
+    canFinalize: blockingIssues.length === 0,
     blockingIssues,
+    gameChargeInr: input.gameChargeInr ?? null,
+    draftVersion: input.draftVersion ?? 0,
+    draftUpdatedAtIso: input.draftUpdatedAtIso ?? null,
+    bookingFoodOverrides: normalizedOverrides,
+    removedBookingFoodLines,
   };
 }
 
@@ -388,6 +471,7 @@ export function calculateSessionFinalBillPreview(
   | {
       readonly valid: true;
       readonly gameplayAmountInr: number;
+      readonly gameChargeInr: number;
       readonly foodSubtotalInr: number;
       readonly finalTotalInr: number;
     }
@@ -396,13 +480,6 @@ export function calculateSessionFinalBillPreview(
       readonly error: string;
       readonly foodSubtotalInr: number;
     } {
-  if (!summary.hasFood) {
-    return {
-      valid: false,
-      error: 'No food items exist for this session. Standard End Session flow applies.',
-      foodSubtotalInr: 0,
-    };
-  }
   if (!summary.canFinalize) {
     return {
       valid: false,
@@ -420,11 +497,13 @@ export function calculateSessionFinalBillPreview(
     };
   }
 
+  const finalTotalInr = calculateTotalAmountInr(parsedGameplay.amountInr, summary.foodSubtotalInr);
   return {
     valid: true,
     gameplayAmountInr: parsedGameplay.amountInr,
+    gameChargeInr: parsedGameplay.amountInr,
     foodSubtotalInr: summary.foodSubtotalInr,
-    finalTotalInr: parsedGameplay.amountInr + summary.foodSubtotalInr,
+    finalTotalInr,
   };
 }
 

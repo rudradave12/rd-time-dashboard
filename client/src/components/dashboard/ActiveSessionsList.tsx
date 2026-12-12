@@ -1,12 +1,13 @@
 import { formatClockTime12 } from '../../utils/timeFormat.js';
 import { useState } from 'react';
 import { Gamepad2, Plus, Pause, Play, UserPlus, StopCircle, Clock, Users } from 'lucide-react';
-import { GameSession, getPublicSetupName } from '@rd-dashboard/shared';
+import { GameSession, getPublicSetupName, type SessionBill } from '@rd-dashboard/shared';
 import { pauseSessionApi, resumeSessionApi } from '../../services/api.ts';
 import { VISIBLE_OVERTIME_SECONDS } from '../../utils/sessionTiming.ts';
 import { ExtendModal } from '../session/ExtendModal.tsx';
 import { PlayerChangeModal } from '../session/PlayerChangeModal.tsx';
 import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
+import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
 
 interface ActiveSessionsListProps {
   sessions: GameSession[];
@@ -19,6 +20,10 @@ export function ActiveSessionsList({ sessions, now, onQuickStart, onSessionUpdat
   const [selectedForExtend, setSelectedForExtend] = useState<GameSession | null>(null);
   const [selectedForPlayers, setSelectedForPlayers] = useState<GameSession | null>(null);
   const [selectedForEnd, setSelectedForEnd] = useState<GameSession | null>(null);
+  const [finalizedBillOutcome, setFinalizedBillOutcome] = useState<{
+    bill: SessionBill;
+    errorMessage?: string | null;
+  } | null>(null);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
   const formatDigits = (totalSeconds: number) => {
@@ -291,6 +296,17 @@ export function ActiveSessionsList({ sessions, now, onQuickStart, onSessionUpdat
           onSessionUpdated();
           setSelectedForEnd(null);
         }}
+        onFinalizedBill={(outcome) => setFinalizedBillOutcome(outcome)}
+      />
+
+      <SessionBillReceiptModal
+        bill={finalizedBillOutcome?.bill ?? null}
+        mode="POST_CLOSE"
+        initialNotice={finalizedBillOutcome?.errorMessage ?? null}
+        onClose={() => setFinalizedBillOutcome(null)}
+        onBillUpdated={(updated) =>
+          setFinalizedBillOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
+        }
       />
     </div>
   );

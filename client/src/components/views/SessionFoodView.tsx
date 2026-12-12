@@ -1,34 +1,51 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Minus,
   Plus,
+  Printer,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
+  Square,
   Trash2,
   Utensils,
 } from 'lucide-react';
 import {
   getPublicSetupName,
+  type ConsolidatedSessionFoodSummary,
   type GameSession,
+  type SessionBill,
   type SessionFoodCatalogItem,
   type SessionFoodCategory,
   type SessionFoodOrder,
 } from '@rd-dashboard/shared';
 import {
+  attemptAutoPrintSessionBill,
   fetchSessionConsolidatedFood,
   fetchSessionFoodMenu,
+  finalizeSessionBill,
+  saveSessionBillingDraft,
   saveSessionFoodOrders,
+  type SessionBillPrintOutcome,
 } from '../../services/sessionBillingApi.ts';
-import { fetchRealtimeSession, subscribeBookingFoodCatalogChanges } from '../../services/api.ts';
+import {
+  fetchRealtimeSession,
+  subscribeBookingFoodCatalogChanges,
+} from '../../services/api.ts';
 import {
   calculateAuthoritativePlayedSeconds,
+  calculateTotalAmountInr,
+  consolidateSessionFoodItems,
   formatSessionPlayedDuration,
+  parseGameChargeDraftInput,
+  parseSessionGameplayAmountInput,
 } from '../../utils/sessionBilling.ts';
 import { formatHHMMSS } from '../../utils/timeFormat.js';
+import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
 import '../../styles/session-billing.css';
 
 export interface SessionFoodViewProps {
@@ -36,15 +53,34 @@ export interface SessionFoodViewProps {
   sessions: readonly GameSession[];
   onBackToSessions: () => void;
   onSessionFoodSaved?: (sessionId: string, updatedOrders: SessionFoodOrder[]) => void;
+  onSessionFinalized?: () => void;
 }
 
 type CategoryFilter = 'all' | SessionFoodCategory;
+
+function formatDraftTimestamp(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  });
+}
+
+function createIdempotencyMutationId(prefix: string, sessionId: string): string {
+  return `${prefix}_${sessionId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
 
 export function SessionFoodView({
   sessionId,
   sessions,
   onBackToSessions,
   onSessionFoodSaved,
+  onSessionFinalized,
 }: SessionFoodViewProps) {
   const liveMatch = useMemo(
     () => sessions.find((item) => item.id === sessionId) ?? null,
@@ -58,15 +94,29 @@ export function SessionFoodView({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [initialDbQuantities, setInitialDbQuantities] = useState<Record<string, number>>({});
-  const [bookingFoodLines, setBookingFoodLines] = useState<Array<{ foodItemId: string; foodName: string; bookingQuantity: number }>>([]);
+  const [bookingFoodOverrides, setBookingFoodOverrides] = useState<Record<string, number>>({});
+  const [serverSummary, setServerSummary] = useState<ConsolidatedSessionFoodSummary | null>(null);
+  const [gameChargeInput, setGameChargeInput] = useState<string>('');
+  const [isDirtyDraft, setIsDirtyDraft] = useState<boolean>(false);
+  const isDirtyDraftRef = useRef<boolean>(false);
+  const [draftSavedAtIso, setDraftSavedAtIso] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
+  const [finalizing, setFinalizing] = useState<boolean>(false);
+  const [hasAttemptedFinalize, setHasAttemptedFinalize] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [pendingMutation, setPendingMutation] = useState<{ signature: string; mutationId: string } | null>(null);
+  const [pendingSaveMutation, setPendingSaveMutation] = useState<{ signature: string; mutationId: string } | null>(null);
+  const [pendingFinalizeMutation, setPendingFinalizeMutation] = useState<{ signature: string; mutationId: string } | null>(null);
+  const [finalizedOutcome, setFinalizedOutcome] = useState<{ bill: SessionBill; errorMessage?: string | null } | null>(null);
 
   const session = liveMatch ?? fetchedSession;
+
+  const setDirtyFlag = useCallback((dirty: boolean) => {
+    isDirtyDraftRef.current = dirty;
+    setIsDirtyDraft(dirty);
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -89,12 +139,12 @@ export function SessionFoodView({
     });
   }, [refreshLiveMenuOnly]);
 
-  const loadInitialSessionFood = useCallback(async () => {
+  const loadInitialSessionBilling = useCallback(async () => {
     setLoading(true);
     setError(null);
     setMenuError(null);
     try {
-      const [menuResult, sessionRes] = await Promise.all([
+      const [menuResult, sessionRes, consolidatedRes] = await Promise.all([
         fetchSessionFoodMenu()
           .then((items) => ({ ok: true as const, items }))
           .catch((err: any) => ({
@@ -102,6 +152,7 @@ export function SessionFoodView({
             message: err?.message || 'Unable to load live food menu and prices.',
           })),
         fetchRealtimeSession(sessionId).catch(() => null),
+        fetchSessionConsolidatedFood(sessionId).catch(() => null),
       ]);
 
       if (menuResult.ok) {
@@ -116,49 +167,70 @@ export function SessionFoodView({
         setFetchedSession(sessionRes);
       }
 
-      const initialQty: Record<string, number> = {};
-      if (resolvedSession?.foodOrders?.length) {
-        for (const order of resolvedSession.foodOrders) {
-          initialQty[order.foodItemId] = order.quantity;
-        }
+      if (consolidatedRes) {
+        setServerSummary(consolidatedRes);
       }
-      setQuantities(initialQty);
-      setInitialDbQuantities(initialQty);
 
-      if (resolvedSession) {
-        const consolidated = await fetchSessionConsolidatedFood(resolvedSession.id).catch(() => null);
-        if (consolidated) {
-          setBookingFoodLines(
-            consolidated.lines
-              .filter((line) => line.bookingQuantity > 0)
-              .map((line) => ({
-                foodItemId: line.foodItemId,
-                foodName: line.foodName,
-                bookingQuantity: line.bookingQuantity,
-              })),
-          );
-          const dbSessionQty: Record<string, number> = {};
-          for (const line of consolidated.lines) {
+      if (!isDirtyDraftRef.current) {
+        const nextQty: Record<string, number> = {};
+        if (resolvedSession?.foodOrders?.length) {
+          for (const order of resolvedSession.foodOrders) {
+            nextQty[order.foodItemId] = order.quantity;
+          }
+        }
+        if (consolidatedRes) {
+          for (const line of consolidatedRes.lines) {
             if (line.sessionQuantity > 0) {
-              dbSessionQty[line.foodItemId] = line.sessionQuantity;
+              nextQty[line.foodItemId] = line.sessionQuantity;
             }
           }
-          if (Object.keys(dbSessionQty).length > 0 || (resolvedSession.foodOrders?.length ?? 0) === 0) {
-            setQuantities(dbSessionQty);
-            setInitialDbQuantities(dbSessionQty);
-          }
         }
+        setQuantities(nextQty);
+        setInitialDbQuantities(nextQty);
+
+        const nextOverrides =
+          consolidatedRes?.bookingFoodOverrides
+            ?? resolvedSession?.billingDraft?.bookingFoodOverrides
+            ?? {};
+        setBookingFoodOverrides({ ...nextOverrides });
+
+        const savedCharge =
+          consolidatedRes?.gameChargeInr
+          ?? resolvedSession?.billingDraft?.gameChargeInr
+          ?? null;
+        setGameChargeInput(savedCharge !== null && savedCharge !== undefined ? String(savedCharge) : '');
+        setDraftSavedAtIso(
+          consolidatedRes?.draftUpdatedAtIso
+            ?? resolvedSession?.billingDraft?.updatedAtIso
+            ?? null,
+        );
       }
     } catch (err: any) {
-      setError(err?.message || 'Unable to load session food data.');
+      setError(err?.message || 'Unable to load session billing data.');
     } finally {
       setLoading(false);
     }
   }, [sessionId]);
 
   useEffect(() => {
-    void loadInitialSessionFood();
-  }, [loadInitialSessionFood]);
+    setDirtyFlag(false);
+    setPendingSaveMutation(null);
+    setPendingFinalizeMutation(null);
+    setHasAttemptedFinalize(false);
+    setSaveNotice(null);
+    void loadInitialSessionBilling();
+  }, [sessionId, loadInitialSessionBilling, setDirtyFlag]);
+
+  // Smoothly reflect remote draft saves only when the staff member has no unsaved edits
+  useEffect(() => {
+    if (!liveMatch || isDirtyDraftRef.current) return;
+    if (liveMatch.billingDraft?.updatedAtIso && liveMatch.billingDraft.updatedAtIso !== draftSavedAtIso) {
+      const charge = liveMatch.billingDraft.gameChargeInr;
+      setGameChargeInput(charge !== null && charge !== undefined ? String(charge) : '');
+      setBookingFoodOverrides({ ...(liveMatch.billingDraft.bookingFoodOverrides ?? {}) });
+      setDraftSavedAtIso(liveMatch.billingDraft.updatedAtIso ?? null);
+    }
+  }, [liveMatch, draftSavedAtIso]);
 
   const dynamicCategories = useMemo(() => {
     const map = new Map<string, { id: string; label: string; sortOrder: number }>();
@@ -209,10 +281,96 @@ export function SessionFoodView({
     [filteredCatalog],
   );
 
+  const currentSessionOrdersDraft = useMemo<SessionFoodOrder[]>(() => {
+    const byId = new Map(catalog.map((item) => [item.id, item]));
+    const nowIso = new Date().toISOString();
+    return Object.entries(quantities)
+      .filter(([, qty]) => qty > 0)
+      .map(([foodItemId, quantity]) => {
+        const meta = byId.get(foodItemId);
+        return {
+          id: `draft_${foodItemId}`,
+          sessionId: session?.id || sessionId,
+          foodItemId,
+          foodName: meta?.name || foodItemId,
+          category: meta?.categoryId || meta?.category || 'uncategorized',
+          categoryLabel: meta?.categoryName || meta?.categoryLabel || 'Menu',
+          categoryIdSnapshot: meta?.categoryId || meta?.category || 'uncategorized',
+          itemTypeSnapshot: meta?.itemType ?? 'FOOD',
+          quantity,
+          source: 'SESSION',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      });
+  }, [catalog, quantities, session?.id, sessionId]);
+
+  const effectiveBookingFoodItems = useMemo(() => {
+    if (!serverSummary) return [];
+    const reconstructed: Array<{
+      itemId: string;
+      name: string;
+      quantity: number;
+      categoryId: string;
+      categoryName: string;
+      itemType: 'FOOD' | 'ADD_ON';
+    }> = [];
+    for (const line of serverSummary.lines) {
+      const origQty = line.originalBookingQuantity ?? line.bookingQuantity;
+      if (origQty > 0) {
+        reconstructed.push({
+          itemId: line.foodItemId,
+          name: line.foodName,
+          quantity: origQty,
+          categoryId: line.categoryId,
+          categoryName: line.categoryName,
+          itemType: line.itemType,
+        });
+      }
+    }
+    for (const removed of serverSummary.removedBookingFoodLines ?? []) {
+      if (removed.originalBookingQuantity > 0) {
+        reconstructed.push({
+          itemId: removed.foodItemId,
+          name: removed.foodName,
+          quantity: removed.originalBookingQuantity,
+          categoryId: removed.categoryId,
+          categoryName: removed.categoryName,
+          itemType: removed.itemType,
+        });
+      }
+    }
+    return reconstructed;
+  }, [serverSummary]);
+
+  const consolidatedPreview = useMemo<ConsolidatedSessionFoodSummary>(() => {
+    return consolidateSessionFoodItems({
+      sessionId: session?.id || sessionId,
+      bookingId: session?.bookingId ?? serverSummary?.bookingId ?? null,
+      bookingGroupId: session?.groupId ?? serverSummary?.bookingGroupId ?? null,
+      bookingFoodAlreadyClaimedByBillNumber: serverSummary?.bookingFoodAlreadyClaimedByBillNumber ?? null,
+      bookingFoodItems: effectiveBookingFoodItems,
+      bookingFoodOverrides,
+      sessionFoodOrders: currentSessionOrdersDraft,
+      catalog,
+    });
+  }, [
+    session?.id,
+    session?.bookingId,
+    session?.groupId,
+    sessionId,
+    serverSummary,
+    effectiveBookingFoodItems,
+    bookingFoodOverrides,
+    currentSessionOrdersDraft,
+    catalog,
+  ]);
+
   const setItemQuantity = (foodItemId: string, nextQty: number) => {
     setSaveNotice(null);
     setError(null);
-    setPendingMutation(null);
+    setPendingSaveMutation(null);
+    setPendingFinalizeMutation(null);
     const meta = catalog.find((c) => c.id === foodItemId);
     const hasPrice = Boolean(meta && meta.priceInr !== null && meta.priceInr > 0);
     const maxUnpricedQty = initialDbQuantities[foodItemId] ?? 0;
@@ -221,108 +379,336 @@ export function SessionFoodView({
       setError(`Cannot order "${meta?.name || foodItemId}" until an approved price is configured.`);
       return;
     }
+    setDirtyFlag(true);
     setQuantities((prev) => {
       const updated = { ...prev };
-      if (nextQty <= 0) {
+      if (requestedQty <= 0) {
         delete updated[foodItemId];
       } else {
-        updated[foodItemId] = Math.min(999, Math.trunc(nextQty));
+        updated[foodItemId] = Math.min(999, requestedQty);
       }
       return updated;
     });
   };
 
-  const filteredCatalogCheck = filteredCatalog;
-  void filteredCatalogCheck;
+  const adjustConsolidatedLineQuantity = (
+    foodItemId: string,
+    delta: number,
+  ) => {
+    const line = consolidatedPreview.lines.find((item) => item.foodItemId === foodItemId);
+    if (!line) return;
+    setSaveNotice(null);
+    setError(null);
+    setPendingSaveMutation(null);
+    setPendingFinalizeMutation(null);
+    setDirtyFlag(true);
 
-  const selectedEntries = useMemo(() => {
-    const byId = new Map(catalog.map((item) => [item.id, item]));
-    return Object.entries(quantities)
-      .filter(([, qty]) => qty > 0)
-      .map(([foodItemId, quantity]) => {
-        const meta = byId.get(foodItemId);
-        const unitPriceInr =
-          meta?.priceInr !== null && meta?.priceInr !== undefined && meta.priceInr > 0
-            ? meta.priceInr
-            : null;
-        return {
-          foodItemId,
-          name: meta?.name || foodItemId,
-          categoryLabel: meta?.categoryName || meta?.categoryLabel || 'Menu',
-          itemType: meta?.itemType ?? 'FOOD',
-          quantity,
-          unitPriceInr,
-          lineTotalInr: unitPriceInr !== null ? unitPriceInr * quantity : null,
-        };
-      });
-  }, [catalog, quantities]);
-
-  const unconfiguredSelectedNames = useMemo(
-    () => selectedEntries.filter((e) => e.unitPriceInr === null).map((e) => e.name),
-    [selectedEntries],
-  );
-
-  const configuredSubtotalInr = useMemo(
-    () => selectedEntries.reduce((sum, entry) => sum + (entry.lineTotalInr ?? 0), 0),
-    [selectedEntries],
-  );
-
-  const handleSaveFood = async () => {
-    if (!session || saving) return;
-    const unpricedNewEntry = selectedEntries.find(
-      (entry) => entry.unitPriceInr === null && entry.quantity > (initialDbQuantities[entry.foodItemId] ?? 0),
-    );
-    if (unpricedNewEntry) {
-      setError(`Cannot save "${unpricedNewEntry.name}" without an approved configured price.`);
+    if (delta > 0) {
+      const origBooking = line.originalBookingQuantity ?? line.bookingQuantity;
+      if (line.bookingQuantity < origBooking) {
+        setBookingFoodOverrides((prev) => {
+          const next = { ...prev };
+          const updatedBookingQty = Math.min(origBooking, line.bookingQuantity + delta);
+          if (updatedBookingQty >= origBooking) {
+            delete next[foodItemId];
+          } else {
+            next[foodItemId] = updatedBookingQty;
+          }
+          return next;
+        });
+        return;
+      }
+      setItemQuantity(foodItemId, (quantities[foodItemId] ?? 0) + delta);
       return;
     }
 
-    setSaving(true);
+    // Decrease or remove: reduce Running Session qty first before overriding Advance Booking portion
+    const absDelta = Math.abs(delta);
+    const currentSessionQty = quantities[foodItemId] ?? 0;
+    if (currentSessionQty >= absDelta) {
+      setItemQuantity(foodItemId, currentSessionQty - absDelta);
+      return;
+    }
+
+    const remainderFromBooking = absDelta - currentSessionQty;
+    if (currentSessionQty > 0) {
+      setQuantities((prev) => {
+        const updated = { ...prev };
+        delete updated[foodItemId];
+        return updated;
+      });
+    }
+
+    if (line.bookingQuantity > 0) {
+      const nextBookingQty = Math.max(0, line.bookingQuantity - remainderFromBooking);
+      setBookingFoodOverrides((prev) => ({
+        ...prev,
+        [foodItemId]: nextBookingQty,
+      }));
+    }
+  };
+
+  const removeConsolidatedLineFromDraft = (foodItemId: string) => {
+    const line = consolidatedPreview.lines.find((item) => item.foodItemId === foodItemId);
+    if (!line) return;
+    setSaveNotice(null);
+    setError(null);
+    setPendingSaveMutation(null);
+    setPendingFinalizeMutation(null);
+    setDirtyFlag(true);
+
+    if ((quantities[foodItemId] ?? 0) > 0) {
+      setQuantities((prev) => {
+        const updated = { ...prev };
+        delete updated[foodItemId];
+        return updated;
+      });
+    }
+    if ((line.originalBookingQuantity ?? line.bookingQuantity) > 0) {
+      setBookingFoodOverrides((prev) => ({
+        ...prev,
+        [foodItemId]: 0,
+      }));
+    }
+  };
+
+  const restoreRemovedBookingLine = (foodItemId: string) => {
+    setSaveNotice(null);
+    setError(null);
+    setPendingSaveMutation(null);
+    setPendingFinalizeMutation(null);
+    setDirtyFlag(true);
+    setBookingFoodOverrides((prev) => {
+      const updated = { ...prev };
+      delete updated[foodItemId];
+      return updated;
+    });
+  };
+
+  const parsedDraftCharge = useMemo(
+    () => parseGameChargeDraftInput(gameChargeInput),
+    [gameChargeInput],
+  );
+  const parsedFinalGameCharge = useMemo(
+    () => parseSessionGameplayAmountInput(gameChargeInput),
+    [gameChargeInput],
+  );
+
+  const foodSubtotalInr = consolidatedPreview.foodSubtotalInr;
+  const liveTotalAmountInr = parsedFinalGameCharge.valid
+    ? calculateTotalAmountInr(parsedFinalGameCharge.amountInr, foodSubtotalInr)
+    : calculateTotalAmountInr(0, foodSubtotalInr);
+
+  const buildSessionFoodItemsPayload = () =>
+    Object.entries(quantities)
+      .filter(([, qty]) => qty > 0)
+      .map(([foodItemId, quantity]) => ({ foodItemId, quantity }));
+
+  const handleSaveDraft = async () => {
+    if (!session || saving || finalizing) return;
     setError(null);
     setSaveNotice(null);
 
-    const itemsPayload = selectedEntries.map((entry) => ({
-      foodItemId: entry.foodItemId,
-      quantity: entry.quantity,
-    }));
-    const signature = JSON.stringify({ sessionId: session.id, items: itemsPayload });
-    const mutationId =
-      pendingMutation && pendingMutation.signature === signature
-        ? pendingMutation.mutationId
-        : `sfo_${session.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-
-    if (!pendingMutation || pendingMutation.signature !== signature) {
-      setPendingMutation({ signature, mutationId });
+    if (!parsedDraftCharge.valid) {
+      setError(parsedDraftCharge.error);
+      return;
     }
 
+    const itemsPayload = buildSessionFoodItemsPayload();
+    const unpricedNewEntry = consolidatedPreview.lines.find(
+      (line) => !line.isPriceConfigured && line.sessionQuantity > (initialDbQuantities[line.foodItemId] ?? 0),
+    );
+    if (unpricedNewEntry) {
+      setError(`Cannot save "${unpricedNewEntry.foodName}" without an approved configured price.`);
+      return;
+    }
+
+    const signature = JSON.stringify({
+      sessionId: session.id,
+      version: session.version ?? null,
+      gameChargeInr: parsedDraftCharge.amountInr,
+      items: itemsPayload,
+      overrides: bookingFoodOverrides,
+    });
+    const mutationId =
+      pendingSaveMutation && pendingSaveMutation.signature === signature
+        ? pendingSaveMutation.mutationId
+        : createIdempotencyMutationId('sbd', session.id);
+
+    if (!pendingSaveMutation || pendingSaveMutation.signature !== signature) {
+      setPendingSaveMutation({ signature, mutationId });
+    }
+
+    const prevSavedCharge =
+      serverSummary?.gameChargeInr
+      ?? session.billingDraft?.gameChargeInr
+      ?? null;
+    const prevSavedOverrides =
+      serverSummary?.bookingFoodOverrides
+      ?? session.billingDraft?.bookingFoodOverrides
+      ?? {};
+    const requiresBillingDraftRpc =
+      parsedDraftCharge.amountInr !== null
+      || prevSavedCharge !== null
+      || Object.keys(bookingFoodOverrides).length > 0
+      || Object.keys(prevSavedOverrides).length > 0;
+
+    setSaving(true);
     try {
-      const saved = await saveSessionFoodOrders({
-        sessionId: session.id,
-        mode: 'SET',
-        items: itemsPayload,
-        mutationId,
-      });
-      setPendingMutation(null);
-      if (saved.session) {
-        setFetchedSession(saved.session);
+      if (!requiresBillingDraftRpc) {
+        const savedOrdersRes = await saveSessionFoodOrders({
+          sessionId: session.id,
+          mode: 'SET',
+          items: itemsPayload,
+          mutationId,
+        });
+        setPendingSaveMutation(null);
+        setDirtyFlag(false);
+        if (savedOrdersRes.session) {
+          setFetchedSession(savedOrdersRes.session);
+        }
+        const nextInitial: Record<string, number> = {};
+        for (const ord of savedOrdersRes.foodOrders) {
+          nextInitial[ord.foodItemId] = ord.quantity;
+        }
+        setInitialDbQuantities(nextInitial);
+        setQuantities(nextInitial);
+        setDraftSavedAtIso(new Date().toISOString());
+        onSessionFoodSaved?.(session.id, [...savedOrdersRes.foodOrders]);
+
+        const setupLabel = session.tokenDisplay || getPublicSetupName(session.stationId, session.stationName);
+        setSaveNotice(
+          savedOrdersRes.foodOrders.length > 0
+            ? `Saved ${savedOrdersRes.foodOrders.length} food ${savedOrdersRes.foodOrders.length === 1 ? 'item' : 'items'} against ${setupLabel}. Session timer continues running.`
+            : 'Cleared additional session food items. Session remains running.',
+        );
+      } else {
+        const saved = await saveSessionBillingDraft({
+          sessionId: session.id,
+          expectedVersion: session.version,
+          gameChargeInr: parsedDraftCharge.amountInr,
+          sessionFoodItems: itemsPayload,
+          bookingFoodOverrides,
+          mutationId,
+        });
+
+        setPendingSaveMutation(null);
+        setDirtyFlag(false);
+        if (saved.session) {
+          setFetchedSession(saved.session);
+        }
+        setServerSummary(saved.consolidatedFood);
+        const nextInitial: Record<string, number> = {};
+        for (const ord of saved.foodOrders) {
+          nextInitial[ord.foodItemId] = ord.quantity;
+        }
+        setInitialDbQuantities(nextInitial);
+        setQuantities(nextInitial);
+        setBookingFoodOverrides({ ...(saved.draft.bookingFoodOverrides ?? {}) });
+        setDraftSavedAtIso(saved.draft.updatedAtIso || new Date().toISOString());
+        onSessionFoodSaved?.(session.id, [...saved.foodOrders]);
+
+        const setupLabel = session.tokenDisplay || getPublicSetupName(session.stationId, session.stationName);
+        setSaveNotice(
+          `Draft saved for ${setupLabel} — Game Charge: ${
+            saved.draft.gameChargeInr !== null ? `₹${saved.draft.gameChargeInr}` : 'Not set'
+          } • Food Items: ${saved.consolidatedFood.lines.length}. Session timer remains running.`,
+        );
       }
-      const nextInitial: Record<string, number> = {};
-      for (const ord of saved.foodOrders) {
-        nextInitial[ord.foodItemId] = ord.quantity;
-      }
-      setInitialDbQuantities(nextInitial);
-      onSessionFoodSaved?.(session.id, saved.foodOrders);
-      setSaveNotice(
-        saved.foodOrders.length > 0
-          ? `Saved ${saved.foodOrders.length} food ${saved.foodOrders.length === 1 ? 'item' : 'items'} against ${session.tokenDisplay || getPublicSetupName(session.stationId, session.stationName)}. Session timer continues running.`
-          : 'Cleared additional session food items. Session remains running.',
-      );
     } catch (err: any) {
-      setError(err?.message || 'Could not save session food items. Click SAVE FOOD ITEMS to retry safely.');
+      setError(err?.message || 'Could not save billing draft. Click Save to retry safely.');
     } finally {
       setSaving(false);
     }
   };
+
+  const handleSaveAndEndSession = async () => {
+    if (!session || saving || finalizing) return;
+    setHasAttemptedFinalize(true);
+    setError(null);
+    setSaveNotice(null);
+
+    if (!parsedFinalGameCharge.valid) {
+      setError(parsedFinalGameCharge.error);
+      return;
+    }
+
+    if (!consolidatedPreview.canFinalize) {
+      setError(consolidatedPreview.blockingIssues[0] || 'Resolve pending food prices before finalizing.');
+      return;
+    }
+
+    const itemsPayload = buildSessionFoodItemsPayload();
+    const signature = JSON.stringify({
+      sessionId: session.id,
+      version: session.version ?? null,
+      gameChargeInr: parsedFinalGameCharge.amountInr,
+      items: itemsPayload,
+      overrides: bookingFoodOverrides,
+    });
+    const mutationId =
+      pendingFinalizeMutation && pendingFinalizeMutation.signature === signature
+        ? pendingFinalizeMutation.mutationId
+        : createIdempotencyMutationId('sbf', session.id);
+
+    if (!pendingFinalizeMutation || pendingFinalizeMutation.signature !== signature) {
+      setPendingFinalizeMutation({ signature, mutationId });
+    }
+
+    setFinalizing(true);
+    try {
+      const finalized = await finalizeSessionBill({
+        sessionId: session.id,
+        expectedVersion: session.version,
+        gameChargeInr: parsedFinalGameCharge.amountInr,
+        gameplayAmountInr: parsedFinalGameCharge.amountInr,
+        sessionFoodItems: itemsPayload,
+        bookingFoodOverrides,
+        mutationId,
+      });
+
+      setPendingFinalizeMutation(null);
+      setDirtyFlag(false);
+      setFetchedSession(finalized.session);
+
+      let printOutcome: SessionBillPrintOutcome | null = null;
+      try {
+        printOutcome = await attemptAutoPrintSessionBill(finalized.bill);
+      } catch {
+        printOutcome = null;
+      }
+
+      const finalBill = printOutcome?.bill ?? finalized.bill;
+      const notice =
+        printOutcome && printOutcome.printStatus !== 'PRINTED'
+          ? printOutcome.errorMessage
+          : null;
+
+      setFinalizedOutcome({ bill: finalBill, errorMessage: notice });
+    } catch (err: any) {
+      setError(err?.message || 'Failed to finalize bill and end session. Session remains running.');
+    } finally {
+      setFinalizing(false);
+    }
+  };
+
+  if (finalizedOutcome) {
+    return (
+      <SessionBillReceiptModal
+        bill={finalizedOutcome.bill}
+        mode="POST_CLOSE"
+        initialNotice={finalizedOutcome.errorMessage}
+        onClose={() => {
+          setFinalizedOutcome(null);
+          onSessionFinalized?.();
+          onBackToSessions();
+        }}
+        onBillUpdated={(updated) =>
+          setFinalizedOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
+        }
+      />
+    );
+  }
 
   if (!loading && !session) {
     return (
@@ -338,7 +724,7 @@ export function SessionFoodView({
               <ArrowLeft size={16} />
               <span>Back to Session</span>
             </button>
-            <span className="session-food-eyebrow">SESSION FOOD ORDERING</span>
+            <span className="session-food-eyebrow">SESSION BILLING &amp; FOOD</span>
             <div className="session-food-title-row">
               <h1>Session Not Active</h1>
             </div>
@@ -355,6 +741,7 @@ export function SessionFoodView({
   const setupName = session ? getPublicSetupName(session.stationId, session.stationName) : '—';
   const isPaused = Boolean(session && (session.isPaused || session.status === 'paused'));
   const sessionClosed = Boolean(session && session.status !== 'active' && session.status !== 'paused');
+  const savedTimeText = formatDraftTimestamp(draftSavedAtIso);
 
   return (
     <div className="session-food-page view-container" data-testid="session-food-page">
@@ -369,18 +756,40 @@ export function SessionFoodView({
             <ArrowLeft size={16} />
             <span>Back to Session</span>
           </button>
-          <span className="session-food-eyebrow">DEDICATED SESSION FOOD ORDER</span>
+          <span className="session-food-eyebrow">RUNNING SESSION BILLING</span>
           <div className="session-food-title-row">
             <Utensils size={20} color="var(--accent-cyan)" />
-            <h1>Session Food Items</h1>
+            <h1>Session Billing &amp; Food Items</h1>
             {session?.tokenDisplay && (
               <span className="session-source-chip" style={{ fontSize: '0.78rem', padding: '2px 8px' }}>
                 {session.tokenDisplay}
               </span>
             )}
+            <span
+              className={`session-bill-print-badge ${
+                saving || finalizing
+                  ? 'is-not-printed'
+                  : isDirtyDraft
+                    ? 'is-not-printed'
+                    : savedTimeText
+                      ? 'is-printed'
+                      : 'is-not-printed'
+              }`}
+            >
+              {saving
+                ? 'Saving Draft...'
+                : finalizing
+                  ? 'Finalizing Bill...'
+                  : isDirtyDraft
+                    ? 'Unsaved Draft Changes'
+                    : savedTimeText
+                      ? `Draft Saved (${savedTimeText})`
+                      : 'No Draft Saved Yet'}
+            </span>
           </div>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.84rem', margin: 0 }}>
-            Add or update food items consumed during this running session. Saving food never closes or pauses the timer.
+            Enter Game Charge, manage Food Items, click <strong>Save</strong> to keep the timer running, or click{' '}
+            <strong>Save &amp; End Session</strong> to finalize the single immutable bill and close this setup.
           </p>
         </div>
       </section>
@@ -425,14 +834,14 @@ export function SessionFoodView({
         </section>
       )}
 
-      {bookingFoodLines.length > 0 && (
+      {serverSummary?.bookingFoodAlreadyClaimedByBillNumber && (
         <div className="session-food-notice-banner">
           <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
           <div>
-            <strong>Originating Advanced Booking Food: </strong>
+            <strong>Group Advance Booking Food Already Billed: </strong>
             <span>
-              {bookingFoodLines.map((b) => `${b.foodName} x ${b.bookingQuantity}`).join(', ')}.{' '}
-              Additional items saved here will automatically consolidate with booking food on the final bill.
+              Original group booking food was already finalized on Session Bill{' '}
+              <strong>{serverSummary.bookingFoodAlreadyClaimedByBillNumber}</strong> and will not be double-counted here.
             </span>
           </div>
         </div>
@@ -453,14 +862,37 @@ export function SessionFoodView({
       )}
 
       <div className="session-food-workspace">
-        {/* Menu Catalog */}
-        <section className="session-food-catalog-panel" aria-label="Food menu">
+        {/* Left Column: Food Items Selection & Menu */}
+        <section className="session-food-catalog-panel" aria-label="Food Items">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800 }}>Food &amp; Add-ons Menu</h2>
+            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800 }}>Food Items</h2>
             <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-              {loading ? 'Loading menu...' : `${filteredCatalog.length} items`}
+              {loading ? 'Loading menu...' : `${filteredCatalog.length} catalog items`}
             </span>
           </div>
+
+          {(consolidatedPreview.removedBookingFoodLines?.length ?? 0) > 0 && (
+            <div className="session-food-notice-banner" style={{ flexDirection: 'column', gap: '0.45rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
+                <AlertTriangle size={14} />
+                <span>Removed Advance Booking Food (Original booking record preserved):</span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                {consolidatedPreview.removedBookingFoodLines?.map((rem) => (
+                  <button
+                    key={rem.foodItemId}
+                    type="button"
+                    className="btn btn-secondary compact"
+                    disabled={loading || sessionClosed || saving || finalizing}
+                    onClick={() => restoreRemovedBookingLine(rem.foodItemId)}
+                  >
+                    <RotateCcw size={12} />
+                    <span>Restore {rem.foodName} (Booking x{rem.originalBookingQuantity})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {menuError && (
             <div className="apple-error-banner" role="alert" style={{ justifyContent: 'space-between' }}>
@@ -480,7 +912,7 @@ export function SessionFoodView({
             <div className="session-food-notice-banner" role="note">
               <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
               <span>
-                Items marked <strong>Price not configured</strong> are disabled for new orders until owner-approved prices are saved. Any previously recorded items stay preserved.
+                Items marked <strong>Price not configured</strong> are disabled for new orders until owner-approved prices are saved.
               </span>
             </div>
           )}
@@ -532,20 +964,25 @@ export function SessionFoodView({
               {regularFilteredItems.length > 0 && (
                 <div className="session-food-grid">
                   {regularFilteredItems.map((item) => {
-                    const qty = quantities[item.id] ?? 0;
-                    const isSelected = qty > 0;
+                    const sessionQty = quantities[item.id] ?? 0;
+                    const consolidatedLine = consolidatedPreview.lines.find((l) => l.foodItemId === item.id);
+                    const bookingQty = consolidatedLine?.bookingQuantity ?? 0;
+                    const isSelected = sessionQty > 0;
                     const hasPrice = item.priceInr !== null && item.priceInr > 0;
 
                     return (
                       <article
                         key={item.id}
                         data-session-food-id={item.id}
-                        className={`session-food-card ${isSelected ? 'is-selected' : ''}`}
+                        className={`session-food-card ${isSelected || bookingQty > 0 ? 'is-selected' : ''}`}
                       >
                         <div className="session-food-card-head">
                           <div>
                             <div className="session-food-card-name">{item.name}</div>
                             <div className="session-food-card-cat">{item.categoryName || item.categoryLabel}</div>
+                            {bookingQty > 0 && (
+                              <span className="session-source-chip">Advance Booking: {bookingQty}</span>
+                            )}
                           </div>
                           {hasPrice ? (
                             <span className="session-food-card-price">₹{item.priceInr}</span>
@@ -561,19 +998,19 @@ export function SessionFoodView({
                                 <button
                                   type="button"
                                   className="session-food-qty-btn"
-                                  disabled={loading || sessionClosed || saving}
+                                  disabled={loading || sessionClosed || saving || finalizing}
                                   aria-label={`Decrease ${item.name} quantity`}
-                                  onClick={() => setItemQuantity(item.id, qty - 1)}
+                                  onClick={() => setItemQuantity(item.id, sessionQty - 1)}
                                 >
                                   <Minus size={15} />
                                 </button>
-                                <span className="session-food-qty-num" aria-live="polite">{qty}</span>
+                                <span className="session-food-qty-num" aria-live="polite">{sessionQty}</span>
                                 <button
                                   type="button"
                                   className="session-food-qty-btn"
-                                  disabled={loading || sessionClosed || saving || !hasPrice || qty >= 999}
+                                  disabled={loading || sessionClosed || saving || finalizing || !hasPrice || sessionQty >= 999}
                                   aria-label={`Increase ${item.name} quantity`}
-                                  onClick={() => setItemQuantity(item.id, qty + 1)}
+                                  onClick={() => setItemQuantity(item.id, sessionQty + 1)}
                                 >
                                   <Plus size={15} />
                                 </button>
@@ -581,10 +1018,10 @@ export function SessionFoodView({
                               <button
                                 type="button"
                                 className="session-food-qty-btn"
-                                disabled={loading || sessionClosed || saving}
+                                disabled={loading || sessionClosed || saving || finalizing}
                                 aria-label={`Remove ${item.name}`}
                                 onClick={() => setItemQuantity(item.id, 0)}
-                                title={`Remove ${item.name}`}
+                                title={`Remove ${item.name} from running session`}
                               >
                                 <Trash2 size={15} />
                               </button>
@@ -594,7 +1031,7 @@ export function SessionFoodView({
                               type="button"
                               className="btn btn-secondary compact"
                               style={{ width: '100%', minHeight: '40px' }}
-                              disabled={loading || sessionClosed || saving || !hasPrice}
+                              disabled={loading || sessionClosed || saving || finalizing || !hasPrice}
                               onClick={() => setItemQuantity(item.id, 1)}
                             >
                               <Plus size={14} />
@@ -618,15 +1055,17 @@ export function SessionFoodView({
                   </div>
                   <div className="session-food-grid">
                     {addOnFilteredItems.map((item) => {
-                      const qty = quantities[item.id] ?? 0;
-                      const isSelected = qty > 0;
+                      const sessionQty = quantities[item.id] ?? 0;
+                      const consolidatedLine = consolidatedPreview.lines.find((l) => l.foodItemId === item.id);
+                      const bookingQty = consolidatedLine?.bookingQuantity ?? 0;
+                      const isSelected = sessionQty > 0;
                       const hasPrice = item.priceInr !== null && item.priceInr > 0;
 
                       return (
                         <article
                           key={item.id}
                           data-session-food-id={item.id}
-                          className={`session-food-card is-addon ${isSelected ? 'is-selected' : ''}`}
+                          className={`session-food-card is-addon ${isSelected || bookingQty > 0 ? 'is-selected' : ''}`}
                         >
                           <div className="session-food-card-head">
                             <div>
@@ -634,6 +1073,9 @@ export function SessionFoodView({
                                 {item.name} <span className="pos-addon-badge">Add-on</span>
                               </div>
                               <div className="session-food-card-cat">{item.categoryName || item.categoryLabel}</div>
+                              {bookingQty > 0 && (
+                                <span className="session-source-chip">Advance Booking: {bookingQty}</span>
+                              )}
                             </div>
                             {hasPrice ? (
                               <span className="session-food-card-price">₹{item.priceInr}</span>
@@ -649,19 +1091,19 @@ export function SessionFoodView({
                                   <button
                                     type="button"
                                     className="session-food-qty-btn"
-                                    disabled={loading || sessionClosed || saving}
+                                    disabled={loading || sessionClosed || saving || finalizing}
                                     aria-label={`Decrease ${item.name} quantity`}
-                                    onClick={() => setItemQuantity(item.id, qty - 1)}
+                                    onClick={() => setItemQuantity(item.id, sessionQty - 1)}
                                   >
                                     <Minus size={15} />
                                   </button>
-                                  <span className="session-food-qty-num" aria-live="polite">{qty}</span>
+                                  <span className="session-food-qty-num" aria-live="polite">{sessionQty}</span>
                                   <button
                                     type="button"
                                     className="session-food-qty-btn"
-                                    disabled={loading || sessionClosed || saving || !hasPrice || qty >= 999}
+                                    disabled={loading || sessionClosed || saving || finalizing || !hasPrice || sessionQty >= 999}
                                     aria-label={`Increase ${item.name} quantity`}
-                                    onClick={() => setItemQuantity(item.id, qty + 1)}
+                                    onClick={() => setItemQuantity(item.id, sessionQty + 1)}
                                   >
                                     <Plus size={15} />
                                   </button>
@@ -669,7 +1111,7 @@ export function SessionFoodView({
                                 <button
                                   type="button"
                                   className="session-food-qty-btn"
-                                  disabled={loading || sessionClosed || saving}
+                                  disabled={loading || sessionClosed || saving || finalizing}
                                   aria-label={`Remove ${item.name}`}
                                   onClick={() => setItemQuantity(item.id, 0)}
                                   title={`Remove ${item.name}`}
@@ -682,7 +1124,7 @@ export function SessionFoodView({
                                 type="button"
                                 className="btn btn-secondary compact"
                                 style={{ width: '100%', minHeight: '40px' }}
-                                disabled={loading || sessionClosed || saving || !hasPrice}
+                                disabled={loading || sessionClosed || saving || finalizing || !hasPrice}
                                 onClick={() => setItemQuantity(item.id, 1)}
                               >
                                 <Plus size={14} />
@@ -708,57 +1150,167 @@ export function SessionFoodView({
           )}
         </section>
 
-        {/* Order Summary */}
-        <aside className="session-food-summary-panel" aria-label="Order summary">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800 }}>Order Summary</h2>
-            <span className="session-food-context-sub">
-              {selectedEntries.length} {selectedEntries.length === 1 ? 'item' : 'items'}
+        {/* Right Sticky Panel: Game Charge + Consolidated Food Items + Total Amount + Actions */}
+        <aside className="session-food-summary-panel" aria-label="Session Billing Summary">
+          {/* A. Game Charge */}
+          <section className="session-gameplay-box" aria-label="Game Charge">
+            <label
+              htmlFor="input-session-food-game-charge"
+              className="session-food-context-label"
+              style={{ color: 'var(--text-primary)', fontSize: '0.78rem' }}
+            >
+              Game Charge
+            </label>
+            <div className="session-gameplay-input-wrap">
+              <span>₹</span>
+              <input
+                id="input-session-food-game-charge"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoComplete="off"
+                className="session-gameplay-input"
+                placeholder="Enter INR amount"
+                value={gameChargeInput}
+                disabled={loading || sessionClosed || saving || finalizing}
+                onChange={(e) => {
+                  setGameChargeInput(e.target.value);
+                  setDirtyFlag(true);
+                  setError(null);
+                  setSaveNotice(null);
+                  setPendingSaveMutation(null);
+                  setPendingFinalizeMutation(null);
+                }}
+              />
+            </div>
+            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+              Enter manual whole INR charge (0 permitted). Saved with draft without stopping timer.
             </span>
-          </div>
+            {((!parsedDraftCharge.valid && gameChargeInput.trim() !== '')
+              || (hasAttemptedFinalize && !parsedFinalGameCharge.valid)) && (
+              <span style={{ fontSize: '0.74rem', color: 'var(--accent-red)', fontWeight: 700 }}>
+                {!parsedDraftCharge.valid
+                  ? parsedDraftCharge.error
+                  : !parsedFinalGameCharge.valid
+                    ? parsedFinalGameCharge.error
+                    : ''}
+              </span>
+            )}
+          </section>
 
-          {unconfiguredSelectedNames.length > 0 && (
-            <div className="session-food-notice-banner">
-              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
-              <span>
-                Price not configured for <strong>{unconfiguredSelectedNames.join(', ')}</strong>. You can save the food order now,
-                but final billing at session close requires approved prices.
+          {/* B. Food Items Summary (Advance Booking + Running Session) */}
+          <section aria-label="Selected Food Items">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+              <h2 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 800 }}>Food Items</h2>
+              <span className="session-food-context-sub">
+                {consolidatedPreview.lines.length} {consolidatedPreview.lines.length === 1 ? 'item' : 'items'}
               </span>
             </div>
-          )}
 
-          {selectedEntries.length === 0 ? (
-            <div style={{ padding: '1rem 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-              No additional session food items selected yet. Choose items from the menu to attach to this session.
-            </div>
-          ) : (
-            <div className="session-food-summary-list">
-              {selectedEntries.map((entry) => (
-                <div key={entry.foodItemId} className="session-food-summary-row">
-                  <div>
-                    <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                      {entry.name}
-                      {entry.itemType === 'ADD_ON' ? ' [Add-on]' : ''} x {entry.quantity}
+            {!consolidatedPreview.canFinalize && consolidatedPreview.blockingIssues.length > 0 && (
+              <div className="session-food-notice-banner" style={{ marginBottom: '0.55rem' }}>
+                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <span>{consolidatedPreview.blockingIssues.join(' ')}</span>
+              </div>
+            )}
+
+            {consolidatedPreview.lines.length === 0 ? (
+              <div style={{ padding: '0.55rem 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                No food items attached. Add items from the menu or finalize a Game Charge only bill.
+              </div>
+            ) : (
+              <div className="session-food-summary-list">
+                {consolidatedPreview.lines.map((line) => (
+                  <div key={line.foodItemId} className="session-food-summary-row" style={{ alignItems: 'flex-start' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {line.foodName}
+                        {line.itemType === 'ADD_ON' && (
+                          <span className="pos-addon-badge" style={{ marginLeft: '0.3rem' }}>Add-on</span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        {line.unitPriceInr !== null ? `₹${line.unitPriceInr} x ${line.quantity}` : `Qty ${line.quantity} • Unpriced`}
+                      </div>
+                      <span className="session-source-chip">
+                        {line.bookingQuantity > 0 && line.sessionQuantity > 0
+                          ? `Advance Booking: ${line.bookingQuantity} + Running Session: ${line.sessionQuantity}`
+                          : line.bookingQuantity > 0
+                            ? `Advance Booking: ${line.bookingQuantity}`
+                            : `Running Session: ${line.sessionQuantity}`}
+                      </span>
                     </div>
-                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
-                      {entry.unitPriceInr !== null ? `₹${entry.unitPriceInr} each` : 'Price pending configuration'}
+
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.35rem' }}>
+                      <strong style={{ fontFamily: 'var(--font-mono)' }}>
+                        {line.lineTotalInr !== null ? `₹${line.lineTotalInr}` : '—'}
+                      </strong>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                        <button
+                          type="button"
+                          className="session-food-qty-btn"
+                          style={{ minWidth: '28px', minHeight: '28px' }}
+                          disabled={loading || sessionClosed || saving || finalizing}
+                          aria-label={`Decrease consolidated ${line.foodName}`}
+                          onClick={() => adjustConsolidatedLineQuantity(line.foodItemId, -1)}
+                        >
+                          <Minus size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="session-food-qty-btn"
+                          style={{ minWidth: '28px', minHeight: '28px' }}
+                          disabled={loading || sessionClosed || saving || finalizing || !line.isPriceConfigured}
+                          aria-label={`Increase consolidated ${line.foodName}`}
+                          onClick={() => adjustConsolidatedLineQuantity(line.foodItemId, 1)}
+                        >
+                          <Plus size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="session-food-qty-btn"
+                          style={{ minWidth: '28px', minHeight: '28px' }}
+                          disabled={loading || sessionClosed || saving || finalizing}
+                          aria-label={`Remove ${line.foodName} from draft`}
+                          onClick={() => removeConsolidatedLineFromDraft(line.foodItemId)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
                     </div>
                   </div>
-                  <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 800 }}>
-                    {entry.lineTotalInr !== null ? `₹${entry.lineTotalInr}` : '—'}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            )}
+          </section>
 
-          <div className="session-final-total-card">
+          {/* C. Total Amount = Game Charge + Food Subtotal */}
+          <section className="session-final-total-card" aria-label="Total Amount">
             <div className="session-final-total-row">
-              <span>Configured Session Food Subtotal</span>
+              <span>Game Charge</span>
               <strong style={{ fontFamily: 'var(--font-mono)' }}>
-                {unconfiguredSelectedNames.length > 0 ? 'Pending Prices' : `₹${configuredSubtotalInr}`}
+                {parsedFinalGameCharge.valid ? `₹${parsedFinalGameCharge.amountInr}` : 'Not entered'}
               </strong>
             </div>
+            <div className="session-final-total-row">
+              <span>Food Subtotal</span>
+              <strong style={{ fontFamily: 'var(--font-mono)' }}>
+                {!consolidatedPreview.canFinalize ? 'Pending Prices' : `₹${foodSubtotalInr}`}
+              </strong>
+            </div>
+            <div className="session-final-total-row is-grand">
+              <span>Total Amount</span>
+              <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-emerald)' }}>
+                {parsedFinalGameCharge.valid && consolidatedPreview.canFinalize
+                  ? `₹${liveTotalAmountInr}`
+                  : `₹${foodSubtotalInr} + Game`}
+              </span>
+            </div>
+          </section>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+            <Printer size={14} />
+            <span>Printing unlocks only after <strong>Save &amp; End Session</strong> succeeds.</span>
           </div>
 
           <div className="session-food-summary-actions" style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
@@ -767,11 +1319,30 @@ export function SessionFoodView({
               type="button"
               className="btn btn-action-primary"
               style={{ width: '100%', minHeight: '44px' }}
-              disabled={loading || sessionClosed || saving}
-              onClick={handleSaveFood}
+              disabled={loading || sessionClosed || saving || finalizing}
+              onClick={handleSaveDraft}
             >
               <Save size={16} />
-              <span>{saving ? 'Saving Food Items...' : 'SAVE FOOD ITEMS'}</span>
+              <span>{saving ? 'Saving Draft...' : 'Save'}</span>
+            </button>
+
+            <button
+              id="btn-save-and-end-session"
+              type="button"
+              className="btn btn-action-danger"
+              style={{ width: '100%', minHeight: '44px' }}
+              disabled={
+                loading ||
+                sessionClosed ||
+                saving ||
+                finalizing ||
+                !parsedFinalGameCharge.valid ||
+                !consolidatedPreview.canFinalize
+              }
+              onClick={handleSaveAndEndSession}
+            >
+              <Square size={15} />
+              <span>{finalizing ? 'Finalizing & Ending...' : 'Save & End Session'}</span>
             </button>
 
             <button

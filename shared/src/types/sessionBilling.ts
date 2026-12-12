@@ -11,6 +11,37 @@ export type SessionBillPrintJobStatus = 'PENDING' | 'PRINTED' | 'NOT_PRINTED' | 
 
 export type SessionFoodOrderSaveMode = 'SET' | 'ADD';
 
+export type SessionBillItemSourceType = 'ADVANCE_BOOKING' | 'RUNNING_SESSION' | 'CONSOLIDATED';
+
+export interface SessionBillingDraft {
+  readonly sessionId: string;
+  readonly gameChargeInr: number | null;
+  readonly bookingFoodOverrides: Readonly<Record<string, number>>;
+  readonly draftVersion: number;
+  readonly lastMutationId?: string | null;
+  readonly updatedBy?: string | null;
+  readonly createdAtIso?: string;
+  readonly updatedAtIso?: string;
+}
+
+export interface SaveSessionBillingDraftInput {
+  readonly sessionId: string;
+  readonly expectedVersion?: number;
+  readonly gameChargeInr: number | null;
+  readonly sessionFoodItems?: readonly SessionFoodOrderLineInput[];
+  readonly bookingFoodOverrides?: Readonly<Record<string, number>>;
+  readonly mutationId?: string;
+}
+
+export interface SaveSessionBillingDraftResult {
+  readonly ok: boolean;
+  readonly sessionId: string;
+  readonly draft: SessionBillingDraft;
+  readonly foodOrders: readonly SessionFoodOrder[];
+  readonly consolidatedFood: ConsolidatedSessionFoodSummary;
+  readonly session?: import('./session.js').GameSession;
+}
+
 export interface SessionFoodCatalogItem {
   readonly id: string;
   readonly code: string;
@@ -64,6 +95,7 @@ export interface ConsolidatedSessionFoodLine {
   readonly categorySortOrder?: number;
   readonly itemType: SessionFoodItemType;
   readonly bookingQuantity: number;
+  readonly originalBookingQuantity?: number;
   readonly sessionQuantity: number;
   readonly quantity: number;
   readonly unitPriceInr: number | null;
@@ -73,6 +105,17 @@ export interface ConsolidatedSessionFoodLine {
   readonly issueReason: string | null;
   readonly sourceBookingId: string | null;
   readonly sourceSessionOrderIds: readonly string[];
+  readonly sourceType?: SessionBillItemSourceType;
+}
+
+export interface RemovedBookingFoodLine {
+  readonly foodItemId: string;
+  readonly foodName: string;
+  readonly originalBookingQuantity: number;
+  readonly categoryId: string;
+  readonly categoryName: string;
+  readonly itemType: SessionFoodItemType;
+  readonly sourceBookingId: string | null;
 }
 
 export interface ConsolidatedSessionFoodSummary {
@@ -85,6 +128,11 @@ export interface ConsolidatedSessionFoodSummary {
   readonly foodSubtotalInr: number;
   readonly canFinalize: boolean;
   readonly blockingIssues: readonly string[];
+  readonly gameChargeInr?: number | null;
+  readonly draftVersion?: number;
+  readonly draftUpdatedAtIso?: string | null;
+  readonly bookingFoodOverrides?: Readonly<Record<string, number>>;
+  readonly removedBookingFoodLines?: readonly RemovedBookingFoodLine[];
 }
 
 export interface SessionBillLineItem {
@@ -103,6 +151,7 @@ export interface SessionBillLineItem {
   readonly lineTotalInr: number;
   readonly sourceBookingId: string | null;
   readonly sourceSessionOrderIds: readonly string[];
+  readonly sourceTypeSnapshot?: SessionBillItemSourceType;
   readonly sortOrder: number;
   readonly createdAtIso: string;
 }
@@ -144,6 +193,7 @@ export interface SessionBill {
   readonly totalPauseSecondsSnapshot: number;
   readonly foodSubtotalInr: number;
   readonly gameplayAmountInr: number;
+  readonly gameChargeInr?: number;
   readonly finalTotalInr: number;
   readonly currency: 'INR';
   readonly printStatus: SessionBillPrintStatus;
@@ -160,7 +210,10 @@ export interface SessionBill {
 export interface FinalizeSessionBillInput {
   readonly sessionId: string;
   readonly expectedVersion?: number;
-  readonly gameplayAmountInr: number;
+  readonly gameplayAmountInr?: number | null;
+  readonly gameChargeInr?: number | null;
+  readonly sessionFoodItems?: readonly SessionFoodOrderLineInput[];
+  readonly bookingFoodOverrides?: Readonly<Record<string, number>>;
   readonly mutationId?: string;
 }
 

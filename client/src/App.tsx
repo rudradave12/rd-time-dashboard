@@ -294,6 +294,7 @@ function DashboardWorkspace() {
               sessions={sessions}
               onBackToSessions={() => navigateTo('sessions')}
               onSessionFoodSaved={() => refreshSessions()}
+              onSessionFinalized={() => refreshSessions()}
             />
           )}
           {currentView === 'new-session' && (

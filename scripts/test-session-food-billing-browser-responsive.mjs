@@ -154,7 +154,7 @@ async function buildHarness() {
   const distAssetsDir = path.join(rootDir, 'client/dist/assets');
   const cssFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith('.css'));
   const combinedCss = cssFiles
-    .filter((f) => f.startsWith('index-') || f.startsWith('PosBillsView-') || f.startsWith('session-billing-'))
+    .filter((f) => !f.startsWith('CustomerDisplay-'))
     .map((f) => fs.readFileSync(path.join(distAssetsDir, f), 'utf8'))
     .join('\n');
 
@@ -373,6 +373,17 @@ async function buildHarness() {
               select() { return q; },
               in(col, vals) { state.filters.push({ op: 'in', col, vals }); return q; },
               eq(col, val) { state.filters.push({ op: 'eq', col, val }); return q; },
+              neq(col, val) { state.filters.push({ op: 'neq', col, val }); return q; },
+              gte() { return q; },
+              lt() { return q; },
+              lte() { return q; },
+              gt() { return q; },
+              or() { return q; },
+              not() { return q; },
+              is() { return q; },
+              order() { return q; },
+              range() { return q; },
+              limit() { return q; },
               maybeSingle() {
                 if (table === 'display_profiles') {
                   return Promise.resolve({ data: { id: 'default', name: 'Main Display', selected_station_ids: [], show_upcoming: false, layout_mode: 'board', updated_at: now.toISOString() }, error: null });
@@ -394,6 +405,7 @@ async function buildHarness() {
                   planned_duration_minutes: s.plannedDurationMinutes,
                   current_end_time: s.currentEndTime,
                   final_end_time: s.finalEndTime,
+                  completed_at: s.completedAt || s.finalEndTime || null,
                   is_paused: s.isPaused,
                   current_pause_start: s.currentPauseStart,
                   total_pause_seconds: s.totalPauseSeconds,
@@ -411,6 +423,7 @@ async function buildHarness() {
                 if (table === 'stations') rows = STATIONS;
                 for (const f of state.filters) {
                   if (f.op === 'eq') rows = rows.filter((r) => r[f.col] === f.val);
+                  if (f.op === 'neq') rows = rows.filter((r) => r[f.col] !== f.val);
                   if (f.op === 'in') rows = rows.filter((r) => f.vals.includes(r[f.col]));
                 }
                 return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
@@ -493,6 +506,73 @@ async function buildHarness() {
                 const res = { ok: true, sessionId: s.id, foodOrders: items, session: enrichSession(s) };
                 receipts.set(mutId, res);
                 return { data: res, error: null };
+              }
+
+              if (name === 'rd_save_session_billing_draft') {
+                const mutId = params.p_mutation_id;
+                if (receipts.has(mutId)) return { data: receipts.get(mutId), error: null };
+                const p = params.p_payload || {};
+                const s = sessions.get(p.sessionId);
+                if (!s || (s.status !== 'active' && s.status !== 'paused')) {
+                  return { data: null, error: { message: 'Session not active' } };
+                }
+                if (Array.isArray(p.sessionFoodItems)) {
+                  const cat = getCatalog();
+                  const items = p.sessionFoodItems.map((it) => {
+                    const found = cat.find((c) => c.id === it.foodItemId);
+                    return {
+                      id: 'sfo_' + found.id,
+                      sessionId: s.id,
+                      foodItemId: found.id,
+                      foodName: found.name,
+                      category: found.category,
+                      categoryLabel: found.categoryLabel,
+                      categoryIdSnapshot: found.categoryId,
+                      itemTypeSnapshot: found.itemType,
+                      quantity: it.quantity,
+                      source: 'SESSION',
+                      createdAt: new Date().toISOString(),
+                      updatedAt: new Date().toISOString(),
+                    };
+                  });
+                  sessionFoodOrders.set(s.id, items);
+                }
+                const draft = {
+                  sessionId: s.id,
+                  gameChargeInr: p.gameChargeInr ?? null,
+                  bookingFoodOverrides: p.bookingFoodOverrides || {},
+                  draftVersion: 1,
+                  lastMutationId: mutId,
+                  updatedBy: 'staff_qa_1',
+                  createdAtIso: new Date().toISOString(),
+                  updatedAtIso: new Date().toISOString(),
+                };
+                s.billingDraft = draft;
+                const b = s.bookingId ? bookings.get(s.bookingId) : null;
+                const summary = consolidateSessionFoodItems({
+                  sessionId: s.id,
+                  bookingId: s.bookingId,
+                  bookingGroupId: s.groupId,
+                  bookingFoodItems: b?.foodItems || [],
+                  bookingFoodOverrides: draft.bookingFoodOverrides,
+                  sessionFoodOrders: sessionFoodOrders.get(s.id) || [],
+                  catalog: getCatalog(),
+                  gameChargeInr: draft.gameChargeInr,
+                });
+                const res = {
+                  ok: true,
+                  sessionId: s.id,
+                  draft,
+                  foodOrders: sessionFoodOrders.get(s.id) || [],
+                  consolidatedFood: summary,
+                  session: enrichSession(s),
+                };
+                receipts.set(mutId, res);
+                return { data: res, error: null };
+              }
+
+              if (name === 'rd_get_history_data') {
+                return { data: null, error: { code: 'PGRST202', message: 'Could not find function rd_get_history_data' } };
               }
 
               if (name === 'rd_get_session_consolidated_food') {
@@ -905,7 +985,7 @@ async function main() {
         foodBtn.click();
 
         for (let i = 0; i < 40; i++) {
-          if (document.querySelector('[data-testid="session-food-page"]')) break;
+          if (document.querySelector('[data-testid="session-food-page"]') && document.querySelector('[data-session-food-id]')) break;
           await new Promise((r) => setTimeout(r, 50));
         }
 
@@ -1215,7 +1295,7 @@ async function main() {
       assert.ok(res.reprintText.includes('SB-00001'));
     });
 
-    await runTest('Zero-food session preserves exact existing End Session confirmation workflow without forcing food bill UI', async () => {
+    await runTest('Zero-food session supports Game Charge draft Save and atomic Save & End Session creating SB-00002', async () => {
       const res = await cdp.eval(`
         document.getElementById('nav-sessions').click();
         for (let i = 0; i < 40; i++) {
@@ -1235,25 +1315,33 @@ async function main() {
           if (document.getElementById('btn-confirm-end-submit')) break;
           await new Promise((r) => setTimeout(r, 50));
         }
-        const hasGameplayInput = Boolean(document.getElementById('input-session-gameplay-amount'));
         const modalText = document.querySelector('.apple-sheet')?.textContent || '';
+        const hasGameChargeField = Boolean(document.getElementById('input-session-gameplay-amount'));
+        const setReactInput = (el, val) => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        setReactInput(document.getElementById('input-session-gameplay-amount'), '250');
+        await new Promise((r) => setTimeout(r, 40));
         document.getElementById('btn-confirm-end-submit').click();
         for (let i = 0; i < 40; i++) {
           if (window.__qaGetSessionState('ses_plain').session.status === 'completed') break;
           await new Promise((r) => setTimeout(r, 50));
         }
         return {
-          hasGameplayInput,
-          isStandardConfirm: modalText.includes('END SESSION?') && !modalText.includes('END SESSION & FINAL BILL'),
+          hasGameChargeField,
+          showsExpectedSections: modalText.includes('Game Charge') && modalText.includes('Food Items') && modalText.includes('Total Amount') && modalText.includes('Save & End Session'),
           closedCleanly: window.__qaGetSessionState('ses_plain').session.status === 'completed',
-          noBillCreatedForPlain: window.__qaGetSessionState('ses_plain').bills.length === 1,
+          createdGameOnlyBill: window.__qaGetSessionState('ses_plain').bills.length === 2,
         };
       `);
 
-      assert.equal(res.hasGameplayInput, false);
-      assert.equal(res.isStandardConfirm, true);
+      assert.equal(res.hasGameChargeField, true);
+      assert.equal(res.showsExpectedSections, true);
       assert.equal(res.closedCleanly, true);
-      assert.equal(res.noBillCreatedForPlain, true);
+      assert.equal(res.createdGameOnlyBill, true);
     });
 
     console.log('\n--------------------------------------------------------------------');

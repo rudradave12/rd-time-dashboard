@@ -1074,6 +1074,9 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
   assert.ok(text.includes('SB-00001'));
   assert.ok(text.includes('Token:'));
   assert.ok(text.includes('#007'));
+  assert.ok(text.includes('Customer:'));
+  assert.ok(text.includes('Kabir'));
+  assert.ok(text.includes('Print Status:'));
   assert.ok(text.includes('Setup:'));
   assert.ok(text.includes('50 A PS5'));
   assert.ok(text.includes('1h 15m'));
@@ -1082,11 +1085,11 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
   assert.ok(text.includes('Butter [Add-on] x 1'));
   assert.ok(text.includes('Rs.80'));
   assert.ok(text.includes('Rs.160'));
+  assert.ok(text.includes('Game Charge:'));
+  assert.ok(text.includes('Rs.300'));
   assert.ok(text.includes('Food Subtotal:'));
   assert.ok(text.includes('Rs.270'));
-  assert.ok(text.includes('Gameplay Amount:'));
-  assert.ok(text.includes('Rs.300'));
-  assert.ok(text.includes('FINAL TOTAL:'));
+  assert.ok(text.includes('Total Amount:'));
   assert.ok(text.includes('Rs.570'));
   assert.ok(text.includes('12 Dec 2026'));
   assert.ok(text.includes('12:30 PM'));
@@ -1096,6 +1099,19 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
   for (const line of receipt.lines) {
     assert.ok(line.text.length <= (line.large ? 16 : 32), `Line too wide: "${line.text}"`);
   }
+
+  // Verify gameplay-only (zero food) receipt formats cleanly without orphaned food lines
+  const gameOnlyReceipt = formatSessionBillReceipt({
+    ...sampleBill,
+    foodSubtotalInr: 0,
+    gameplayAmountInr: 250,
+    finalTotalInr: 250,
+    items: [],
+  });
+  const gameOnlyText = gameOnlyReceipt.lines.map((l) => l.text).join('\n');
+  assert.ok(gameOnlyText.includes('Game Charge:'));
+  assert.ok(gameOnlyText.includes('Rs.250'));
+  assert.ok(gameOnlyText.includes('Total Amount:'));
 
   const html = formatSessionBillHtml(sampleBill, { isReprint: true, printedAtIso: '2026-12-12T09:15:00.000Z' });
   assert.ok(html.includes('SB-00001'));

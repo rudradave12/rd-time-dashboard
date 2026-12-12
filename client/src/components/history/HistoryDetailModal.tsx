@@ -173,7 +173,7 @@ export function HistoryDetailModal({ record, onClose, onBillUpdated }: HistoryDe
             </div>
           )}
 
-          {/* Status Badge Footer */}
+          {/* Finalized Session Bill or Legacy / Recovery Notice */}
           {record.sessionBill && (() => {
             const bill = record.sessionBill;
             const isReprint = bill.printStatus === 'PRINTED' || bill.printAttempts > 0;
@@ -183,6 +183,7 @@ export function HistoryDetailModal({ record, onClose, onBillUpdated }: HistoryDe
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
                     <Receipt size={15} color="var(--accent-cyan)" />
                     <strong style={{ fontFamily: 'var(--font-mono)' }}>{bill.billNumber}</strong>
+                    <span className="session-bill-print-badge is-printed">Finalized</span>
                     <span className={`session-bill-print-badge ${getPrintStatusClass(bill.printStatus)}`}>
                       {formatPrintStatusLabel(bill.printStatus)}
                     </span>
@@ -215,10 +216,54 @@ export function HistoryDetailModal({ record, onClose, onBillUpdated }: HistoryDe
                     </button>
                   </div>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}>
-                  <span>Food: ₹{bill.foodSubtotalInr} • Gameplay: ₹{bill.gameplayAmountInr}</span>
-                  <strong style={{ color: 'var(--accent-emerald)', fontFamily: 'var(--font-mono)' }}>Total: ₹{bill.finalTotalInr}</strong>
+
+                <div className="session-final-total-card" style={{ padding: '0.65rem 0.75rem' }}>
+                  <div className="session-final-total-row">
+                    <span>Game Charge</span>
+                    <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{bill.gameplayAmountInr}</strong>
+                  </div>
+                  <div className="session-final-total-row">
+                    <span>Food Subtotal</span>
+                    <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{bill.foodSubtotalInr}</strong>
+                  </div>
+                  <div className="session-final-total-row is-grand">
+                    <span>Total Amount</span>
+                    <strong style={{ color: 'var(--accent-emerald)', fontFamily: 'var(--font-mono)' }}>₹{bill.finalTotalInr}</strong>
+                  </div>
                 </div>
+
+                {bill.items.length > 0 && (
+                  <table className="session-final-food-table">
+                    <thead>
+                      <tr>
+                        <th>Food Items</th>
+                        <th className="num">Qty</th>
+                        <th className="num">Price</th>
+                        <th className="num">Line Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bill.items.map((item) => (
+                        <tr key={item.id}>
+                          <td>
+                            <div>
+                              {item.foodNameSnapshot}
+                              {item.itemTypeSnapshot === 'ADD_ON' && (
+                                <span className="pos-addon-badge" style={{ marginLeft: '0.35rem' }}>Add-on</span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                              {item.categoryLabelSnapshot}
+                            </div>
+                          </td>
+                          <td className="num">{item.quantity}</td>
+                          <td className="num">₹{item.unitPriceSnapshotInr}</td>
+                          <td className="num"><strong>₹{item.lineTotalInr}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
             );
           })()}
@@ -245,8 +290,23 @@ export function HistoryDetailModal({ record, onClose, onBillUpdated }: HistoryDe
               </div>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
                 {record.pendingFoodBill
-                  ? `Preserved gameplay charge ₹${record.pendingFoodBill.gameplayAmountInr} and original food orders. Issue the immutable Session Bill once approved prices are set.`
-                  : 'This session closed automatically with unbilled consolidated food. Enter gameplay charges to issue the Session Bill.'}
+                  ? `Preserved Game Charge ₹${record.pendingFoodBill.gameplayAmountInr} and original food orders. Issue the immutable Session Bill once approved prices are set.`
+                  : 'This session closed automatically with unbilled consolidated food. Enter Game Charge to issue the Session Bill.'}
+              </div>
+            </div>
+          )}
+
+          {!record.sessionBill && record.status === 'COMPLETED' && !record.hasUnbilledFood && record.pendingFoodBill?.status !== 'PENDING_PRICE_APPROVAL' && (
+            <div className="history-session-bill-card" style={{ opacity: 0.85 }}>
+              <div className="history-session-bill-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <Receipt size={15} color="var(--text-muted)" />
+                  <strong>Legacy / Unbilled Session</strong>
+                  <span className="session-source-chip">Bill Details Unavailable</span>
+                </div>
+              </div>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                Completed without a finalized session bill record. Session history is preserved accurately with no invented total.
               </div>
             </div>
           )}

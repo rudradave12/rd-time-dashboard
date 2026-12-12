@@ -80,6 +80,7 @@ export interface GameSession {
   businessDate?: string;
   version?: number;
   foodOrders?: import('./sessionBilling.js').SessionFoodOrder[];
+  billingDraft?: import('./sessionBilling.js').SessionBillingDraft | null;
   sessionBill?: import('./sessionBilling.js').SessionBill | null;
   pendingFoodBill?: import('./sessionBilling.js').SessionPendingFoodBill | null;
   hasUnbilledFood?: boolean;

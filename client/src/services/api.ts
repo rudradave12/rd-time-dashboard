@@ -58,6 +58,7 @@ import {
   fetchSessionBillsBySessionIds,
   fetchUnbilledFoodSessionIds,
   normalizeSessionBill,
+  normalizeSessionBillingDraft,
   normalizeSessionFoodOrder,
   normalizeSessionPendingFoodBill,
 } from './sessionBillingApi.ts';
@@ -318,6 +319,9 @@ function mapSession(raw: JsonRecord, station?: PhysicalStationInfo): GameSession
       : undefined,
     foodOrders: Array.isArray(raw.foodOrders ?? raw.food_orders)
       ? asRecords(raw.foodOrders ?? raw.food_orders).map(normalizeSessionFoodOrder)
+      : undefined,
+    billingDraft: raw.billingDraft !== undefined || raw.billing_draft !== undefined
+      ? normalizeSessionBillingDraft(asRecord(raw.billingDraft ?? raw.billing_draft))
       : undefined,
     sessionBill: raw.sessionBill !== undefined || raw.session_bill !== undefined
       ? normalizeSessionBill(asRecord(raw.sessionBill ?? raw.session_bill))

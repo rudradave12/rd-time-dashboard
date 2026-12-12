@@ -7,13 +7,18 @@ import type {
   FinalizeSessionBillResult,
   GameSession,
   RecordSessionBillPrintInput,
+  RemovedBookingFoodLine,
+  SaveSessionBillingDraftInput,
+  SaveSessionBillingDraftResult,
   SaveSessionFoodOrdersInput,
   SessionBill,
+  SessionBillItemSourceType,
   SessionBillLineItem,
   SessionBillPrintJob,
   SessionBillPrintJobStatus,
   SessionBillPrintJobType,
   SessionBillPrintStatus,
+  SessionBillingDraft,
   SessionFoodCatalogItem,
   SessionFoodCategory,
   SessionFoodItemType,
@@ -27,6 +32,7 @@ import {
   type FormattedSessionBillReceipt,
 } from '../utils/sessionReceiptFormatter.ts';
 import {
+  parseGameChargeDraftInput,
   parseSessionGameplayAmountInput,
   validateSessionFoodSaveItems,
 } from '../utils/sessionBilling.ts';
@@ -320,11 +326,70 @@ export function normalizeSessionFoodOrder(raw: JsonRecord): SessionFoodOrder {
   };
 }
 
+function normalizeBookingFoodOverridesMap(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim().toLowerCase();
+    const num = Number(v);
+    if (key && Number.isInteger(num) && num >= 0 && num <= 999) {
+      out[key] = num;
+    }
+  }
+  return out;
+}
+
+function normalizeSourceType(val: unknown, fallbackBookingQty = 0, fallbackSessionQty = 0): SessionBillItemSourceType {
+  const s = str(val).trim().toUpperCase();
+  if (s === 'ADVANCE_BOOKING' || s === 'RUNNING_SESSION' || s === 'CONSOLIDATED') {
+    return s;
+  }
+  if (fallbackBookingQty > 0 && fallbackSessionQty > 0) return 'CONSOLIDATED';
+  if (fallbackBookingQty > 0) return 'ADVANCE_BOOKING';
+  return 'RUNNING_SESSION';
+}
+
+export function normalizeSessionBillingDraft(
+  raw: JsonRecord | null | undefined,
+): SessionBillingDraft | null {
+  if (!raw || typeof raw !== 'object' || Object.keys(raw).length === 0) return null;
+  const sessionId = str(raw.sessionId ?? raw.session_id);
+  if (!sessionId) return null;
+  const rawCharge = raw.gameChargeInr ?? raw.game_charge_inr;
+  const parsedCharge = nullableInt(rawCharge);
+  return {
+    sessionId,
+    gameChargeInr: parsedCharge !== null && parsedCharge >= 0 ? parsedCharge : null,
+    bookingFoodOverrides: normalizeBookingFoodOverridesMap(raw.bookingFoodOverrides ?? raw.booking_food_overrides),
+    draftVersion: Math.max(1, intNum(raw.draftVersion ?? raw.draft_version, 1)),
+    lastMutationId: nullableStr(raw.lastMutationId ?? raw.last_mutation_id),
+    updatedBy: nullableStr(raw.updatedBy ?? raw.updated_by),
+    createdAtIso: str(raw.createdAtIso ?? raw.created_at),
+    updatedAtIso: str(raw.updatedAtIso ?? raw.updated_at ?? raw.createdAtIso ?? raw.created_at),
+  };
+}
+
+function normalizeRemovedBookingFoodLine(raw: JsonRecord): RemovedBookingFoodLine {
+  const categoryId = normalizeCategory(raw.categoryId ?? raw.category_id ?? raw.category);
+  const categoryName = str(raw.categoryName ?? raw.categoryLabel) || categoryId;
+  return {
+    foodItemId: str(raw.foodItemId).trim().toLowerCase(),
+    foodName: str(raw.foodName),
+    originalBookingQuantity: Math.max(1, intNum(raw.originalBookingQuantity, 1)),
+    categoryId,
+    categoryName,
+    itemType: normalizeFoodItemType(raw.itemType ?? raw.item_type),
+    sourceBookingId: nullableStr(raw.sourceBookingId),
+  };
+}
+
 export function normalizeConsolidatedSessionFoodLine(raw: JsonRecord): ConsolidatedSessionFoodLine {
   const categoryId = normalizeCategory(raw.categoryId ?? raw.category_id ?? raw.category);
   const categoryName = str(raw.categoryName ?? raw.categoryLabel) || categoryId;
   const unitPrice = nullableInt(raw.unitPriceInr);
   const lineTotal = nullableInt(raw.lineTotalInr);
+  const bookingQty = Math.max(0, intNum(raw.bookingQuantity, 0));
+  const sessionQty = Math.max(0, intNum(raw.sessionQuantity, 0));
 
   return {
     foodItemId: str(raw.foodItemId).trim().toLowerCase(),
@@ -335,8 +400,11 @@ export function normalizeConsolidatedSessionFoodLine(raw: JsonRecord): Consolida
     categoryName,
     categorySortOrder: raw.categorySortOrder !== undefined ? intNum(raw.categorySortOrder, 0) : undefined,
     itemType: normalizeFoodItemType(raw.itemType ?? raw.item_type),
-    bookingQuantity: Math.max(0, intNum(raw.bookingQuantity, 0)),
-    sessionQuantity: Math.max(0, intNum(raw.sessionQuantity, 0)),
+    bookingQuantity: bookingQty,
+    originalBookingQuantity: raw.originalBookingQuantity !== undefined
+      ? Math.max(0, intNum(raw.originalBookingQuantity, bookingQty))
+      : bookingQty,
+    sessionQuantity: sessionQty,
     quantity: Math.max(0, intNum(raw.quantity, 0)),
     unitPriceInr: unitPrice !== null && unitPrice > 0 ? unitPrice : null,
     lineTotalInr: lineTotal !== null && lineTotal >= 0 ? lineTotal : null,
@@ -347,6 +415,7 @@ export function normalizeConsolidatedSessionFoodLine(raw: JsonRecord): Consolida
     sourceSessionOrderIds: Array.isArray(raw.sourceSessionOrderIds)
       ? raw.sourceSessionOrderIds.map((v) => String(v))
       : [],
+    sourceType: normalizeSourceType(raw.sourceType, bookingQty, sessionQty),
   };
 }
 
@@ -355,6 +424,7 @@ export function normalizeConsolidatedSessionFoodSummary(raw: JsonRecord): Consol
   const blockingIssues = Array.isArray(raw.blockingIssues)
     ? raw.blockingIssues.map((v) => String(v)).filter(Boolean)
     : [];
+  const rawCharge = nullableInt(raw.gameChargeInr ?? raw.game_charge_inr);
 
   return {
     sessionId: str(raw.sessionId),
@@ -364,8 +434,15 @@ export function normalizeConsolidatedSessionFoodSummary(raw: JsonRecord): Consol
     lines,
     hasFood: boolVal(raw.hasFood, lines.length > 0),
     foodSubtotalInr: Math.max(0, intNum(raw.foodSubtotalInr, 0)),
-    canFinalize: boolVal(raw.canFinalize, false),
+    canFinalize: boolVal(raw.canFinalize, blockingIssues.length === 0),
     blockingIssues,
+    gameChargeInr: rawCharge !== null && rawCharge >= 0 ? rawCharge : null,
+    draftVersion: raw.draftVersion !== undefined ? Math.max(0, intNum(raw.draftVersion, 0)) : undefined,
+    draftUpdatedAtIso: nullableStr(raw.draftUpdatedAtIso),
+    bookingFoodOverrides: normalizeBookingFoodOverridesMap(raw.bookingFoodOverrides),
+    removedBookingFoodLines: Array.isArray(raw.removedBookingFoodLines)
+      ? asRecords(raw.removedBookingFoodLines).map(normalizeRemovedBookingFoodLine)
+      : [],
   };
 }
 
@@ -374,6 +451,8 @@ export function normalizeSessionBillLineItem(raw: JsonRecord): SessionBillLineIt
     raw.categoryIdSnapshot ?? raw.category_id_snapshot ?? raw.categorySnapshot ?? raw.category_snapshot,
   );
   const rawSourceIds = raw.sourceSessionOrderIds ?? raw.source_session_order_ids;
+  const bookingQty = Math.max(0, intNum(raw.bookingQuantity ?? raw.booking_quantity, 0));
+  const sessionQty = Math.max(0, intNum(raw.sessionQuantity ?? raw.session_quantity, 0));
   return {
     id: str(raw.id),
     billId: str(raw.billId ?? raw.bill_id),
@@ -384,12 +463,13 @@ export function normalizeSessionBillLineItem(raw: JsonRecord): SessionBillLineIt
     categoryIdSnapshot,
     itemTypeSnapshot: normalizeFoodItemType(raw.itemTypeSnapshot ?? raw.item_type_snapshot),
     unitPriceSnapshotInr: intNum(raw.unitPriceSnapshotInr ?? raw.unit_price_snapshot_inr, 0),
-    bookingQuantity: Math.max(0, intNum(raw.bookingQuantity ?? raw.booking_quantity, 0)),
-    sessionQuantity: Math.max(0, intNum(raw.sessionQuantity ?? raw.session_quantity, 0)),
+    bookingQuantity: bookingQty,
+    sessionQuantity: sessionQty,
     quantity: Math.max(1, intNum(raw.quantity, 1)),
     lineTotalInr: Math.max(0, intNum(raw.lineTotalInr ?? raw.line_total_inr, 0)),
     sourceBookingId: nullableStr(raw.sourceBookingId ?? raw.source_booking_id),
     sourceSessionOrderIds: Array.isArray(rawSourceIds) ? rawSourceIds.map((v) => String(v)) : [],
+    sourceTypeSnapshot: normalizeSourceType(raw.sourceTypeSnapshot ?? raw.source_type_snapshot, bookingQty, sessionQty),
     sortOrder: intNum(raw.sortOrder ?? raw.sort_order, 0),
     createdAtIso: str(raw.createdAtIso ?? raw.created_at),
   };
@@ -439,7 +519,8 @@ export function normalizeSessionBill(raw: JsonRecord | null | undefined): Sessio
     actualDurationDisplay: str(raw.actualDurationDisplay ?? raw.actual_duration_display, '0s'),
     totalPauseSecondsSnapshot: Math.max(0, intNum(raw.totalPauseSecondsSnapshot ?? raw.total_pause_seconds_snapshot, 0)),
     foodSubtotalInr: Math.max(0, intNum(raw.foodSubtotalInr ?? raw.food_subtotal_inr, 0)),
-    gameplayAmountInr: Math.max(0, intNum(raw.gameplayAmountInr ?? raw.gameplay_amount_inr, 0)),
+    gameplayAmountInr: Math.max(0, intNum(raw.gameplayAmountInr ?? raw.gameplay_amount_inr ?? raw.gameChargeInr, 0)),
+    gameChargeInr: Math.max(0, intNum(raw.gameChargeInr ?? raw.gameplayAmountInr ?? raw.gameplay_amount_inr, 0)),
     finalTotalInr: Math.max(0, intNum(raw.finalTotalInr ?? raw.final_total_inr, 0)),
     currency: 'INR',
     printStatus: normalizePrintStatus(raw.printStatus ?? raw.print_status),
@@ -491,6 +572,7 @@ export function normalizeSessionPendingFoodBill(
 export function createSessionBillingApi(deps: SessionBillingDependencies) {
   const attemptedAutoPrints = new Set<string>();
   const activeAutoPrintRequests = new Map<string, Promise<SessionBillPrintOutcome>>();
+  const activeManualPrintRequests = new Map<string, Promise<SessionBillPrintOutcome>>();
 
   const requireStaffOnline = async (offlineMessage: string) => {
     if (!deps.isOnline()) {
@@ -582,26 +664,98 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
     };
   };
 
+  const saveSessionBillingDraft = async (
+    input: SaveSessionBillingDraftInput,
+  ): Promise<SaveSessionBillingDraftResult> => {
+    if (!input.sessionId?.trim()) {
+      throw new SessionBillingApiError('Session ID is required.');
+    }
+
+    const parsedDraftCharge = parseGameChargeDraftInput(input.gameChargeInr);
+    if (!parsedDraftCharge.valid) {
+      throw new SessionBillingApiError(parsedDraftCharge.error);
+    }
+
+    const payload: JsonRecord = {
+      sessionId: input.sessionId.trim(),
+      gameChargeInr: parsedDraftCharge.amountInr,
+    };
+    if (input.expectedVersion !== undefined) {
+      payload.expectedVersion = input.expectedVersion;
+    }
+    if (input.sessionFoodItems !== undefined) {
+      payload.sessionFoodItems = validateSessionFoodSaveItems(input.sessionFoodItems);
+    }
+    if (input.bookingFoodOverrides !== undefined) {
+      payload.bookingFoodOverrides = normalizeBookingFoodOverridesMap(input.bookingFoodOverrides);
+    }
+
+    await requireStaffOnline('Saving session billing draft requires an active internet connection.');
+
+    const mutationId = input.mutationId?.trim() || `sbd_${createUuid()}`;
+    const res = await deps.invokeRpc<JsonRecord>('rd_save_session_billing_draft', {
+      p_payload: payload,
+      p_mutation_id: mutationId,
+      p_client_timestamp: new Date().toISOString(),
+    });
+    if (res.error) {
+      throw new SessionBillingApiError(res.error.message, res.error.code);
+    }
+
+    const raw = asRecord(res.data);
+    const draft = normalizeSessionBillingDraft(asRecord(raw.draft));
+    const foodOrders = asRecords(raw.foodOrders).map(normalizeSessionFoodOrder);
+    const consolidatedFood = normalizeConsolidatedSessionFoodSummary(asRecord(raw.consolidatedFood));
+    const session = raw.session && typeof raw.session === 'object' ? (raw.session as GameSession) : undefined;
+    if (!draft) {
+      throw new SessionBillingApiError('Invalid server response while saving session billing draft.');
+    }
+    if (session) {
+      emit(SOCKET_EVENTS.SESSION_UPDATED, session);
+    }
+
+    return {
+      ok: true,
+      sessionId: draft.sessionId,
+      draft,
+      foodOrders,
+      consolidatedFood,
+      session,
+    };
+  };
+
   const finalizeSessionBill = async (
     input: FinalizeSessionBillInput,
   ): Promise<FinalizeSessionBillResult> => {
     if (!input.sessionId?.trim()) {
       throw new SessionBillingApiError('Session ID is required.');
     }
-    const parsedGameplay = parseSessionGameplayAmountInput(input.gameplayAmountInr);
+    const chargeCandidate = input.gameChargeInr !== undefined ? input.gameChargeInr : input.gameplayAmountInr;
+    const parsedGameplay = parseSessionGameplayAmountInput(chargeCandidate);
     if (!parsedGameplay.valid) {
       throw new SessionBillingApiError(parsedGameplay.error);
+    }
+
+    const payload: JsonRecord = {
+      sessionId: input.sessionId.trim(),
+      expectedVersion: input.expectedVersion ?? null,
+      gameplayAmountInr: parsedGameplay.amountInr,
+    };
+    if (input.gameChargeInr !== undefined) {
+      payload.gameChargeInr = parsedGameplay.amountInr;
+    }
+    if (input.sessionFoodItems !== undefined) {
+      payload.sessionFoodItems = validateSessionFoodSaveItems(input.sessionFoodItems);
+    }
+    if (input.bookingFoodOverrides !== undefined) {
+      payload.bookingFoodOverrides = normalizeBookingFoodOverridesMap(input.bookingFoodOverrides);
     }
 
     await requireStaffOnline('Ending a session with a final bill requires an active internet connection.');
 
     const mutationId = input.mutationId?.trim() || `sbf_${createUuid()}`;
     const res = await deps.invokeRpc<JsonRecord>('rd_finalize_session_bill', {
-      p_payload: {
-        sessionId: input.sessionId.trim(),
-        expectedVersion: input.expectedVersion ?? null,
-        gameplayAmountInr: parsedGameplay.amountInr,
-      },
+      p_payload: payload,
       p_mutation_id: mutationId,
       p_client_timestamp: new Date().toISOString(),
     });
@@ -802,46 +956,58 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
     bill: SessionBill,
     options: { isReprint?: boolean; printedAtIso?: string } = {},
   ): Promise<SessionBillPrintOutcome> => {
-    const isReprint = Boolean(options.isReprint ?? (bill.printStatus === 'PRINTED' || bill.printAttempts > 0));
-    const receipt = formatSessionBillReceipt(bill, {
-      isReprint,
-      printedAtIso: options.printedAtIso,
-    });
-    const printer = resolvePrinter();
-    const manualOutcome = await printer.printSessionBillManual(receipt.title, receipt.html, receipt.lines);
-
-    let updatedBill = bill;
-    let deduplicated = false;
-    try {
-      const recorded = await recordPrintResult({
-        billId: bill.id,
-        jobType: isReprint ? 'MANUAL_REPRINT' : 'MANUAL_PRINT',
-        idempotencyKey: `${isReprint ? 'MANUAL_REPRINT' : 'MANUAL_PRINT'}:${bill.id}:${createUuid()}`,
-        status: manualOutcome.status,
-        printerConnectionType: manualOutcome.connectionType,
-        printerDeviceName: manualOutcome.deviceName,
-        errorMessage: manualOutcome.errorMessage,
-        printedAtIst: receipt.printedAtDisplay,
-      });
-      updatedBill = recorded.bill;
-      deduplicated = recorded.deduplicated;
-    } catch (err) {
-      if (manualOutcome.status === 'PRINTED') {
-        throw err instanceof Error ? err : new SessionBillingApiError('Printed receipt, but failed to log status.');
-      }
+    const existingPending = activeManualPrintRequests.get(bill.id);
+    if (existingPending) {
+      return existingPending;
     }
 
-    return {
-      bill: updatedBill,
-      printStatus: updatedBill.printStatus,
-      connectionType: manualOutcome.connectionType,
-      deviceName: manualOutcome.deviceName,
-      dialogOpened: manualOutcome.dialogOpened,
-      deduplicated,
-      printedAtDisplay: receipt.printedAtDisplay,
-      errorMessage: manualOutcome.errorMessage,
-      receipt,
-    };
+    const isReprint = Boolean(options.isReprint ?? (bill.printStatus === 'PRINTED' || bill.printAttempts > 0));
+    const run = (async (): Promise<SessionBillPrintOutcome> => {
+      const receipt = formatSessionBillReceipt(bill, {
+        isReprint,
+        printedAtIso: options.printedAtIso,
+      });
+      const printer = resolvePrinter();
+      const manualOutcome = await printer.printSessionBillManual(receipt.title, receipt.html, receipt.lines);
+
+      let updatedBill = bill;
+      let deduplicated = false;
+      try {
+        const recorded = await recordPrintResult({
+          billId: bill.id,
+          jobType: isReprint ? 'MANUAL_REPRINT' : 'MANUAL_PRINT',
+          idempotencyKey: `${isReprint ? 'MANUAL_REPRINT' : 'MANUAL_PRINT'}:${bill.id}:${createUuid()}`,
+          status: manualOutcome.status,
+          printerConnectionType: manualOutcome.connectionType,
+          printerDeviceName: manualOutcome.deviceName,
+          errorMessage: manualOutcome.errorMessage,
+          printedAtIst: receipt.printedAtDisplay,
+        });
+        updatedBill = recorded.bill;
+        deduplicated = recorded.deduplicated;
+      } catch (err) {
+        if (manualOutcome.status === 'PRINTED') {
+          throw err instanceof Error ? err : new SessionBillingApiError('Printed receipt, but failed to log status.');
+        }
+      }
+
+      return {
+        bill: updatedBill,
+        printStatus: updatedBill.printStatus,
+        connectionType: manualOutcome.connectionType,
+        deviceName: manualOutcome.deviceName,
+        dialogOpened: manualOutcome.dialogOpened,
+        deduplicated,
+        printedAtDisplay: receipt.printedAtDisplay,
+        errorMessage: manualOutcome.errorMessage,
+        receipt,
+      };
+    })().finally(() => {
+      activeManualPrintRequests.delete(bill.id);
+    });
+
+    activeManualPrintRequests.set(bill.id, run);
+    return run;
   };
 
   const fetchSessionBill = async (sessionId: string): Promise<SessionBill | null> => {
@@ -904,6 +1070,7 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
     fetchSessionFoodMenu,
     fetchSessionConsolidatedFood,
     saveSessionFoodOrders,
+    saveSessionBillingDraft,
     finalizeSessionBill,
     closeSessionPendingFoodPricing,
     attemptAutoPrintSessionBill,
@@ -960,6 +1127,8 @@ export const fetchSessionConsolidatedFood = (sessionId: string) =>
   defaultSessionBillingApi.fetchSessionConsolidatedFood(sessionId);
 export const saveSessionFoodOrders = (input: SaveSessionFoodOrdersInput) =>
   defaultSessionBillingApi.saveSessionFoodOrders(input);
+export const saveSessionBillingDraft = (input: SaveSessionBillingDraftInput) =>
+  defaultSessionBillingApi.saveSessionBillingDraft(input);
 export const finalizeSessionBill = (input: FinalizeSessionBillInput) =>
   defaultSessionBillingApi.finalizeSessionBill(input);
 export const closeSessionPendingFoodPricing = (input: CloseSessionPendingFoodPricingInput) =>

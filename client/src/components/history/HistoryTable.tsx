@@ -202,7 +202,11 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                       </>
                     ) : groupBills.length > 1 ? (
                       <span className="session-source-chip">
-                        {groupBills.length} Session Bills
+                        {groupBills.length} Session Bills • ₹{groupBills.reduce((sum, b) => sum + b.finalTotalInr, 0)}
+                      </span>
+                    ) : isCompleted && unbilledFoodCount === 0 ? (
+                      <span className="session-source-chip" style={{ opacity: 0.72 }}>
+                        No Finalized Bill
                       </span>
                     ) : null}
                     {unbilledFoodCount > 0 && (
@@ -357,6 +361,10 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                               <span className="session-bill-print-badge is-print-failed">
                                 UNBILLED FOOD
                               </span>
+                            ) : childCompleted ? (
+                              <span className="session-source-chip" style={{ opacity: 0.72 }}>
+                                No Bill Recorded
+                              </span>
                             ) : null}
 
                             <span
@@ -483,6 +491,9 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                                         <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.92rem' }}>
                                           Session Bill: {bill.billNumber}
                                         </strong>
+                                        <span className="session-bill-print-badge is-printed">
+                                          Finalized
+                                        </span>
                                         {(bill.tokenDisplay || child.tokenDisplay) && (
                                           <span className="session-source-chip">
                                             {bill.tokenDisplay || child.tokenDisplay}
@@ -532,6 +543,13 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                                         </dd>
                                       </div>
                                       <div className="history-detail-item">
+                                        <dt>Game Charge</dt>
+                                        <dd>
+                                          <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{bill.gameplayAmountInr}</strong>
+                                          <small>Finalized gameplay amount</small>
+                                        </dd>
+                                      </div>
+                                      <div className="history-detail-item">
                                         <dt>Food Subtotal</dt>
                                         <dd>
                                           <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{bill.foodSubtotalInr}</strong>
@@ -539,10 +557,12 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                                         </dd>
                                       </div>
                                       <div className="history-detail-item">
-                                        <dt>Gameplay Amount</dt>
+                                        <dt>Total Amount</dt>
                                         <dd>
-                                          <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{bill.gameplayAmountInr}</strong>
-                                          <small>Final Total: <strong style={{ color: 'var(--accent-emerald)' }}>₹{bill.finalTotalInr}</strong></small>
+                                          <strong style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-emerald)', fontSize: '0.98rem' }}>
+                                            ₹{bill.finalTotalInr}
+                                          </strong>
+                                          <small>Status: Finalized ({bill.billNumber})</small>
                                         </dd>
                                       </div>
                                     </div>
@@ -551,19 +571,38 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                                       <table className="session-final-food-table">
                                         <thead>
                                           <tr>
-                                            <th>Consolidated Food</th>
+                                            <th>Food Items</th>
                                             <th className="num">Qty</th>
-                                            <th className="num">Rate</th>
+                                            <th className="num">Price</th>
                                             <th className="num">Line Total</th>
                                           </tr>
                                         </thead>
                                         <tbody>
                                           {bill.items.map((item) => (
                                             <tr key={item.id}>
-                                              <td>{item.foodNameSnapshot}</td>
+                                              <td>
+                                                <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                                                  {item.foodNameSnapshot}
+                                                  {item.itemTypeSnapshot === 'ADD_ON' && (
+                                                    <span className="pos-addon-badge" style={{ marginLeft: '0.35rem' }}>
+                                                      Add-on
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                                  {item.categoryLabelSnapshot}
+                                                </div>
+                                                {(item.bookingQuantity > 0 || item.sessionQuantity > 0) && (
+                                                  <span className="session-source-chip">
+                                                    {item.bookingQuantity > 0 ? `Booking: ${item.bookingQuantity}` : ''}
+                                                    {item.bookingQuantity > 0 && item.sessionQuantity > 0 ? ' + ' : ''}
+                                                    {item.sessionQuantity > 0 ? `Session: ${item.sessionQuantity}` : ''}
+                                                  </span>
+                                                )}
+                                              </td>
                                               <td className="num">{item.quantity}</td>
                                               <td className="num">₹{item.unitPriceSnapshotInr}</td>
-                                              <td className="num">₹{item.lineTotalInr}</td>
+                                              <td className="num"><strong>₹{item.lineTotalInr}</strong></td>
                                             </tr>
                                           ))}
                                         </tbody>
@@ -608,13 +647,28 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                                   <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
                                     {child.pendingFoodBill ? (
                                       <>
-                                        Recorded Gameplay: <strong>₹{child.pendingFoodBill.gameplayAmountInr}</strong> • Preserved{' '}
+                                        Recorded Game Charge: <strong>₹{child.pendingFoodBill.gameplayAmountInr}</strong> • Preserved{' '}
                                         {child.pendingFoodBill.preservedFoodLines.length}{' '}
                                         {child.pendingFoodBill.preservedFoodLines.length === 1 ? 'item' : 'items'} awaiting approved food prices before final Session Bill issuance.
                                       </>
                                     ) : (
-                                      'Food ordered for this setup was preserved when the timer closed. Enter gameplay amount to generate the immutable Session Bill.'
+                                      'Food ordered for this setup was preserved when the timer closed. Enter Game Charge to generate the immutable Session Bill.'
                                     )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {!child.sessionBill && childCompleted && !child.hasUnbilledFood && child.pendingFoodBill?.status !== 'PENDING_PRICE_APPROVAL' && (
+                                <div className="history-session-bill-card" style={{ opacity: 0.85 }}>
+                                  <div className="history-session-bill-head">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                      <Receipt size={15} color="var(--text-muted)" />
+                                      <strong style={{ fontSize: '0.86rem' }}>Legacy / Unbilled Session</strong>
+                                      <span className="session-source-chip">Bill Details Unavailable</span>
+                                    </div>
+                                  </div>
+                                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                                    Original session duration and timing remain preserved cleanly without a synthetic or zero-value finalized bill.
                                   </div>
                                 </div>
                               )}

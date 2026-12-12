@@ -164,15 +164,15 @@ export function SessionBillReceiptModal({
               <span className="summary-card-value">{formatBillCreatedIst(activeBill.createdAtIso)}</span>
             </div>
             <div className="summary-card-row">
+              <span className="summary-card-label">Game Charge</span>
+              <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)' }}>₹{activeBill.gameplayAmountInr}</span>
+            </div>
+            <div className="summary-card-row">
               <span className="summary-card-label">Food Subtotal</span>
               <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)' }}>₹{activeBill.foodSubtotalInr}</span>
             </div>
             <div className="summary-card-row">
-              <span className="summary-card-label">Gameplay Amount</span>
-              <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)' }}>₹{activeBill.gameplayAmountInr}</span>
-            </div>
-            <div className="summary-card-row">
-              <span className="summary-card-label" style={{ fontWeight: 800, color: 'var(--text-primary)' }}>Final Total</span>
+              <span className="summary-card-label" style={{ fontWeight: 800, color: 'var(--text-primary)' }}>Total Amount</span>
               <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)', fontSize: '1.05rem', color: 'var(--accent-emerald)' }}>
                 ₹{activeBill.finalTotalInr}
               </span>
@@ -181,45 +181,51 @@ export function SessionBillReceiptModal({
 
           <div style={{ marginBottom: '0.9rem' }}>
             <div className="session-food-context-label" style={{ marginBottom: '0.45rem' }}>
-              Consolidated Food Items
+              Food Items
             </div>
-            <table className="session-final-food-table">
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th className="num">Qty</th>
-                  <th className="num">Rate</th>
-                  <th className="num">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeBill.items.map((item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <div>
-                        {item.foodNameSnapshot}
-                        {item.itemTypeSnapshot === 'ADD_ON' && (
-                          <span className="pos-addon-badge" style={{ marginLeft: '0.35rem' }}>Add-on</span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                        {item.categoryLabelSnapshot}
-                      </div>
-                      {(item.bookingQuantity > 0 || item.sessionQuantity > 0) && (
-                        <span className="session-source-chip">
-                          {item.bookingQuantity > 0 ? `Booking: ${item.bookingQuantity}` : ''}
-                          {item.bookingQuantity > 0 && item.sessionQuantity > 0 ? ' + ' : ''}
-                          {item.sessionQuantity > 0 ? `Session: ${item.sessionQuantity}` : ''}
-                        </span>
-                      )}
-                    </td>
-                    <td className="num">{item.quantity}</td>
-                    <td className="num">₹{item.unitPriceSnapshotInr}</td>
-                    <td className="num"><strong>₹{item.lineTotalInr}</strong></td>
+            {activeBill.items.length === 0 ? (
+              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '0.35rem 0' }}>
+                No food items ordered (Game Charge only).
+              </div>
+            ) : (
+              <table className="session-final-food-table">
+                <thead>
+                  <tr>
+                    <th>Item</th>
+                    <th className="num">Qty</th>
+                    <th className="num">Rate</th>
+                    <th className="num">Total</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {activeBill.items.map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        <div>
+                          {item.foodNameSnapshot}
+                          {item.itemTypeSnapshot === 'ADD_ON' && (
+                            <span className="pos-addon-badge" style={{ marginLeft: '0.35rem' }}>Add-on</span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                          {item.categoryLabelSnapshot}
+                        </div>
+                        {(item.bookingQuantity > 0 || item.sessionQuantity > 0) && (
+                          <span className="session-source-chip">
+                            {item.bookingQuantity > 0 ? `Booking: ${item.bookingQuantity}` : ''}
+                            {item.bookingQuantity > 0 && item.sessionQuantity > 0 ? ' + ' : ''}
+                            {item.sessionQuantity > 0 ? `Session: ${item.sessionQuantity}` : ''}
+                          </span>
+                        )}
+                      </td>
+                      <td className="num">{item.quantity}</td>
+                      <td className="num">₹{item.unitPriceSnapshotInr}</td>
+                      <td className="num"><strong>₹{item.lineTotalInr}</strong></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
 
           <div>

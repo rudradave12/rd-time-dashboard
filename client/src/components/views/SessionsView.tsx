@@ -5,7 +5,8 @@ import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { ActiveSessionCard } from '../session/ActiveSessionCard.tsx';
 import { ExtendModal } from '../session/ExtendModal.tsx';
 import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
-import { GameSession } from '@rd-dashboard/shared';
+import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
+import { GameSession, type SessionBill } from '@rd-dashboard/shared';
 
 interface SessionsViewProps {
   onNavigate: (view: NavItem) => void;
@@ -16,6 +17,10 @@ export function SessionsView({ onNavigate, onOpenBooking }: SessionsViewProps) {
   const { sessions, now, refreshSessions } = useLiveSessions({ enableClockTick: true });
   const [selectedSessionForExtend, setSelectedSessionForExtend] = useState<GameSession | null>(null);
   const [selectedSessionForEnd, setSelectedSessionForEnd] = useState<GameSession | null>(null);
+  const [finalizedBillOutcome, setFinalizedBillOutcome] = useState<{
+    bill: SessionBill;
+    errorMessage?: string | null;
+  } | null>(null);
 
   return (
     <div className="card view-container">
@@ -70,8 +75,20 @@ export function SessionsView({ onNavigate, onOpenBooking }: SessionsViewProps) {
       {/* End Session Confirmation Modal */}
       <EndConfirmModal
         session={selectedSessionForEnd}
+        now={now}
         onClose={() => setSelectedSessionForEnd(null)}
         onSuccess={refreshSessions}
+        onFinalizedBill={(outcome) => setFinalizedBillOutcome(outcome)}
+      />
+
+      <SessionBillReceiptModal
+        bill={finalizedBillOutcome?.bill ?? null}
+        mode="POST_CLOSE"
+        initialNotice={finalizedBillOutcome?.errorMessage ?? null}
+        onClose={() => setFinalizedBillOutcome(null)}
+        onBillUpdated={(updated) =>
+          setFinalizedBillOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
+        }
       />
     </div>
   );

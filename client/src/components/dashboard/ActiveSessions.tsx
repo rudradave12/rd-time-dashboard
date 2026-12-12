@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Gamepad2, Plus } from 'lucide-react';
-import { GameSession } from '@rd-dashboard/shared';
+import { GameSession, type SessionBill } from '@rd-dashboard/shared';
 import { ActiveSessionCard } from '../session/ActiveSessionCard.tsx';
 import { ExtendModal } from '../session/ExtendModal.tsx';
 import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
+import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
 
 interface ActiveSessionsProps {
   sessions: GameSession[];
@@ -15,6 +16,10 @@ interface ActiveSessionsProps {
 export function ActiveSessions({ sessions, now, onQuickStart, onSessionUpdated }: ActiveSessionsProps) {
   const [selectedSessionForExtend, setSelectedSessionForExtend] = useState<GameSession | null>(null);
   const [selectedSessionForEnd, setSelectedSessionForEnd] = useState<GameSession | null>(null);
+  const [finalizedBillOutcome, setFinalizedBillOutcome] = useState<{
+    bill: SessionBill;
+    errorMessage?: string | null;
+  } | null>(null);
 
   return (
     <div className="dashboard-section card">
@@ -73,8 +78,20 @@ export function ActiveSessions({ sessions, now, onQuickStart, onSessionUpdated }
       {/* End Session Confirmation Modal */}
       <EndConfirmModal
         session={selectedSessionForEnd}
+        now={now}
         onClose={() => setSelectedSessionForEnd(null)}
         onSuccess={onSessionUpdated}
+        onFinalizedBill={(outcome) => setFinalizedBillOutcome(outcome)}
+      />
+
+      <SessionBillReceiptModal
+        bill={finalizedBillOutcome?.bill ?? null}
+        mode="POST_CLOSE"
+        initialNotice={finalizedBillOutcome?.errorMessage ?? null}
+        onClose={() => setFinalizedBillOutcome(null)}
+        onBillUpdated={(updated) =>
+          setFinalizedBillOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
+        }
       />
     </div>
   );

@@ -130,6 +130,15 @@ export function formatSessionBillHtml(
   const billTime = createdParts?.timeDisplay ?? '';
   const printedAtDisplay = printedParts?.dateTimeDisplay ?? printedAtIso;
   const tokenText = bill.tokenDisplay || (bill.tokenNumber ? `#${String(bill.tokenNumber).padStart(3, '0')}` : '—');
+  const customerName = (bill.customerNameSnapshot || '').trim();
+  const customerPhone = (bill.customerPhoneSnapshot || '').trim();
+  const printStatusLabel = isReprint
+    ? 'REPRINT'
+    : bill.printStatus === 'PRINTED'
+      ? 'PRINTED'
+      : bill.printStatus === 'PRINT_FAILED'
+        ? 'RETRY PRINT'
+        : 'FINALIZED BILL';
 
   return `
     ${isReprint ? '<div class="center bold" style="border: 1px dashed #000; padding: 2px 0; margin-bottom: 4px; letter-spacing: 1px;">*** REPRINT ***</div>' : ''}
@@ -140,12 +149,15 @@ export function formatSessionBillHtml(
 
     <div class="row"><span>Bill ID:</span><strong>${escapeHtml(bill.billNumber)}</strong></div>
     <div class="row"><span>Token:</span><strong>${escapeHtml(tokenText)}</strong></div>
+    ${customerName ? `<div class="row"><span>Customer:</span><strong>${escapeHtml(customerName)}</strong></div>` : ''}
+    ${customerPhone ? `<div class="row"><span>Phone:</span><span>${escapeHtml(customerPhone)}</span></div>` : ''}
     <div class="row"><span>Setup:</span><strong>${escapeHtml(bill.setupNameSnapshot)}</strong></div>
     <div class="row"><span>Playing Duration:</span><strong>${escapeHtml(bill.actualDurationDisplay)}</strong></div>
+    <div class="row"><span>Print Status:</span><strong>${escapeHtml(printStatusLabel)}</strong></div>
     <div class="divider"></div>
 
     <div class="bold" style="font-size: 10px; margin-bottom: 3px;">FOOD &amp; ADD-ONS</div>
-    ${bill.items.map((item) => `
+    ${bill.items.length > 0 ? bill.items.map((item) => `
       <div style="margin-bottom: 4px; border-bottom: 1px dotted #999; padding-bottom: 2px;">
         <div class="bold">${escapeHtml(item.foodNameSnapshot)}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} x ${item.quantity}</div>
         <div class="row subtext">
@@ -153,14 +165,14 @@ export function formatSessionBillHtml(
           <span><strong>&#8377;${item.lineTotalInr}</strong></span>
         </div>
       </div>
-    `).join('')}
+    `).join('') : '<div class="subtext" style="margin-bottom: 4px;">No food items ordered.</div>'}
 
     <div class="divider"></div>
+    <div class="row"><span>Game Charge:</span><strong>&#8377;${bill.gameplayAmountInr}</strong></div>
     <div class="row"><span>Food Subtotal:</span><strong>&#8377;${bill.foodSubtotalInr}</strong></div>
-    <div class="row"><span>Gameplay Amount:</span><strong>&#8377;${bill.gameplayAmountInr}</strong></div>
     <div class="divider"></div>
     <div class="row large">
-      <span>FINAL TOTAL:</span>
+      <span>Total Amount:</span>
       <span>&#8377;${bill.finalTotalInr}</span>
     </div>
     <div class="divider"></div>
@@ -186,6 +198,15 @@ export function formatSessionBillEscPos(
   const billTime = createdParts?.timeDisplay ?? '';
   const printedAtCompact = printedParts?.compactDisplay ?? printedAtIso;
   const tokenText = bill.tokenDisplay || (bill.tokenNumber ? `#${String(bill.tokenNumber).padStart(3, '0')}` : '-');
+  const customerName = (bill.customerNameSnapshot || '').trim();
+  const customerPhone = (bill.customerPhoneSnapshot || '').trim();
+  const printStatusLabel = isReprint
+    ? 'REPRINT'
+    : bill.printStatus === 'PRINTED'
+      ? 'PRINTED'
+      : bill.printStatus === 'PRINT_FAILED'
+        ? 'RETRY PRINT'
+        : 'FINALIZED';
 
   const rawLines: PrinterTicketLine[] = [];
 
@@ -199,28 +220,43 @@ export function formatSessionBillEscPos(
     { text: DIVIDER },
     { text: asciiRow('Bill ID:', bill.billNumber), bold: true },
     { text: asciiRow('Token:', tokenText), bold: true },
-    { text: asciiRow('Setup:', bill.setupNameSnapshot) },
-    { text: asciiRow('Playing Duration:', bill.actualDurationDisplay) },
-    { text: DIVIDER },
-    { text: 'FOOD ITEMS', bold: true },
   );
 
-  for (const item of bill.items) {
-    rawLines.push({
-      text: `${item.foodNameSnapshot}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} x ${item.quantity}`,
-      bold: true,
-    });
-    rawLines.push({
-      text: asciiRow(`Rs.${item.unitPriceSnapshotInr}`, `Rs.${item.lineTotalInr}`),
-    });
+  if (customerName) {
+    rawLines.push({ text: asciiRow('Customer:', customerName) });
+  }
+  if (customerPhone) {
+    rawLines.push({ text: asciiRow('Phone:', customerPhone) });
+  }
+
+  rawLines.push(
+    { text: asciiRow('Setup:', bill.setupNameSnapshot) },
+    { text: asciiRow('Playing Duration:', bill.actualDurationDisplay) },
+    { text: asciiRow('Print Status:', printStatusLabel) },
+    { text: DIVIDER },
+  );
+
+  if (bill.items.length > 0) {
+    rawLines.push({ text: 'FOOD ITEMS', bold: true });
+    for (const item of bill.items) {
+      rawLines.push({
+        text: `${item.foodNameSnapshot}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} x ${item.quantity}`,
+        bold: true,
+      });
+      rawLines.push({
+        text: asciiRow(`Rs.${item.unitPriceSnapshotInr} x ${item.quantity}`, `Rs.${item.lineTotalInr}`),
+      });
+    }
+  } else {
+    rawLines.push({ text: 'FOOD ITEMS: None' });
   }
 
   rawLines.push(
     { text: DIVIDER },
+    { text: asciiRow('Game Charge:', `Rs.${bill.gameplayAmountInr}`) },
     { text: asciiRow('Food Subtotal:', `Rs.${bill.foodSubtotalInr}`) },
-    { text: asciiRow('Gameplay Amount:', `Rs.${bill.gameplayAmountInr}`) },
     { text: DIVIDER },
-    { text: asciiRow('FINAL TOTAL:', `Rs.${bill.finalTotalInr}`), bold: true },
+    { text: asciiRow('Total Amount:', `Rs.${bill.finalTotalInr}`), bold: true },
     { text: DIVIDER },
     { text: asciiRow('Bill Date:', billDate) },
     { text: asciiRow('Bill Time:', billTime) },
