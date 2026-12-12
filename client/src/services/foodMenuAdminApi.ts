@@ -2,10 +2,7 @@ import type {
   ArchiveFoodCategoryInput,
   ArchiveFoodItemInput,
   FoodMenuAccessContext,
-  FoodMenuAdminRecord,
   FoodMenuCatalogResponse,
-  FoodMenuRole,
-  ManageFoodMenuAdminInput,
   PosFoodCategoryRecord,
   PosFoodItem,
   PosFoodItemType,
@@ -84,7 +81,10 @@ function classifyError(message: string, code?: string): FoodMenuAdminApiError {
   if (/network|failed to fetch|fetch failed|load failed|offline|timeout|timed out/i.test(message)) {
     return new FoodMenuAdminApiError(message, 'NETWORK_ERROR');
   }
-  if (upperCode === '42501' || /only authorized owner|only an active owner|permission denied|authenticated rd dashboard/i.test(message)) {
+  if (
+    upperCode === '42501'
+    || /valid signed-in firebase account|verified firebase account|permission denied|authenticated/i.test(message)
+  ) {
     return new FoodMenuAdminApiError(message, 'FORBIDDEN');
   }
   if (upperCode === '23505' || /already exists|already uses the name/i.test(message)) {
@@ -96,39 +96,16 @@ function classifyError(message: string, code?: string): FoodMenuAdminApiError {
   return new FoodMenuAdminApiError(message || 'Food menu operation failed.', 'SERVER_ERROR');
 }
 
-export function normalizeFoodMenuRole(val: unknown): FoodMenuRole {
-  const upper = str(val).trim().toUpperCase();
-  if (upper === 'OWNER') return 'OWNER';
-  if (upper === 'ADMIN') return 'ADMIN';
-  return 'STAFF';
-}
-
-export function normalizeFoodMenuAdminRecord(raw: JsonRecord): FoodMenuAdminRecord {
-  const role = str(raw.role).trim().toUpperCase() === 'OWNER' ? 'OWNER' : 'ADMIN';
-  return {
-    firebaseUid: str(raw.firebaseUid ?? raw.firebase_uid),
-    role,
-    isActive: boolVal(raw.isActive ?? raw.is_active, true),
-    createdAtIso: str(raw.createdAtIso ?? raw.created_at),
-    updatedAtIso: str(raw.updatedAtIso ?? raw.updated_at),
-  };
-}
-
 export function normalizeFoodMenuAccess(raw: unknown): FoodMenuAccessContext {
   const rec = asRecord(raw);
-  const role = normalizeFoodMenuRole(rec.role);
+  const uid = str(rec.uid).trim();
+  const authenticated = typeof rec.authenticated === 'boolean' ? rec.authenticated : uid.length > 0;
+  const canManageMenu = typeof rec.canManageMenu === 'boolean' ? rec.canManageMenu : authenticated;
   return {
-    uid: str(rec.uid),
-    role,
-    canManageMenu: typeof rec.canManageMenu === 'boolean'
-      ? rec.canManageMenu
-      : role === 'OWNER' || role === 'ADMIN',
-    canManageAdmins: typeof rec.canManageAdmins === 'boolean'
-      ? rec.canManageAdmins
-      : role === 'OWNER',
-    provisionedAdminCount: Math.max(0, intNum(rec.provisionedAdminCount, 0)),
-    ownerCount: Math.max(0, intNum(rec.ownerCount, 0)),
-    admins: asRecords(rec.admins).map(normalizeFoodMenuAdminRecord),
+    uid,
+    authProvider: 'FIREBASE',
+    authenticated,
+    canManageMenu,
   };
 }
 
@@ -183,17 +160,17 @@ export function normalizeFoodMenuCatalogResponse(raw: unknown): FoodMenuCatalogR
 }
 
 export function createFoodMenuAdminApi(deps: FoodMenuAdminApiDeps) {
-  const ensureOnlineStaff = async (): Promise<void> => {
+  const ensureFirebaseAccount = async (): Promise<void> => {
     if (!deps.isOnline()) {
       throw new FoodMenuAdminApiError(
-        'Food menu administration requires an active internet connection.',
+        'Food menu management requires an active internet connection.',
         'NETWORK_ERROR',
       );
     }
     const token = await deps.getAuthToken();
     if (!token || !token.trim()) {
       throw new FoodMenuAdminApiError(
-        'Staff authentication is required. Please sign in again.',
+        'A signed-in Firebase account is required. Please sign in again.',
         'AUTH_REQUIRED',
       );
     }
@@ -203,7 +180,7 @@ export function createFoodMenuAdminApi(deps: FoodMenuAdminApiDeps) {
     fnName: string,
     params?: Record<string, unknown>,
   ): Promise<T> => {
-    await ensureOnlineStaff();
+    await ensureFirebaseAccount();
     let response: FoodMenuRpcResponseShape<T>;
     try {
       response = await deps.invokeRpc<T>(fnName, params);
@@ -323,23 +300,6 @@ export function createFoodMenuAdminApi(deps: FoodMenuAdminApiDeps) {
     return catalog;
   };
 
-  const upsertFoodMenuAdmin = async (
-    input: ManageFoodMenuAdminInput,
-  ): Promise<FoodMenuAccessContext> => {
-    if (!input.firebaseUid?.trim()) {
-      throw new FoodMenuAdminApiError('Firebase UID is required.', 'VALIDATION_ERROR');
-    }
-    const raw = await callAdminRpc<unknown>('rd_food_menu_upsert_admin', {
-      p_payload: {
-        firebaseUid: input.firebaseUid.trim(),
-        role: input.role,
-        isActive: Boolean(input.isActive),
-      },
-    });
-    const rec = asRecord(raw);
-    return normalizeFoodMenuAccess(rec.access);
-  };
-
   return {
     fetchFoodMenuAccess,
     fetchFoodMenuCatalog,
@@ -347,7 +307,6 @@ export function createFoodMenuAdminApi(deps: FoodMenuAdminApiDeps) {
     archiveFoodCategory,
     saveFoodItem,
     archiveFoodItem,
-    upsertFoodMenuAdmin,
   };
 }
 
@@ -366,7 +325,15 @@ async function defaultInvokeAdminRpc<T = unknown>(
 export const defaultFoodMenuAdminApi = createFoodMenuAdminApi({
   invokeRpc: defaultInvokeAdminRpc,
   getAuthToken: async () => {
-    const { getFirebaseIdToken } = await import('./firebase.ts');
+    const { firebaseAuth, getFirebaseIdToken, getFirebaseIdTokenResult } = await import('./firebase.ts');
+    const user = firebaseAuth.currentUser;
+    if (!user || user.isAnonymous || !user.uid) {
+      return null;
+    }
+    const tokenResult = await getFirebaseIdTokenResult();
+    if (!tokenResult || tokenResult.claims.role !== 'authenticated') {
+      return null;
+    }
     return getFirebaseIdToken();
   },
   isOnline: () => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true),
@@ -392,5 +359,3 @@ export const saveFoodItem = (input: SaveFoodItemInput) =>
   defaultFoodMenuAdminApi.saveFoodItem(input);
 export const archiveFoodItem = (input: ArchiveFoodItemInput) =>
   defaultFoodMenuAdminApi.archiveFoodItem(input);
-export const upsertFoodMenuAdmin = (input: ManageFoodMenuAdminInput) =>
-  defaultFoodMenuAdminApi.upsertFoodMenuAdmin(input);

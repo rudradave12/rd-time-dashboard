@@ -8,10 +8,12 @@ import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 import WebSocket from 'ws';
 import ExcelJS from 'exceljs';
-import {
+import * as foodMenuAdminApiModule from '../client/src/services/foodMenuAdminApi.ts';
+
+const {
   createFoodMenuAdminApi,
   FoodMenuAdminApiError,
-} from '../client/src/services/foodMenuAdminApi.ts';
+} = foodMenuAdminApiModule;
 import { formatPosBillHtml, formatPosBillReceipt } from '../client/src/utils/posReceiptFormatter.ts';
 import {
   exportPosFinancialsToCsv,
@@ -162,14 +164,19 @@ console.log('  RD TIME DASHBOARD — DYNAMIC FOOD MENU, ADD-ONS, RBAC & SYNC QA'
 console.log('====================================================================\n');
 
 // --- PART A: Unit & Export Validation -----------------------------------------
-await runTest('foodMenuAdminApi enforces validation, classifies 42501/23505 RBAC errors, invalidates caches, & emits change events', async () => {
+await runTest('foodMenuAdminApi enforces validation, classifies Firebase auth/conflict errors, removes role/admin APIs, & emits sync events', async () => {
+  assert.equal(foodMenuAdminApiModule.upsertFoodMenuAdmin, undefined, 'Obsolete upsertFoodMenuAdmin export must not exist');
+  assert.equal(foodMenuAdminApiModule.normalizeFoodMenuRole, undefined, 'Obsolete normalizeFoodMenuRole export must not exist');
+
   let cacheInvalidated = 0;
   let changeEmitted = 0;
   let serverErrCode = null;
   let serverErrMsg = '';
+  let authTokenValue = 'mock-firebase-token';
 
   const api = createFoodMenuAdminApi({
-    invokeRpc: async () => {
+    invokeRpc: async (fnName) => {
+      assert.notEqual(fnName, 'rd_food_menu_upsert_admin', 'Must never call removed rd_food_menu_upsert_admin RPC');
       if (serverErrMsg) {
         return { data: null, error: { code: serverErrCode, message: serverErrMsg } };
       }
@@ -180,14 +187,14 @@ await runTest('foodMenuAdminApi enforces validation, classifies 42501/23505 RBAC
             catalogVersion: 'v-custom-1',
             categories: TEST_DYNAMIC_FOOD_CATEGORIES,
             items: TEST_LIVE_DYNAMIC_FOOD_CATALOG,
-            access: { uid: 'owner_1', role: 'OWNER', canManageMenu: true, canManageAdmins: true, provisionedAdminCount: 1, ownerCount: 1, admins: [] },
+            access: { uid: 'firebase_user_1', authProvider: 'FIREBASE', authenticated: true, canManageMenu: true },
             canEdit: true,
           },
         },
         error: null,
       };
     },
-    getAuthToken: async () => 'mock-token',
+    getAuthToken: async () => authTokenValue,
     isOnline: () => true,
     invalidateCaches: async () => { cacheInvalidated += 1; },
     onCatalogChanged: () => { changeEmitted += 1; },
@@ -206,12 +213,22 @@ await runTest('foodMenuAdminApi enforces validation, classifies 42501/23505 RBAC
   // Success broadcasts event & invalidates caches
   const res = await api.saveFoodCategory({ name: 'Fries & Sides', sortOrder: 6 });
   assert.equal(res.categories.length, 5);
+  assert.equal(res.access.canManageMenu, true);
+  assert.equal(res.canEdit, true);
   assert.equal(cacheInvalidated, 1);
   assert.equal(changeEmitted, 1);
 
-  // Server 42501 RBAC forbidden classifies cleanly
+  // Anonymous / missing Firebase token blocked client-side before RPC
+  authTokenValue = '';
+  await assert.rejects(
+    () => api.fetchFoodMenuCatalog(true),
+    (err) => err instanceof FoodMenuAdminApiError && err.code === 'AUTH_REQUIRED',
+  );
+  authTokenValue = 'mock-firebase-token';
+
+  // Server 42501 foreign Firebase project / unauthenticated rejection classifies as FORBIDDEN
   serverErrCode = '42501';
-  serverErrMsg = 'Only authorized OWNER or ADMIN accounts can modify food menu.';
+  serverErrMsg = 'A valid signed-in Firebase account from the RD Dashboard Firebase project is required.';
   await assert.rejects(
     () => api.archiveFoodItem({ id: 'butter', restore: false }),
     (err) => err instanceof FoodMenuAdminApiError && err.code === 'FORBIDDEN',
@@ -391,19 +408,50 @@ async function buildChromiumHarness() {
 
       build.onLoad({ filter: /.*/, namespace: 'mock-firebase-auth' }, () => ({
         contents: `
-          window.__qaCurrentActor = window.__qaCurrentActor || { uid: 'staff_qa_uid_01', email: 'staff@rd.test' };
-          export function onAuthStateChanged(_auth, cb) {
-            const actor = window.__qaCurrentActor;
-            setTimeout(() => cb({
-              uid: actor.uid,
-              email: actor.email,
-              getIdToken: async () => 'qa_token_' + actor.uid,
+          window.__qaFirebaseSession = window.__qaFirebaseSession || {
+            uid: 'firebase_dashboard_user_01',
+            email: 'dashboard@rdgamezone.in',
+            isAnonymous: false,
+            iss: 'https://securetoken.google.com/rd-time-management-web',
+            aud: 'rd-time-management-web',
+            role: 'authenticated',
+          };
+          const authListeners = new Set();
+          window.__qaEmitFirebaseAuth = (nextSession) => {
+            window.__qaFirebaseSession = nextSession;
+            const userObj = nextSession ? {
+              uid: nextSession.uid,
+              email: nextSession.email || 'dashboard@rdgamezone.in',
+              isAnonymous: Boolean(nextSession.isAnonymous),
+              getIdToken: async () => 'qa_firebase_jwt_' + nextSession.uid,
               getIdTokenResult: async () => ({
-                token: 'qa_token_' + actor.uid,
-                claims: { role: 'authenticated', app_role: 'staff' },
+                token: 'qa_firebase_jwt_' + nextSession.uid,
+                claims: {
+                  role: nextSession.role,
+                  iss: nextSession.iss,
+                  aud: nextSession.aud,
+                  sub: nextSession.uid,
+                },
               }),
-            }), 0);
-            return () => {};
+            } : null;
+            for (const cb of authListeners) cb(userObj);
+          };
+          export function onAuthStateChanged(_auth, cb) {
+            authListeners.add(cb);
+            const cur = window.__qaFirebaseSession;
+            setTimeout(() => {
+              cb(cur ? {
+                uid: cur.uid,
+                email: cur.email || 'dashboard@rdgamezone.in',
+                isAnonymous: Boolean(cur.isAnonymous),
+                getIdToken: async () => 'qa_firebase_jwt_' + cur.uid,
+                getIdTokenResult: async () => ({
+                  token: 'qa_firebase_jwt_' + cur.uid,
+                  claims: { role: cur.role, iss: cur.iss, aud: cur.aud, sub: cur.uid },
+                }),
+              } : null);
+            }, 0);
+            return () => authListeners.delete(cb);
           }
           export default {};
         `,
@@ -412,14 +460,34 @@ async function buildChromiumHarness() {
 
       build.onLoad({ filter: /.*/, namespace: 'mock-firebase' }, () => ({
         contents: `
-          export const firebaseAuth = { onIdTokenChanged: () => () => {} };
+          const buildCurrentUser = () => {
+            const cur = window.__qaFirebaseSession;
+            if (!cur) return null;
+            return {
+              uid: cur.uid,
+              email: cur.email || 'dashboard@rdgamezone.in',
+              isAnonymous: Boolean(cur.isAnonymous),
+              getIdToken: async () => 'qa_firebase_jwt_' + cur.uid,
+              getIdTokenResult: async () => ({
+                token: 'qa_firebase_jwt_' + cur.uid,
+                claims: { role: cur.role, iss: cur.iss, aud: cur.aud, sub: cur.uid },
+              }),
+            };
+          };
+          export const firebaseAuth = {
+            get currentUser() { return buildCurrentUser(); },
+            onIdTokenChanged: () => () => {},
+          };
           export const firebaseAuthPersistenceReady = Promise.resolve();
-          export const getFirebaseIdToken = async () => 'qa_token_' + (window.__qaCurrentActor?.uid || 'staff_qa_uid_01');
-          export const getFirebaseIdTokenResult = async () => ({
-            token: 'qa_token_' + (window.__qaCurrentActor?.uid || 'staff_qa_uid_01'),
-            claims: { role: 'authenticated', app_role: 'staff' },
-          });
-          export const signInWithFirebaseEmailPassword = async () => ({ user: { uid: 'staff_qa_uid_01' } });
+          export const getFirebaseIdToken = async () => {
+            const u = buildCurrentUser();
+            return u ? u.getIdToken() : null;
+          };
+          export const getFirebaseIdTokenResult = async () => {
+            const u = buildCurrentUser();
+            return u ? u.getIdTokenResult() : null;
+          };
+          export const signInWithFirebaseEmailPassword = async () => buildCurrentUser();
           export const signOutFromFirebase = async () => {};
           export default {};
         `,
@@ -437,18 +505,37 @@ async function buildChromiumHarness() {
           const pad = (n) => String(n).padStart(2, '0');
           const todayStr = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
 
-          let catalogVersionSeq = 1;
+          // Persist QA state across full page reloads inside headless Chromium via localStorage key
+          const QA_PERSIST_KEY = '__qa_dynamic_menu_state_v1';
+          const loadInitial = () => {
+            try {
+              const raw = sessionStorage.getItem(QA_PERSIST_KEY);
+              if (raw) return JSON.parse(raw);
+            } catch { /* ignore */ }
+            return {
+              catalogVersionSeq: 1,
+              categories: TEST_DYNAMIC_FOOD_CATEGORIES.map((c) => ({ ...c, createdAtIso: now.toISOString(), updatedAtIso: now.toISOString() })),
+              items: TEST_LIVE_DYNAMIC_FOOD_CATALOG.map((it) => ({ ...it, createdAtIso: now.toISOString(), updatedAtIso: now.toISOString() })),
+              sessionFoodOrders: [],
+            };
+          };
+          const persisted = loadInitial();
+          let catalogVersionSeq = persisted.catalogVersionSeq;
+          const categories = persisted.categories;
+          const items = persisted.items;
+          let sessionFoodOrders = persisted.sessionFoodOrders || [];
+          const savePersisted = () => {
+            try {
+              sessionStorage.setItem(QA_PERSIST_KEY, JSON.stringify({ catalogVersionSeq, categories, items, sessionFoodOrders }));
+            } catch { /* ignore */ }
+          };
           const bumpVersion = () => {
             catalogVersionSeq += 1;
+            savePersisted();
             return 'v-' + catalogVersionSeq;
           };
 
           const slugify = (s) => String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || ('cat_' + Date.now());
-
-          // Stateful catalog initialized cleanly to 5 active categories + 19 live active priced items
-          const categories = TEST_DYNAMIC_FOOD_CATEGORIES.map((c) => ({ ...c, createdAtIso: now.toISOString(), updatedAtIso: now.toISOString() }));
-          const items = TEST_LIVE_DYNAMIC_FOOD_CATALOG.map((it) => ({ ...it, createdAtIso: now.toISOString(), updatedAtIso: now.toISOString() }));
-          const admins = new Map(); // Empty initially (0 rows, matching live production before Owner activation)
           const listeners = [];
 
           // Pre-seeded historical POS bill proving snapshot immutability when Maggi reprices 80 -> 95 later
@@ -505,19 +592,40 @@ async function buildChromiumHarness() {
             }
           };
 
+          const currentFirebaseAccount = () => {
+            const s = window.__qaFirebaseSession;
+            if (
+              !s
+              || s.isAnonymous
+              || s.role !== 'authenticated'
+              || s.iss !== 'https://securetoken.google.com/rd-time-management-web'
+              || s.aud !== 'rd-time-management-web'
+              || !String(s.uid || '').trim()
+            ) {
+              return null;
+            }
+            return s.uid;
+          };
+
+          const requireFirebaseAccount = () => {
+            const uid = currentFirebaseAccount();
+            if (!uid) {
+              return {
+                code: '42501',
+                message: 'A valid signed-in Firebase account from the RD Dashboard Firebase project is required.',
+              };
+            }
+            return null;
+          };
+
           const currentAccess = () => {
-            const uid = window.__qaCurrentActor?.uid || 'staff_qa_uid_01';
-            const record = admins.get(uid);
-            const activeAdmins = Array.from(admins.values()).filter((a) => a.isActive);
-            const role = record && record.isActive ? record.role : 'STAFF';
+            const uid = currentFirebaseAccount();
             return {
-              uid,
-              role,
-              canManageMenu: role === 'OWNER' || role === 'ADMIN',
-              canManageAdmins: role === 'OWNER',
-              provisionedAdminCount: activeAdmins.length,
-              ownerCount: activeAdmins.filter((a) => a.role === 'OWNER').length,
-              admins: Array.from(admins.values()),
+              uid: uid || '',
+              authProvider: 'FIREBASE',
+              authenticated: Boolean(uid),
+              canManageMenu: Boolean(uid),
+              canManageAdmins: false,
             };
           };
 
@@ -564,39 +672,46 @@ async function buildChromiumHarness() {
             };
           };
 
-          const requireAdmin = () => {
-            const acc = currentAccess();
-            if (!acc.canManageMenu) {
-              return { code: '42501', message: 'Only authorized OWNER or ADMIN accounts can manage the food menu.' };
-            }
-            return null;
-          };
-
-          const requireOwner = () => {
-            const acc = currentAccess();
-            if (!acc.canManageAdmins) {
-              return { code: '42501', message: 'Only an active OWNER can manage menu admin roles.' };
-            }
-            return null;
-          };
-
-          window.__qaSetActorRole = (uid, role) => {
-            window.__qaCurrentActor = { uid, email: uid + '@rd.test' };
-            if (role === 'OWNER' || role === 'ADMIN') {
-              admins.set(uid, {
-                firebaseUid: uid,
-                role,
-                isActive: true,
-                createdAtIso: now.toISOString(),
-                updatedAtIso: now.toISOString(),
-              });
-            }
-          };
-
           const STATIONS = [
             { id: '32-ps4-a', setupTypeId: 'tv32_ps4', name: '32 A PS4', label: 'A', type: 'CONSOLE', category: '32_ps4', status: 'available', hourlyRate: 0, setupTitle: '32" PS4', displaySize: '32"', platform: 'PS4', allowedPlayerCounts: [1] },
-            { id: '50-ps5-a', setupTypeId: 'tv50_ps5', name: '50 A PS5', label: 'A', type: 'CONSOLE', category: '50_ps5', status: 'available', hourlyRate: 0, setupTitle: '50" TV • PS5', displaySize: '50"', platform: 'PS5', allowedPlayerCounts: [1, 2] },
+            { id: '50-ps5-a', setupTypeId: 'tv50_ps5', name: '50 A PS5', label: 'A', type: 'CONSOLE', category: '50_ps5', status: 'active', hourlyRate: 0, setupTitle: '50" TV • PS5', displaySize: '50"', platform: 'PS5', allowedPlayerCounts: [1, 2] },
           ];
+          const ACTIVE_SESSION = {
+            id: 'ses_qa_food',
+            stationId: '50-ps5-a',
+            stationName: '50 A PS5',
+            stationLabel: 'A',
+            setupTypeId: 'tv50_ps5',
+            setupTitle: '50" TV • PS5',
+            platform: 'PS5',
+            playerCount: 2,
+            initialPlayerCount: 2,
+            actualStartTime: new Date(now.getTime() - 25 * 60000).toISOString(),
+            startTime: new Date(now.getTime() - 25 * 60000).toISOString(),
+            endTime: new Date(now.getTime() + 35 * 60000).toISOString(),
+            plannedDurationMinutes: 60,
+            durationMinutes: 60,
+            mode: 'FIXED',
+            currentEndTime: new Date(now.getTime() + 35 * 60000).toISOString(),
+            finalEndTime: null,
+            isPaused: false,
+            currentPauseStart: null,
+            totalPauseSeconds: 0,
+            status: 'active',
+            customerName: 'Aryan',
+            bookingId: null,
+            groupId: null,
+            tokenNumber: 9,
+            tokenDisplay: '#009',
+            businessDate: todayStr,
+            version: 1,
+            extensions: [],
+            playerChanges: [],
+            pauseIntervals: [],
+            foodOrders: [],
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+          };
 
           export const supabase = {
             realtime: { setAuth: async () => {} },
@@ -624,7 +739,7 @@ async function buildChromiumHarness() {
                 return {
                   data: {
                     serverTime: new Date().toISOString(),
-                    sessions: [],
+                    sessions: [{ ...ACTIVE_SESSION, foodOrders: sessionFoodOrders }],
                     bookings: [],
                     stations: STATIONS,
                     displayProfile: { id: 'default', name: 'Main Display', selectedStationIds: [], showUpcoming: false, layoutMode: 'board', updatedAt: now.toISOString() },
@@ -632,14 +747,21 @@ async function buildChromiumHarness() {
                   error: null,
                 };
               }
+              if (name === 'rd_session_json') {
+                return { data: { ...ACTIVE_SESSION, foodOrders: sessionFoodOrders }, error: null };
+              }
               if (name === 'rd_get_food_menu_access') {
+                const err = requireFirebaseAccount();
+                if (err) return { data: null, error: err };
                 return { data: currentAccess(), error: null };
               }
               if (name === 'rd_food_menu_list_catalog') {
+                const err = requireFirebaseAccount();
+                if (err) return { data: null, error: err };
                 return { data: buildCatalogPayload(params.p_include_inactive !== false), error: null };
               }
               if (name === 'rd_food_menu_save_category') {
-                const err = requireAdmin();
+                const err = requireFirebaseAccount();
                 if (err) return { data: null, error: err };
                 const p = params.p_payload || {};
                 const catName = String(p.name || '').trim();
@@ -661,7 +783,7 @@ async function buildChromiumHarness() {
                 return { data: { ok: true, catalog: buildCatalogPayload(true) }, error: null };
               }
               if (name === 'rd_food_menu_archive_category') {
-                const err = requireAdmin();
+                const err = requireFirebaseAccount();
                 if (err) return { data: null, error: err };
                 const p = params.p_payload || {};
                 const target = categories.find((c) => c.id === p.id);
@@ -691,7 +813,7 @@ async function buildChromiumHarness() {
                 return { data: { ok: true, catalog: buildCatalogPayload(true) }, error: null };
               }
               if (name === 'rd_food_menu_save_item') {
-                const err = requireAdmin();
+                const err = requireFirebaseAccount();
                 if (err) return { data: null, error: err };
                 const p = params.p_payload || {};
                 const itemName = String(p.name || '').trim();
@@ -736,7 +858,7 @@ async function buildChromiumHarness() {
                 return { data: { ok: true, catalog: buildCatalogPayload(true) }, error: null };
               }
               if (name === 'rd_food_menu_archive_item') {
-                const err = requireAdmin();
+                const err = requireFirebaseAccount();
                 if (err) return { data: null, error: err };
                 const p = params.p_payload || {};
                 const target = items.find((i) => i.id === p.id);
@@ -746,19 +868,34 @@ async function buildChromiumHarness() {
                 emitChange('pos_food_items', 'UPDATE', { id: target.id });
                 return { data: { ok: true, catalog: buildCatalogPayload(true) }, error: null };
               }
-              if (name === 'rd_food_menu_upsert_admin') {
-                const err = requireOwner();
+              if (name === 'rd_save_session_food_orders') {
+                const err = requireFirebaseAccount();
                 if (err) return { data: null, error: err };
                 const p = params.p_payload || {};
-                const uid = String(p.firebaseUid || '').trim();
-                admins.set(uid, {
-                  firebaseUid: uid,
-                  role: p.role === 'OWNER' ? 'OWNER' : 'ADMIN',
-                  isActive: Boolean(p.isActive),
-                  createdAtIso: now.toISOString(),
-                  updatedAtIso: now.toISOString(),
+                const catMap = new Map(categories.map((c) => [c.id, c]));
+                sessionFoodOrders = (p.items || []).map((entry) => {
+                  const it = items.find((x) => x.id === entry.foodItemId);
+                  const c = catMap.get(it.categoryId);
+                  return {
+                    id: 'sfo_' + it.id,
+                    sessionId: p.sessionId,
+                    foodItemId: it.id,
+                    foodName: it.name,
+                    category: c?.id || it.categoryId,
+                    categoryLabel: c?.name || it.categoryName,
+                    categoryIdSnapshot: c?.id || it.categoryId,
+                    itemTypeSnapshot: it.itemType,
+                    quantity: entry.quantity,
+                    source: 'SESSION',
+                    createdAt: now.toISOString(),
+                    updatedAt: now.toISOString(),
+                  };
                 });
-                return { data: { ok: true, access: currentAccess() }, error: null };
+                savePersisted();
+                return { data: { ok: true, sessionId: p.sessionId, foodOrders: sessionFoodOrders, session: { ...ACTIVE_SESSION, foodOrders: sessionFoodOrders } }, error: null };
+              }
+              if (name === 'rd_food_menu_upsert_admin') {
+                throw new Error('Obsolete RPC rd_food_menu_upsert_admin must NEVER be called');
               }
               if (name === 'rd_get_booking_food_catalog') {
                 const activePayload = buildCatalogPayload(false);
@@ -963,6 +1100,7 @@ async function buildChromiumHarness() {
               return { data: null, error: null };
             },
           };
+          window.__qaCallSupabaseRpc = (fnName, params) => supabase.rpc(fnName, params);
         `,
         loader: 'ts',
       }));
@@ -1062,7 +1200,7 @@ try {
     if (ready) break;
   }
 
-  await runTest('Unprovisioned STAFF sees 5 categories & 19 live items read-only with Owner activation SQL notice (no auto-promotion)', async () => {
+  await runTest('Authenticated Firebase user sees immediate editable Food Menu Manager with zero roles, UID, SQL, or Admin Access UI', async () => {
     const res = await cdp.eval(`
       document.getElementById('btn-open-food-menu-manager').click();
       for (let i = 0; i < 40; i++) {
@@ -1074,25 +1212,27 @@ try {
         path: location.pathname,
         catCount: document.querySelectorAll('[data-food-cat-id]').length,
         itemCount: document.querySelectorAll('[data-food-admin-item-id]').length,
-        hasGuardNotice: txt.includes('Owner Authorization Required (No Admin Provisioned Yet)'),
-        showsStaffUid: txt.includes('staff_qa_uid_01'),
-        hasSqlSnippet: Boolean(document.querySelector('.food-admin-sql-pre')?.textContent?.includes('rd_food_menu_admins')),
-        editButtonsCount: Array.from(document.querySelectorAll('button')).filter((b) => b.textContent?.includes('New Category') || b.textContent?.includes('Add Menu Item')).length,
-        showsRoleStaff: txt.includes('Role: STAFF'),
+        hasFirebaseConnectedStatus: (document.querySelector('[data-testid="firebase-account-status"]')?.textContent || '').trim() === 'Firebase account connected',
+        hasNewCategoryBtn: Boolean(Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('New Category') && !b.disabled)),
+        hasAddMenuItemBtn: Boolean(Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Add Menu Item') && !b.disabled)),
+        hasNewAddOnBtn: Boolean(Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('New Add-on') && !b.disabled)),
+        leaksUid: txt.includes('firebase_dashboard_user_01'),
+        leaksSqlOrRole: /rd_food_menu_admins|INSERT INTO|Role:\s*(STAFF|ADMIN|OWNER)|Owner Authorization Required|Read-Only Mode|Menu Admin Access|Grant Access|Copy Owner Activation SQL/i.test(txt),
       };
     `);
 
     assert.equal(res.path, '/settings/food-menu');
     assert.equal(res.catCount, 5);
     assert.equal(res.itemCount, 19);
-    assert.equal(res.hasGuardNotice, true);
-    assert.equal(res.showsStaffUid, true);
-    assert.equal(res.hasSqlSnippet, true);
-    assert.equal(res.editButtonsCount, 0);
-    assert.equal(res.showsRoleStaff, true);
+    assert.equal(res.hasFirebaseConnectedStatus, true);
+    assert.equal(res.hasNewCategoryBtn, true);
+    assert.equal(res.hasAddMenuItemBtn, true);
+    assert.equal(res.hasNewAddOnBtn, true);
+    assert.equal(res.leaksUid, false, 'Must NEVER display Firebase UID in menu UI');
+    assert.equal(res.leaksSqlOrRole, false, 'Must NEVER display SQL, roles, or provisioning banners');
   });
 
-  await runTest('OWNER can create category, create Food & Add-on items, edit Maggi ₹80->₹95, grant ADMIN access, and verify responsive layout', async () => {
+  await runTest('Firebase user can add/rename category, create/edit/reprice/archive/restore Food & Add-ons, persist across reload, & stay responsive', async () => {
     const res = await cdp.eval(`
       const waitForEl = async (selector, timeoutMs = 2500) => {
         const deadline = Date.now() + timeoutMs;
@@ -1120,23 +1260,7 @@ try {
         await new Promise((r) => setTimeout(r, 30));
       };
 
-      window.__qaSetActorRole('owner_qa_uid', 'OWNER');
-      Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Refresh Catalogue')).click();
-      for (let i = 0; i < 60; i++) {
-        if ((document.body.textContent || '').includes('Role: OWNER')) break;
-        await new Promise((r) => setTimeout(r, 40));
-      }
-
-      // 1. Grant ADMIN to manager_uid_2
-      const uidInput = await waitForEl('input[aria-label="Firebase UID to grant menu admin access"]');
-      await setReactInput(uidInput, 'manager_uid_2', 'uidInput');
-      Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Grant Access')).click();
-      for (let i = 0; i < 60; i++) {
-        if ((document.body.textContent || '').includes('manager_uid_2')) break;
-        await new Promise((r) => setTimeout(r, 40));
-      }
-
-      // 2. Create custom category "Fries & Sides"
+      // 1. Add category "Fries & Sides", then rename it "Crispy Fries"
       Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('New Category')).click();
       const catNameInput = await waitForEl('.apple-sheet input[placeholder*="Sandwiches"]');
       await setReactInput(catNameInput, 'Fries & Sides', 'catNameInput');
@@ -1146,7 +1270,17 @@ try {
         await new Promise((r) => setTimeout(r, 40));
       }
 
-      // 3. Create Food Item "Peri Peri Fries" ₹120 in Fries & Sides
+      const friesCard = document.querySelector('[data-food-cat-id="fries_sides"]');
+      Array.from(friesCard.querySelectorAll('button')).find((b) => b.textContent?.includes('Edit')).click();
+      const editCatInput = await waitForEl('.apple-sheet input[placeholder*="Sandwiches"]');
+      await setReactInput(editCatInput, 'Crispy Fries', 'editCatInput');
+      Array.from(document.querySelectorAll('.apple-sheet button')).find((b) => b.textContent?.includes('Save Category')).click();
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelector('[data-food-cat-id="fries_sides"]')?.textContent?.includes('Crispy Fries') && !document.querySelector('.apple-sheet')) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      // 2. Add Menu Item "Peri Peri Fries" ₹120 in Crispy Fries
       Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Add Menu Item')).click();
       const friesNameInput = await waitForEl('.apple-sheet input[placeholder*="Paneer"]');
       const sheet = friesNameInput.closest('.apple-sheet');
@@ -1160,7 +1294,20 @@ try {
         await new Promise((r) => setTimeout(r, 40));
       }
 
-      // 4. Create Add-on Item "Schezwan Dip" ₹25
+      // 3. Edit Menu Item name & price: "Peri Peri Fries" -> "Loaded Fries" ₹135
+      const friesRow = document.querySelector('[data-food-admin-item-id="peri_peri_fries"]');
+      Array.from(friesRow.querySelectorAll('button')).find((b) => b.textContent?.includes('Edit')).click();
+      const editFriesName = await waitForEl('.apple-sheet input[placeholder*="Paneer"]');
+      const editSheet = editFriesName.closest('.apple-sheet');
+      await setReactInput(editFriesName, 'Loaded Fries', 'editFriesName');
+      await setReactInput(editSheet.querySelector('input[placeholder*="80"]'), '135', 'editFriesPrice');
+      Array.from(editSheet.querySelectorAll('button')).find((b) => b.textContent?.includes('Save Item')).click();
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelector('[data-food-admin-item-id="peri_peri_fries"]')?.textContent?.includes('Loaded Fries') && !document.querySelector('.apple-sheet input[placeholder*="Paneer"]')) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      // 4. Add Add-on "Schezwan Dip" ₹25, archive & restore it
       Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('New Add-on')).click();
       const dipNameInput = await waitForEl('.apple-sheet input[placeholder*="Paneer"]');
       const sheet2 = dipNameInput.closest('.apple-sheet');
@@ -1169,6 +1316,19 @@ try {
       Array.from(sheet2.querySelectorAll('button')).find((b) => b.textContent?.includes('Save Item')).click();
       for (let i = 0; i < 60; i++) {
         if (document.querySelector('[data-food-admin-item-id="schezwan_dip"]') && !document.querySelector('.apple-sheet input[placeholder*="Paneer"]')) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      const dipRow = document.querySelector('[data-food-admin-item-id="schezwan_dip"]');
+      Array.from(dipRow.querySelectorAll('button')).find((b) => b.textContent?.includes('Archive')).click();
+      for (let i = 0; i < 50; i++) {
+        if (document.querySelector('[data-food-admin-item-id="schezwan_dip"]')?.textContent?.includes('Restore')) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const dipArchivedOk = Boolean(document.querySelector('[data-food-admin-item-id="schezwan_dip"]')?.textContent?.includes('Restore'));
+      Array.from(document.querySelector('[data-food-admin-item-id="schezwan_dip"]').querySelectorAll('button')).find((b) => b.textContent?.includes('Restore')).click();
+      for (let i = 0; i < 50; i++) {
+        if (document.querySelector('[data-food-admin-item-id="schezwan_dip"]')?.textContent?.includes('Archive')) break;
         await new Promise((r) => setTimeout(r, 40));
       }
 
@@ -1187,21 +1347,45 @@ try {
       return {
         catCount: document.querySelectorAll('[data-food-cat-id]').length,
         itemCount: document.querySelectorAll('[data-food-admin-item-id]').length,
-        hasFriesCategory: Boolean(document.querySelector('[data-food-cat-id="fries_sides"]')),
-        hasFriesItem: document.querySelector('[data-food-admin-item-id="peri_peri_fries"]')?.textContent?.includes('₹120'),
-        hasDipAddon: document.querySelector('[data-food-admin-item-id="schezwan_dip"]')?.textContent?.includes('Add-on'),
+        hasRenamedCat: Boolean(document.querySelector('[data-food-cat-id="fries_sides"]')?.textContent?.includes('Crispy Fries')),
+        hasEditedFood: Boolean(document.querySelector('[data-food-admin-item-id="peri_peri_fries"]')?.textContent?.includes('Loaded Fries')) && Boolean(document.querySelector('[data-food-admin-item-id="peri_peri_fries"]')?.textContent?.includes('₹135')),
+        dipArchivedOk,
+        hasDipAddonRestored: Boolean(document.querySelector('[data-food-admin-item-id="schezwan_dip"]')?.textContent?.includes('Add-on')) && Boolean(document.querySelector('[data-food-admin-item-id="schezwan_dip"]')?.textContent?.includes('Archive')),
         maggiUpdated: document.querySelector('[data-food-admin-item-id="maggi"]')?.textContent?.includes('₹95'),
-        adminGranted: (document.body.textContent || '').includes('manager_uid_2'),
       };
     `);
 
     assert.equal(res.catCount, 6);
     assert.equal(res.itemCount, 21);
-    assert.equal(res.hasFriesCategory, true);
-    assert.equal(res.hasFriesItem, true);
-    assert.equal(res.hasDipAddon, true);
+    assert.equal(res.hasRenamedCat, true);
+    assert.equal(res.hasEditedFood, true);
+    assert.equal(res.dipArchivedOk, true);
+    assert.equal(res.hasDipAddonRestored, true);
     assert.equal(res.maggiUpdated, true);
-    assert.equal(res.adminGranted, true);
+
+    // Reload /settings/food-menu and verify NO return to STAFF read-only mode
+    await cdp.send('Page.navigate', { url: `${baseUrl}/settings/food-menu` });
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      const readyAfterReload = await cdp.eval(`
+        return Boolean(document.querySelector('[data-testid="firebase-account-status"]'))
+          && Boolean(document.querySelector('[data-food-admin-item-id="maggi"]')?.textContent?.includes('₹95'));
+      `);
+      if (readyAfterReload) break;
+    }
+    const afterReload = await cdp.eval(`
+      const txt = document.body.textContent || '';
+      return {
+        statusOk: (document.querySelector('[data-testid="firebase-account-status"]')?.textContent || '').trim() === 'Firebase account connected',
+        editableBtn: Boolean(Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('New Category') && !b.disabled)),
+        hasLoadedFries: txt.includes('Loaded Fries') && txt.includes('Crispy Fries'),
+        noReadonlyOrSql: !/rd_food_menu_admins|Role:\s*STAFF|Read-Only Mode|Owner Authorization Required/i.test(txt),
+      };
+    `);
+    assert.equal(afterReload.statusOk, true);
+    assert.equal(afterReload.editableBtn, true);
+    assert.equal(afterReload.hasLoadedFries, true);
+    assert.equal(afterReload.noReadonlyOrSql, true);
 
     // Check Desktop 1366 & Mobile 390 zero horizontal overflow
     for (const vp of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
@@ -1212,11 +1396,11 @@ try {
     await cdp.setViewport({ width: 1366, height: 768 });
   });
 
-  await runTest('POS Bills reflects new category, Add-on section, Maggi ₹95 price while keeping historical bill RD-00001 at ₹80', async () => {
+  await runTest('POS Bills & Session Food reflect updated categories, item rename, ₹95 Maggi, and Add-ons while RD-00001 stays ₹80', async () => {
     const res = await cdp.eval(`
       Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Open POS Bills')).click();
       for (let i = 0; i < 50; i++) {
-        if (document.querySelector('[aria-label="Add Peri Peri Fries"]')) break;
+        if (document.querySelector('[aria-label="Add Loaded Fries"]')) break;
         await new Promise((r) => setTimeout(r, 50));
       }
 
@@ -1246,7 +1430,7 @@ try {
       const oldBillText = rows.find((r) => r.textContent?.includes('RD-00001'))?.textContent || '';
       const newBillText = rows.find((r) => r.textContent?.includes('RD-00002'))?.textContent || '';
 
-      // Check Financials: shows dynamic Fries & Sides + Extra Add-ons + Add-on badge!
+      // Check Financials: shows Crispy Fries + Extra Add-ons + Add-on badge!
       Array.from(document.querySelectorAll('.pos-mode-tab')).find((t) => t.textContent?.includes('FINANCIALS')).click();
       for (let i = 0; i < 40; i++) {
         if ((document.body.textContent || '').includes('Category-wise Revenue') && (document.body.textContent || '').includes('Extra Add-ons')) break;
@@ -1254,13 +1438,42 @@ try {
       }
       const finTxt = document.body.textContent || '';
 
+      // Also check Session Food screen (/sessions/ses_qa_food/food) reflects Loaded Fries + Schezwan Dip!
+      document.getElementById('nav-sessions').click();
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('.sessions-board-row')) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      document.querySelector('.sessions-board-row').click();
+      for (let i = 0; i < 40; i++) {
+        if (document.getElementById('btn-food-items-ses_qa_food')) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      document.getElementById('btn-food-items-ses_qa_food').click();
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('[data-session-food-id="peri_peri_fries"]')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const sessionFoodText = document.querySelector('[data-testid="session-food-page"]')?.textContent || '';
+      document.querySelector('[data-session-food-id="peri_peri_fries"] button').click();
+      await new Promise((r) => setTimeout(r, 40));
+      document.querySelector('[data-session-food-id="schezwan_dip"] button').click();
+      await new Promise((r) => setTimeout(r, 40));
+      document.getElementById('btn-save-session-food').click();
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('.session-food-success-banner')) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const sessionSavedOk = Boolean(document.querySelector('.session-food-success-banner'));
+
       return {
         addOnsHeading,
         hasSchezwanDip,
         totalHeading,
         oldBillStill80: oldBillText.includes('₹80'),
         newBillIs125: newBillText.includes('₹125'),
-        financialsHasDynamicCats: finTxt.includes('Fries & Sides') && finTxt.includes('Extra Add-ons') && finTxt.includes('Add-on'),
+        financialsHasDynamicCats: finTxt.includes('Crispy Fries') && finTxt.includes('Extra Add-ons') && finTxt.includes('Add-on'),
+        sessionFoodUpdated: sessionFoodText.includes('Loaded Fries') && sessionFoodText.includes('₹135') && sessionFoodText.includes('Schezwan Dip') && sessionSavedOk,
       };
     `);
 
@@ -1270,17 +1483,23 @@ try {
     assert.equal(res.oldBillStill80, true, 'Historical bill RD-00001 must remain ₹80 despite Maggi repricing');
     assert.equal(res.newBillIs125, true);
     assert.equal(res.financialsHasDynamicCats, true);
+    assert.equal(res.sessionFoodUpdated, true);
   });
 
   await runTest('Safe Category Archive reassigns items cleanly, and NewBookingView renders dynamic items & add-ons with ZERO prices', async () => {
     const res = await cdp.eval(`
+      document.getElementById('nav-pos-bills').click();
+      for (let i = 0; i < 40; i++) {
+        if (Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Manage Menu'))) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
       Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Manage Menu')).click();
       for (let i = 0; i < 40; i++) {
         if (document.querySelector('[data-food-cat-id="fries_sides"]')) break;
         await new Promise((r) => setTimeout(r, 50));
       }
 
-      // Archive Fries & Sides -> dialog prompts reassignment -> choose Snacks & Chaat
+      // Archive Crispy Fries -> dialog prompts reassignment -> choose Snacks & Chaat
       const friesCatCard = document.querySelector('[data-food-cat-id="fries_sides"]');
       Array.from(friesCatCard.querySelectorAll('button')).find((b) => b.textContent?.includes('Archive')).click();
       for (let i = 0; i < 30; i++) {
@@ -1315,20 +1534,61 @@ try {
 
       return {
         categoryArchived,
-        itemReassignedToSnacks: reassignedText.includes('Snacks & Chaat'),
-        bookingShowsPeriPeriFries: Boolean(document.querySelector('[data-food-item-id="peri_peri_fries"]')),
+        itemReassignedToSnacks: reassignedText.includes('Snacks & Chaat') && reassignedText.includes('Loaded Fries'),
+        bookingShowsLoadedFries: Boolean(document.querySelector('[data-food-item-id="peri_peri_fries"]')),
         bookingShowsSchezwanDip: Boolean(document.querySelector('[data-food-item-id="schezwan_dip"]')),
-        bookingHidesFriesCategory: !bookingFoodText.includes('Fries & Sides'),
+        bookingHidesOldCat: !bookingFoodText.includes('Crispy Fries'),
         hasPriceSignInBookingFood: hasPriceSign,
       };
     `);
 
     assert.equal(res.categoryArchived, true);
     assert.equal(res.itemReassignedToSnacks, true);
-    assert.equal(res.bookingShowsPeriPeriFries, true);
+    assert.equal(res.bookingShowsLoadedFries, true);
     assert.equal(res.bookingShowsSchezwanDip, true);
-    assert.equal(res.bookingHidesFriesCategory, true);
+    assert.equal(res.bookingHidesOldCat, true);
     assert.equal(res.hasPriceSignInBookingFood, false, 'Advance Booking food UI must NEVER show currency prices');
+  });
+
+  await runTest('Anonymous Firebase user and foreign-project JWT are strictly rejected by AuthGate and backend RPCs', async () => {
+    const authChecks = await cdp.eval(`
+      // 1. Foreign Firebase project token rejected by rd_food_menu_list_catalog & rd_food_menu_save_item RPCs
+      window.__qaFirebaseSession = {
+        uid: 'foreign_uid_999',
+        email: 'outsider@other-proj.test',
+        isAnonymous: false,
+        iss: 'https://securetoken.google.com/other-firebase-project',
+        aud: 'other-firebase-project',
+        role: 'authenticated',
+      };
+      const foreignReadRes = await window.__qaCallSupabaseRpc('rd_food_menu_list_catalog', { p_include_inactive: true });
+      const foreignWriteRes = await window.__qaCallSupabaseRpc('rd_food_menu_save_item', {
+        p_payload: { name: 'Unauthorized Item', categoryId: 'noodles', itemType: 'FOOD', priceInr: 50, sortOrder: 1, isActive: true },
+      });
+
+      // 2. Anonymous Firebase session rejected by AuthGate immediately
+      window.__qaEmitFirebaseAuth({
+        uid: 'anon_uid_1',
+        email: '',
+        isAnonymous: true,
+        iss: 'https://securetoken.google.com/rd-time-management-web',
+        aud: 'rd-time-management-web',
+        role: 'authenticated',
+      });
+      for (let i = 0; i < 40; i++) {
+        if (!document.querySelector('[data-testid="food-menu-management-view"]') && (document.body.textContent || '').includes('Anonymous sessions cannot access')) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const blockedAnonInGate = (document.body.textContent || '').includes('Anonymous sessions cannot access');
+      return {
+        foreignReadCode: foreignReadRes?.error?.code || null,
+        foreignWriteCode: foreignWriteRes?.error?.code || null,
+        blockedAnonInGate,
+      };
+    `);
+    assert.equal(authChecks.foreignReadCode, '42501');
+    assert.equal(authChecks.foreignWriteCode, '42501');
+    assert.equal(authChecks.blockedAnonInGate, true);
   });
 
   await runTest('Zero uncaught runtime errors during complete dynamic food workflow', async () => {

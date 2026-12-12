@@ -182,7 +182,7 @@ async function buildHarness() {
               getIdToken: async () => 'qa_firebase_staff_token',
               getIdTokenResult: async () => ({
                 token: 'qa_firebase_staff_token',
-                claims: { role: 'authenticated', app_role: 'staff' },
+                claims: { role: 'authenticated' },
               }),
             };
             setTimeout(() => cb(mockUser), 0);
@@ -200,7 +200,7 @@ async function buildHarness() {
           export const getFirebaseIdToken = async () => 'qa_firebase_staff_token';
           export const getFirebaseIdTokenResult = async () => ({
             token: 'qa_firebase_staff_token',
-            claims: { role: 'authenticated', app_role: 'staff' },
+            claims: { role: 'authenticated' },
           });
           export const signInWithFirebaseEmailPassword = async () => ({ user: { uid: 'staff_qa_1' } });
           export const signOutFromFirebase = async () => {};

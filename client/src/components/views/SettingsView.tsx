@@ -585,7 +585,7 @@ export function SettingsView({ onNavigate, systemStatus }: SettingsViewProps) {
             </div>
           </header>
           <p className="settings-panel-description">
-            Add or update categories, regular menu items, optional add-ons, prices, and display order across POS Bills, Session Food, and Advance Booking. Owner/Admin authorization enforced server-side.
+            Add or update categories, regular menu items, optional add-ons, prices, and display order across POS Bills, Session Food, and Advance Booking. All edits sync via authenticated Firebase RPCs.
           </p>
           <div style={{ marginTop: '0.85rem' }}>
             <button

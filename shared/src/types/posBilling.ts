@@ -10,8 +10,6 @@ export type PosFoodCategory = string;
 
 export type PosFoodItemType = 'FOOD' | 'ADD_ON';
 
-export type FoodMenuRole = 'OWNER' | 'ADMIN' | 'STAFF';
-
 export type PosRevenueCategory = PosSetupCategory | PosFoodCategory;
 
 export type PosPlatform = 'PS4' | 'PS5' | 'PC';
@@ -441,22 +439,11 @@ export interface PosPricingMatrixResponse {
   readonly foodItems?: readonly PosFoodItem[];
 }
 
-export interface FoodMenuAdminRecord {
-  readonly firebaseUid: string;
-  readonly role: Exclude<FoodMenuRole, 'STAFF'>;
-  readonly isActive: boolean;
-  readonly createdAtIso: string;
-  readonly updatedAtIso: string;
-}
-
 export interface FoodMenuAccessContext {
   readonly uid: string;
-  readonly role: FoodMenuRole;
+  readonly authProvider: 'FIREBASE';
+  readonly authenticated: boolean;
   readonly canManageMenu: boolean;
-  readonly canManageAdmins: boolean;
-  readonly provisionedAdminCount: number;
-  readonly ownerCount: number;
-  readonly admins: readonly FoodMenuAdminRecord[];
 }
 
 export interface FoodMenuCatalogResponse {
@@ -494,12 +481,6 @@ export interface SaveFoodItemInput {
 export interface ArchiveFoodItemInput {
   readonly id: string;
   readonly restore?: boolean;
-}
-
-export interface ManageFoodMenuAdminInput {
-  readonly firebaseUid: string;
-  readonly role: Exclude<FoodMenuRole, 'STAFF'>;
-  readonly isActive: boolean;
 }
 
 export interface PosBillsListResponse {

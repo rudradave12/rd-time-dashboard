@@ -133,8 +133,13 @@ function consumeIntendedPath(): string {
   }
 }
 
-function hasStaffRole(claims: Record<string, unknown>): boolean {
-  return claims.role === 'authenticated' || claims.app_role === 'staff' || claims.app_role === 'admin';
+/**
+ * Verify that the Firebase token carries the technical Supabase database role
+ * claim (`role: 'authenticated'`) needed by PostgREST. No application-level
+ * staff/admin/owner roles are required.
+ */
+function hasAuthenticatedFirebaseClaim(claims: Record<string, unknown>): boolean {
+  return claims.role === 'authenticated';
 }
 
 function signInErrorMessage(reason: unknown): string {
@@ -220,17 +225,23 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
         return;
       }
 
-      // Firebase confirmed a user — now verify the staff role claim
+      // Firebase confirmed a signed-in user — verify non-anonymous identity & technical Postgres role claim
       try {
+        if (user.isAnonymous || !user.uid) {
+          resetSocket();
+          setAuthState('unauthenticated');
+          setAuthError('Anonymous sessions cannot access the RD Game Zone dashboard. Sign in with a Firebase account.');
+          return;
+        }
+
         const tokenResult = await user.getIdTokenResult();
         if (disposed) return;
 
-        if (!tokenResult || !hasStaffRole(tokenResult.claims)) {
+        if (!tokenResult || !hasAuthenticatedFirebaseClaim(tokenResult.claims)) {
           resetSocket();
           setAuthState('unauthenticated');
           setAuthError(
-            'This account is signed in but is not authorized for the RD Game Zone dashboard. ' +
-              'Contact the administrator to set the required staff role.'
+            'This Firebase account is missing the required Supabase authenticated token claim for RD Game Zone Dashboard.'
           );
           return;
         }
@@ -322,13 +333,15 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
     setAuthError(null);
 
     try {
-      await signInWithFirebaseEmailPassword(email.trim(), password);
-      // Force-refresh token to pick up any recent custom claims
+      const user = await signInWithFirebaseEmailPassword(email.trim(), password);
+      if (!user || user.isAnonymous || !user.uid) {
+        throw new Error('Anonymous accounts are not permitted. Sign in with a registered Firebase account.');
+      }
+      // Force-refresh token to ensure technical database claim is present
       const tokenResult = await getFirebaseIdTokenResult(true);
-      if (!tokenResult || !hasStaffRole(tokenResult.claims)) {
+      if (!tokenResult || !hasAuthenticatedFirebaseClaim(tokenResult.claims)) {
         throw new Error(
-          'This account is signed in but is not authorized for the RD Game Zone dashboard. ' +
-            'Contact the administrator to set the required staff role.'
+          'This Firebase account is missing the required Supabase authenticated token claim for RD Game Zone Dashboard.'
         );
       }
 

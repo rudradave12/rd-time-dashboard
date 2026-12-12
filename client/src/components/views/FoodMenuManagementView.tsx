@@ -7,23 +7,17 @@ import {
   ArrowLeft,
   ArrowUp,
   Check,
-  Copy,
   Edit3,
   FolderPlus,
-  Lock,
   Plus,
   Receipt,
   RefreshCw,
   Search,
-  ShieldAlert,
-  ShieldCheck,
-  UserCheck,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
 import type {
   FoodMenuCatalogResponse,
-  FoodMenuRole,
   PosFoodCategoryRecord,
   PosFoodItem,
   PosFoodItemType,
@@ -34,7 +28,6 @@ import {
   fetchFoodMenuCatalog,
   saveFoodCategory,
   saveFoodItem,
-  upsertFoodMenuAdmin,
 } from '../../services/foodMenuAdminApi.ts';
 import { subscribeBookingFoodCatalogChanges } from '../../services/api.ts';
 import '../../styles/food-menu-admin.css';
@@ -79,7 +72,6 @@ export function FoodMenuManagementView({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [copiedSql, setCopiedSql] = useState<boolean>(false);
 
   const [itemSearch, setItemSearch] = useState<string>('');
   const [itemCategoryFilter, setItemCategoryFilter] = useState<string>('ALL');
@@ -89,9 +81,6 @@ export function FoodMenuManagementView({
   const [categoryModal, setCategoryModal] = useState<CategoryModalState | null>(null);
   const [archiveCategoryDialog, setArchiveCategoryDialog] = useState<ArchiveCategoryDialogState | null>(null);
   const [itemModal, setItemModal] = useState<ItemModalState | null>(null);
-
-  const [newAdminUid, setNewAdminUid] = useState<string>('');
-  const [newAdminRole, setNewAdminRole] = useState<Exclude<FoodMenuRole, 'STAFF'>>('ADMIN');
 
   const loadCatalog = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -114,8 +103,9 @@ export function FoodMenuManagementView({
   }, [loadCatalog]);
 
   const access = catalogData?.access ?? null;
-  const canEdit = Boolean(catalogData?.canEdit);
-  const canManageAdmins = Boolean(access?.canManageAdmins);
+  const canEdit = Boolean(
+    !loadError && catalogData && (catalogData.canEdit || catalogData.access?.canManageMenu !== false),
+  );
   const categories = catalogData?.categories ?? [];
   const items = catalogData?.items ?? [];
 
@@ -165,21 +155,6 @@ export function FoodMenuManagementView({
     () => items.filter((i) => i.isActive === false || i.categoryIsActive === false).length,
     [items],
   );
-
-  const ownerSqlBootstrap = access?.uid
-    ? `INSERT INTO public.rd_food_menu_admins (firebase_uid, role, is_active)\nVALUES ('${access.uid}', 'OWNER', true)\nON CONFLICT (firebase_uid) DO UPDATE SET role = 'OWNER', is_active = true;`
-    : '';
-
-  const copyBootstrapSql = async () => {
-    if (!ownerSqlBootstrap) return;
-    try {
-      await navigator.clipboard.writeText(ownerSqlBootstrap);
-      setCopiedSql(true);
-      window.setTimeout(() => setCopiedSql(false), 2000);
-    } catch {
-      setActionStatus({ type: 'error', text: 'Clipboard copy failed. Copy the SQL snippet manually.' });
-    }
-  };
 
   const openCreateCategoryModal = () => {
     const nextSort =
@@ -477,46 +452,6 @@ export function FoodMenuManagementView({
     }
   };
 
-  const handleUpsertAdmin = async (
-    uid: string,
-    role: Exclude<FoodMenuRole, 'STAFF'>,
-    isActive: boolean,
-  ) => {
-    if (!canManageAdmins || busyKey) return;
-    setBusyKey(`admin-${uid || 'new'}`);
-    setActionStatus(null);
-    try {
-      const updatedAccess = await upsertFoodMenuAdmin({
-        firebaseUid: uid,
-        role,
-        isActive,
-      });
-      setCatalogData((prev) =>
-        prev
-          ? {
-              ...prev,
-              access: updatedAccess,
-              canEdit: updatedAccess.canManageMenu,
-            }
-          : prev,
-      );
-      setNewAdminUid('');
-      setActionStatus({
-        type: 'success',
-        text: isActive
-          ? `Granted ${role} menu management access to UID ${uid}.`
-          : `Revoked active menu management access for UID ${uid}.`,
-      });
-    } catch (err) {
-      setActionStatus({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to update admin access.',
-      });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   return (
     <div className="food-admin-page view-container" data-testid="food-menu-management-view">
       <header className="food-admin-header">
@@ -541,7 +476,7 @@ export function FoodMenuManagementView({
               </button>
             )}
           </div>
-          <span className="food-admin-kicker">DYNAMIC MENU &amp; ADD-ONS GOVERNANCE</span>
+          <span className="food-admin-kicker">DYNAMIC MENU &amp; ADD-ONS</span>
           <div className="food-admin-title-row">
             <UtensilsCrossed size={20} color="var(--accent-cyan)" />
             <h1 className="food-admin-title">Food Menu &amp; Add-ons Manager</h1>
@@ -552,10 +487,10 @@ export function FoodMenuManagementView({
         </div>
 
         <div className="food-admin-header-actions">
-          {access && (
-            <span className={`food-admin-role-pill ${canEdit ? '' : 'is-readonly'}`}>
-              {canEdit ? <ShieldCheck size={14} color="var(--accent-emerald)" /> : <Lock size={14} />}
-              <span>Role: {access.role}</span>
+          {access?.authenticated && (
+            <span className="food-admin-status-pill" data-testid="firebase-account-status">
+              <Check size={14} color="var(--accent-emerald)" />
+              <span>Firebase account connected</span>
             </span>
           )}
           <button
@@ -567,26 +502,24 @@ export function FoodMenuManagementView({
             <RefreshCw size={14} />
             <span>{loading ? 'Refreshing...' : 'Refresh Catalogue'}</span>
           </button>
-          {canEdit && (
-            <>
-              <button
-                type="button"
-                className="btn btn-secondary compact"
-                onClick={openCreateCategoryModal}
-              >
-                <FolderPlus size={14} />
-                <span>New Category</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary compact"
-                onClick={() => openCreateItemModal('FOOD')}
-              >
-                <Plus size={14} />
-                <span>Add Menu Item</span>
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            className="btn btn-secondary compact"
+            disabled={!canEdit}
+            onClick={openCreateCategoryModal}
+          >
+            <FolderPlus size={14} />
+            <span>New Category</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary compact"
+            disabled={!canEdit}
+            onClick={() => openCreateItemModal('FOOD')}
+          >
+            <Plus size={14} />
+            <span>Add Menu Item</span>
+          </button>
         </div>
       </header>
 
@@ -617,41 +550,6 @@ export function FoodMenuManagementView({
             <X size={13} />
           </button>
         </div>
-      )}
-
-      {access && !canEdit && (
-        <section className="food-admin-guard-card" role="note" aria-label="Read-only menu access notice">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 800, color: 'var(--text-primary)' }}>
-            <ShieldAlert size={18} color="var(--accent-cyan)" />
-            <span>
-              {access.provisionedAdminCount === 0
-                ? 'Owner Authorization Required (No Admin Provisioned Yet)'
-                : 'Read-Only Mode (Staff Account)'}
-            </span>
-          </div>
-          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-            Menu modifications are strictly restricted on the server via <code>public.rd_food_menu_admins</code>. Your signed-in Firebase UID is{' '}
-            <code>{access.uid || 'unknown'}</code>.
-          </p>
-          {access.provisionedAdminCount === 0 ? (
-            <>
-              <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                To avoid granting staff automatic admin privileges, RD Dashboard does not auto-promote any user. If this is the shop Owner account, run this one-time SQL command in Supabase SQL Editor and click Refresh Catalogue:
-              </p>
-              <pre className="food-admin-sql-pre">{ownerSqlBootstrap}</pre>
-              <div>
-                <button type="button" className="btn btn-secondary compact" onClick={() => void copyBootstrapSql()}>
-                  {copiedSql ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copiedSql ? 'SQL Copied' : 'Copy Owner Activation SQL'}</span>
-                </button>
-              </div>
-            </>
-          ) : (
-            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              Ask the shop Owner to grant your UID <code>{access.uid}</code> ADMIN access in the Admin Access panel below.
-            </p>
-          )}
-        </section>
       )}
 
       <section className="food-admin-kpi-grid" aria-label="Menu summary metrics">
@@ -688,12 +586,15 @@ export function FoodMenuManagementView({
               Ordered across POS, Session Food, and Advance Booking tabs by Sort Order
             </span>
           </div>
-          {canEdit && (
-            <button type="button" className="btn btn-secondary compact" onClick={openCreateCategoryModal}>
-              <FolderPlus size={14} />
-              <span>Add Category</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-secondary compact"
+            disabled={!canEdit}
+            onClick={openCreateCategoryModal}
+          >
+            <FolderPlus size={14} />
+            <span>Add Category</span>
+          </button>
         </div>
 
         <div className="food-admin-categories-grid">
@@ -715,46 +616,44 @@ export function FoodMenuManagementView({
                 </div>
               </div>
 
-              {canEdit && (
-                <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary compact"
-                    aria-label={`Move category ${cat.name} up`}
-                    disabled={Boolean(busyKey)}
-                    onClick={() => void handleMoveCategory(cat, -1)}
-                  >
-                    <ArrowUp size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary compact"
-                    aria-label={`Move category ${cat.name} down`}
-                    disabled={Boolean(busyKey)}
-                    onClick={() => void handleMoveCategory(cat, 1)}
-                  >
-                    <ArrowDown size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary compact"
-                    disabled={Boolean(busyKey)}
-                    onClick={() => openEditCategoryModal(cat)}
-                  >
-                    <Edit3 size={13} />
-                    <span>Edit</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary compact"
-                    disabled={Boolean(busyKey)}
-                    onClick={() => void handleCategoryArchiveClick(cat)}
-                  >
-                    {cat.isActive ? <Archive size={13} /> : <ArchiveRestore size={13} />}
-                    <span>{cat.isActive ? 'Archive' : 'Restore'}</span>
-                  </button>
-                </div>
-              )}
+              <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary compact"
+                  aria-label={`Move category ${cat.name} up`}
+                  disabled={!canEdit || Boolean(busyKey)}
+                  onClick={() => void handleMoveCategory(cat, -1)}
+                >
+                  <ArrowUp size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary compact"
+                  aria-label={`Move category ${cat.name} down`}
+                  disabled={!canEdit || Boolean(busyKey)}
+                  onClick={() => void handleMoveCategory(cat, 1)}
+                >
+                  <ArrowDown size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary compact"
+                  disabled={!canEdit || Boolean(busyKey)}
+                  onClick={() => openEditCategoryModal(cat)}
+                >
+                  <Edit3 size={13} />
+                  <span>Edit</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary compact"
+                  disabled={!canEdit || Boolean(busyKey)}
+                  onClick={() => void handleCategoryArchiveClick(cat)}
+                >
+                  {cat.isActive ? <Archive size={13} /> : <ArchiveRestore size={13} />}
+                  <span>{cat.isActive ? 'Archive' : 'Restore'}</span>
+                </button>
+              </div>
             </article>
           ))}
         </div>
@@ -769,26 +668,26 @@ export function FoodMenuManagementView({
               Price changes apply to future orders only; finalized bills keep immutable snapshots
             </span>
           </div>
-          {canEdit && (
-            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-secondary compact"
-                onClick={() => openCreateItemModal('ADD_ON')}
-              >
-                <Plus size={14} />
-                <span>New Add-on</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary compact"
-                onClick={() => openCreateItemModal('FOOD')}
-              >
-                <Plus size={14} />
-                <span>New Food Item</span>
-              </button>
-            </div>
-          )}
+          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary compact"
+              disabled={!canEdit}
+              onClick={() => openCreateItemModal('ADD_ON')}
+            >
+              <Plus size={14} />
+              <span>New Add-on</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary compact"
+              disabled={!canEdit}
+              onClick={() => openCreateItemModal('FOOD')}
+            >
+              <Plus size={14} />
+              <span>New Food Item</span>
+            </button>
+          </div>
         </div>
 
         <div className="food-admin-filter-row">
@@ -870,120 +769,50 @@ export function FoodMenuManagementView({
                     {item.priceInr !== null ? `₹${item.priceInr}` : 'Unpriced'}
                   </span>
 
-                  {canEdit && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-secondary compact"
-                        aria-label={`Move ${item.name} earlier`}
-                        disabled={Boolean(busyKey)}
-                        onClick={() => void handleMoveItemSort(item, -1)}
-                      >
-                        <ArrowUp size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary compact"
-                        aria-label={`Move ${item.name} later`}
-                        disabled={Boolean(busyKey)}
-                        onClick={() => void handleMoveItemSort(item, 1)}
-                      >
-                        <ArrowDown size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary compact"
-                        disabled={Boolean(busyKey)}
-                        onClick={() => openEditItemModal(item)}
-                      >
-                        <Edit3 size={13} />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary compact"
-                        disabled={Boolean(busyKey)}
-                        onClick={() => void handleArchiveOrRestoreItem(item)}
-                      >
-                        {item.isActive === false ? <ArchiveRestore size={13} /> : <Archive size={13} />}
-                        <span>{item.isActive === false ? 'Restore' : 'Archive'}</span>
-                      </button>
-                    </>
-                  )}
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-secondary compact"
+                      aria-label={`Move ${item.name} earlier`}
+                      disabled={!canEdit || Boolean(busyKey)}
+                      onClick={() => void handleMoveItemSort(item, -1)}
+                    >
+                      <ArrowUp size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary compact"
+                      aria-label={`Move ${item.name} later`}
+                      disabled={!canEdit || Boolean(busyKey)}
+                      onClick={() => void handleMoveItemSort(item, 1)}
+                    >
+                      <ArrowDown size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary compact"
+                      disabled={!canEdit || Boolean(busyKey)}
+                      onClick={() => openEditItemModal(item)}
+                    >
+                      <Edit3 size={13} />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary compact"
+                      disabled={!canEdit || Boolean(busyKey)}
+                      onClick={() => void handleArchiveOrRestoreItem(item)}
+                    >
+                      {item.isActive === false ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+                      <span>{item.isActive === false ? 'Restore' : 'Archive'}</span>
+                    </button>
+                  </>
                 </div>
               </article>
             );
           })}
         </div>
       </section>
-
-      {/* OWNER-only Admin Provisioning Panel */}
-      {canManageAdmins && access && (
-        <section className="food-admin-panel" aria-label="Owner admin access management">
-          <div className="food-admin-panel-head">
-            <div>
-              <h2>3. Menu Admin Access (Owner Only)</h2>
-              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                Grant or revoke ADMIN menu-editing privileges by Firebase User UID
-              </span>
-            </div>
-          </div>
-
-          <div className="food-admin-filter-row">
-            <input
-              type="text"
-              className="apple-input"
-              style={{ flex: '1 1 260px' }}
-              value={newAdminUid}
-              onChange={(e) => setNewAdminUid(e.target.value)}
-              placeholder="Paste staff Firebase UID..."
-              aria-label="Firebase UID to grant menu admin access"
-            />
-            <select
-              className="filter-select"
-              value={newAdminRole}
-              onChange={(e) => setNewAdminRole(e.target.value as Exclude<FoodMenuRole, 'STAFF'>)}
-              aria-label="Admin role"
-            >
-              <option value="ADMIN">ADMIN</option>
-              <option value="OWNER">OWNER</option>
-            </select>
-            <button
-              type="button"
-              className="btn btn-primary compact"
-              disabled={!newAdminUid.trim() || Boolean(busyKey)}
-              onClick={() => void handleUpsertAdmin(newAdminUid.trim(), newAdminRole, true)}
-            >
-              <UserCheck size={14} />
-              <span>Grant Access</span>
-            </button>
-          </div>
-
-          <div className="food-admin-items-list">
-            {access.admins.map((admin) => (
-              <div key={admin.firebaseUid} className="food-admin-item-row">
-                <div className="food-admin-item-main">
-                  <div className="food-admin-item-title">
-                    <code>{admin.firebaseUid}</code>
-                    <span className="food-admin-type-badge is-addon">{admin.role}</span>
-                    {!admin.isActive && <span className="food-admin-type-badge is-archived">Disabled</span>}
-                  </div>
-                </div>
-                <div className="food-admin-item-right">
-                  <button
-                    type="button"
-                    className="btn btn-secondary compact"
-                    disabled={Boolean(busyKey)}
-                    onClick={() => void handleUpsertAdmin(admin.firebaseUid, admin.role, !admin.isActive)}
-                  >
-                    {admin.isActive ? 'Disable' : 'Reactivate'}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* Category Create/Edit Modal */}
       {categoryModal && createPortal(

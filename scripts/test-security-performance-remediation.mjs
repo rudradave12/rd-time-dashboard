@@ -147,7 +147,14 @@ if (baseUrl && pubKey) {
       ['rd_complete_backup_event', { p_backup_event_id: 'probe', p_succeeded: false }],
       ['rd_conflict_json', { p_station_id: 'probe', p_type: 'X', p_entity_a: {}, p_entity_b: {}, p_overlap_minutes: 0, p_warning: 'X' }],
       ['rd_edit_session_start_time', { p_payload: {} }],
+      ['rd_food_menu_archive_category', { p_payload: {} }],
+      ['rd_food_menu_archive_item', { p_payload: {} }],
+      ['rd_food_menu_list_catalog', { p_include_inactive: true }],
+      ['rd_food_menu_save_category', { p_payload: {} }],
+      ['rd_food_menu_save_item', { p_payload: {} }],
       ['rd_generate_daily_token', { p_business_date: '2026-12-12' }],
+      ['rd_get_booking_food_catalog', {}],
+      ['rd_get_food_menu_access', {}],
       ['rd_get_or_create_group_token', { p_group_id: 'g', p_business_date: '2026-12-12' }],
       ['rd_mark_due_bookings_ready', {}],
       ['rd_pos_bill_json', { p_bill_id: '00000000-0000-0000-0000-000000000000' }],
@@ -187,10 +194,86 @@ if (baseUrl && pubKey) {
       if (resp.status === 200) {
         const rows = JSON.parse(text);
         assert.equal(rows.length, 0, `Anon direct SELECT leaked rows from ${tbl}`);
-      } else {
+        await runAsyncTest('LIVE PostgREST rejects foreign Firebase-project JWTs and keeps removed admin provisioning endpoints unavailable', async () => {
+    const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const foreignJwt = `${b64url({ alg: 'RS256', typ: 'JWT' })}.${b64url({
+      iss: 'https://securetoken.google.com/other-firebase-project',
+      aud: 'other-firebase-project',
+      sub: 'foreign_user_123',
+      role: 'authenticated',
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    })}.invalid_signature`;
+
+    for (const fn of ['rd_get_food_menu_access', 'rd_food_menu_list_catalog', 'rd_food_menu_save_item']) {
+      const resp = await fetch(`${baseUrl}/rest/v1/rpc/${fn}`, {
+        method: 'POST',
+        headers: {
+          apikey: pubKey,
+          Authorization: `Bearer ${foreignJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+      });
+      assert.ok(
+        resp.status === 401 || resp.status === 403,
+        `Foreign project JWT must be rejected on ${fn}, got HTTP ${resp.status}`,
+      );
+    }
+
+    const removedRpcResp = await callAnonRpc('rd_food_menu_upsert_admin', { p_payload: {} });
+    assert.ok(
+      removedRpcResp.status === 404 || removedRpcResp.status === 401 || removedRpcResp.status === 403,
+      `Removed RPC rd_food_menu_upsert_admin must remain unavailable, got ${removedRpcResp.status}`,
+    );
+
+    const removedTblResp = await fetch(`${baseUrl}/rest/v1/rd_food_menu_admins?select=*&limit=1`, {
+      headers: { apikey: pubKey, Authorization: `Bearer ${pubKey}` },
+    });
+    assert.equal(removedTblResp.status, 404, `Removed table rd_food_menu_admins must return 404, got ${removedTblResp.status}`);
+  });
+} else {
         assert.ok(resp.status === 401 || resp.status === 403, `Unexpected status ${resp.status} on ${tbl}`);
       }
     }
+  });
+  await runAsyncTest('LIVE PostgREST rejects foreign Firebase-project JWTs and keeps removed admin provisioning endpoints unavailable', async () => {
+    const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const foreignJwt = `${b64url({ alg: 'RS256', typ: 'JWT' })}.${b64url({
+      iss: 'https://securetoken.google.com/other-firebase-project',
+      aud: 'other-firebase-project',
+      sub: 'foreign_user_123',
+      role: 'authenticated',
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    })}.invalid_signature`;
+
+    for (const fn of ['rd_get_food_menu_access', 'rd_food_menu_list_catalog', 'rd_food_menu_save_item']) {
+      const resp = await fetch(`${baseUrl}/rest/v1/rpc/${fn}`, {
+        method: 'POST',
+        headers: {
+          apikey: pubKey,
+          Authorization: `Bearer ${foreignJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+      });
+      assert.ok(
+        resp.status === 401 || resp.status === 403,
+        `Foreign project JWT must be rejected on ${fn}, got HTTP ${resp.status}`,
+      );
+    }
+
+    const removedRpcResp = await callAnonRpc('rd_food_menu_upsert_admin', { p_payload: {} });
+    assert.ok(
+      removedRpcResp.status === 404 || removedRpcResp.status === 401 || removedRpcResp.status === 403,
+      `Removed RPC rd_food_menu_upsert_admin must remain unavailable, got ${removedRpcResp.status}`,
+    );
+
+    const removedTblResp = await fetch(`${baseUrl}/rest/v1/rd_food_menu_admins?select=*&limit=1`, {
+      headers: { apikey: pubKey, Authorization: `Bearer ${pubKey}` },
+    });
+    assert.equal(removedTblResp.status, 404, `Removed table rd_food_menu_admins must return 404, got ${removedTblResp.status}`);
   });
 } else {
   console.log('  [SKIP] Live HTTP anon probes skipped (VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY missing)');

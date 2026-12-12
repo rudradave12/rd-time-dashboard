@@ -132,10 +132,11 @@ runTest('Zero fake authentication flags in localStorage', () => {
   }
 });
 
-runTest('hasStaffRole verifies both authenticated role and app_role staff/admin', () => {
+runTest('DashboardAccessGate enforces non-anonymous Firebase identity and technical role: authenticated without app_role checks', () => {
+  assert.equal(gateCode.includes('hasAuthenticatedFirebaseClaim'), true);
   assert.equal(gateCode.includes("claims.role === 'authenticated'"), true);
-  assert.equal(gateCode.includes("claims.app_role === 'staff'"), true);
-  assert.equal(gateCode.includes("claims.app_role === 'admin'"), true);
+  assert.equal(gateCode.includes('isAnonymous'), true);
+  assert.equal(gateCode.includes('app_role'), false, 'DashboardAccessGate must not check application staff/admin roles');
 });
 
 // -------------------------------------------------------------
