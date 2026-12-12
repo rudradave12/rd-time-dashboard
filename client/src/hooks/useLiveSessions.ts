@@ -166,7 +166,7 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
       for (const exp of expired) {
         if (!endingSessionIds.current.has(exp.id)) {
           endingSessionIds.current.add(exp.id);
-          void endSessionApi(exp.id).catch((err) => {
+          void endSessionApi(exp.id, { allowUnbilledFoodAutoClose: true }).catch((err) => {
             console.debug('Background auto-end call:', err);
             endingSessionIds.current.delete(exp.id);
           });

@@ -83,7 +83,11 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
     'settings',
   ];
 
-  return validSections.includes(clean);
+  if (validSections.includes(clean)) {
+    return true;
+  }
+
+  return clean === 'session-food' || /^sessions\/[^/]+\/food$/.test(clean);
 }
 
 /**

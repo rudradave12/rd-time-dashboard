@@ -288,6 +288,7 @@ async function buildHarness() {
             },
             async removeChannel() {},
             async rpc(name) {
+              if (name === 'rd_get_configured_booking_food_ids') return { data: ['maggi'], error: null };
               if (name === 'rd_pos_get_pricing_rules') return { data: pricingRulesPayload, error: null };
               if (name === 'rd_pos_list_bills') {
                 return {
@@ -701,7 +702,7 @@ try {
       // 4. DisplaySettingsView setup cards
       await cdp.eval(`
         document.getElementById('qa-tab-display').click();
-        for (let i = 0; i < 30; i++) {
+        for (let i = 0; i < 120; i++) {
           if (document.querySelectorAll('.display-station-options .display-station-option').length > 0) break;
           await new Promise((r) => setTimeout(r, 50));
         }
@@ -794,19 +795,19 @@ try {
       // 6. TransferModal & BookingModal station grids
       const modalsRes = await cdp.eval(`
         document.getElementById('qa-open-transfer-modal').click();
-        for (let i = 0; i < 30; i++) {
+        for (let i = 0; i < 100; i++) {
           if (document.querySelectorAll('.transfer-setup-grid .transfer-setup-card').length > 0) break;
           await new Promise((r) => setTimeout(r, 50));
         }
         const transferGrid = window.__inspectCardGrid('.transfer-setup-grid', '.transfer-setup-card');
         document.querySelector('[aria-label="Close transfer modal"]')?.click();
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 40; i++) {
           if (document.querySelectorAll('.transfer-setup-grid').length === 0) break;
           await new Promise((r) => setTimeout(r, 30));
         }
 
         document.getElementById('qa-open-booking-modal').click();
-        for (let i = 0; i < 30; i++) {
+        for (let i = 0; i < 100; i++) {
           if (document.querySelectorAll('.booking-modal-station-grid button').length > 0) break;
           await new Promise((r) => setTimeout(r, 50));
         }

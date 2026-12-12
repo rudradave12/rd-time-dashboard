@@ -103,6 +103,12 @@ class SupabaseSocket implements CloudRealtimeSocket {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'session_player_changes' }, (payload) => {
         void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.SESSION_UPDATED);
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_food_orders' }, (payload) => {
+        void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.SESSION_UPDATED);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_bills' }, (payload) => {
+        void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.HISTORY_RECORD_ADDED);
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'bookings' }, (payload) => {
         void this.handleBooking(payload as RealtimePayload);
       })

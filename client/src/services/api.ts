@@ -18,6 +18,8 @@ import type {
   PhysicalStationInfo,
   PricingRule,
   RecentActivityItem,
+  SessionBill,
+  SessionPendingFoodBill,
   SetupTypeOption,
   TimelineItem,
   UpdateBookingDTO,
@@ -41,6 +43,14 @@ import {
 } from './offlineStore.ts';
 import { supabase } from './supabase.ts';
 import { isSessionActiveInOperatingDay } from '../utils/sessionTiming.ts';
+import {
+  fetchPendingFoodBillsBySessionIds,
+  fetchSessionBillsBySessionIds,
+  fetchUnbilledFoodSessionIds,
+  normalizeSessionBill,
+  normalizeSessionFoodOrder,
+  normalizeSessionPendingFoodBill,
+} from './sessionBillingApi.ts';
 import { validateRegularDurationMinutes, getOperatingBusinessDateStr, isShopClosed } from '../utils/timeFormat.ts';
 import { checkSlotAvailability, checkExtensionAvailability } from '../utils/availabilityEngine.ts';
 import {
@@ -273,9 +283,20 @@ function mapSession(raw: JsonRecord, station?: PhysicalStationInfo): GameSession
     tokenNumber: nullableNumber(raw.tokenNumber ?? raw.token_number) ?? undefined,
     tokenDisplay: nullableString(raw.tokenDisplay ?? raw.token_display) ?? undefined,
     businessDate: nullableString(raw.businessDate ?? raw.business_date) ?? undefined,
+    version: nullableNumber(raw.version) ?? undefined,
     extensions: asRecords(raw.extensions).map(mapExtension),
     playerChanges: asRecords(raw.playerChanges ?? raw.player_changes).map(mapPlayerChange),
     pauseIntervals: asRecords(raw.pauseIntervals ?? raw.pause_intervals).map(mapPause),
+    foodOrders: Array.isArray(raw.foodOrders ?? raw.food_orders)
+      ? asRecords(raw.foodOrders ?? raw.food_orders).map(normalizeSessionFoodOrder)
+      : undefined,
+    sessionBill: raw.sessionBill !== undefined || raw.session_bill !== undefined
+      ? normalizeSessionBill(asRecord(raw.sessionBill ?? raw.session_bill))
+      : undefined,
+    pendingFoodBill: raw.pendingFoodBill !== undefined || raw.pending_food_bill !== undefined
+      ? normalizeSessionPendingFoodBill(asRecord(raw.pendingFoodBill ?? raw.pending_food_bill))
+      : undefined,
+    hasUnbilledFood: booleanValue(raw.hasUnbilledFood ?? raw.has_unbilled_food),
     createdAt: stringValue(raw.createdAt ?? raw.created_at ?? raw.actualStartTime ?? raw.actual_start_time),
     updatedAt: stringValue(raw.updatedAt ?? raw.updated_at ?? raw.actualStartTime ?? raw.actual_start_time),
   };
@@ -884,9 +905,17 @@ async function optimisticOperation(
           }
         }
       } else if (operation === 'end_session') {
+        const allowAutoClose = booleanValue(payload.allowUnbilledFoodAutoClose);
+        const hasOfflineFood = Boolean((next.foodOrders && next.foodOrders.length > 0) || next.hasUnbilledFood);
+        if (hasOfflineFood && !next.sessionBill && !allowAutoClose) {
+          throw new CloudOperationError('This session has unbilled food items. Finalize the Session Bill online before closing.');
+        }
         next.status = 'completed';
         next.isPaused = false;
         next.finalEndTime = now;
+        if (hasOfflineFood && !next.sessionBill) {
+          next.hasUnbilledFood = true;
+        }
       }
       result.session = next;
     }
@@ -1304,8 +1333,15 @@ export async function transferSessionApi(
   return result.session;
 }
 
-export async function endSessionApi(sessionId: string): Promise<GameSession> {
-  const result = await applyOperation('end_session', { sessionId });
+export async function endSessionApi(
+  sessionId: string,
+  options?: { allowUnbilledFoodAutoClose?: boolean },
+): Promise<GameSession> {
+  const payload: JsonRecord = { sessionId };
+  if (options?.allowUnbilledFoodAutoClose) {
+    payload.allowUnbilledFoodAutoClose = true;
+  }
+  const result = await applyOperation('end_session', payload);
   if (!result.session) throw new CloudOperationError('Session completion was queued but no local copy is available yet.', { queued: true });
   return result.session;
 }
@@ -1319,6 +1355,21 @@ export async function checkStationAvailabilityApi(stationId: string, startTime: 
   if (active) return { available: false, conflictReason: `Station is active until ${new Date(active.currentEndTime).toLocaleTimeString()}.` };
   const booking = snapshot.bookings.find((item) => item.stationId === stationId && ['SCHEDULED', 'READY', 'ACTIVE'].includes(item.status) && start < new Date(item.scheduledEndTime).getTime() && end > new Date(item.scheduledStartTime).getTime());
   return booking ? { available: false, conflictReason: `Overlaps an existing booking for ${booking.stationName}.` } : { available: true };
+}
+
+export async function fetchAvailableBookingFoodIds(): Promise<string[]> {
+  if (isBrowserOffline()) return [];
+  try {
+    const response = await supabase.rpc('rd_get_configured_booking_food_ids');
+    if (response.error || !Array.isArray(response.data)) {
+      return [];
+    }
+    return response.data
+      .map((item) => String(item || '').trim().toLowerCase())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchUpcomingBookings(): Promise<BookingRecord[]> {
@@ -1733,6 +1784,14 @@ function historyRecordFromSession(session: GameSession, station?: PhysicalStatio
     extensions: session.extensions,
     playerChanges: session.playerChanges,
     pauseIntervals: session.pauseIntervals,
+    sessionBill: session.sessionBill ?? null,
+    pendingFoodBill: session.pendingFoodBill ?? null,
+    hasUnbilledFood: Boolean(
+      !session.sessionBill
+      && (session.hasUnbilledFood
+        || session.pendingFoodBill?.status === 'PENDING_PRICE_APPROVAL'
+        || (session.foodOrders && session.foodOrders.length > 0)),
+    ),
   };
 }
 
@@ -1791,22 +1850,39 @@ async function loadHistoryRecords(): Promise<HistoryRecord[]> {
     const stationById = new Map(stations.map((station) => [station.id, station]));
     const sessionRows = asRecords(sessionsResponse.data);
     const sessionIds = sessionRows.map((row) => stringValue(row.id)).filter(Boolean);
-    const [extensions, changes, pauses] = await Promise.all([
+    const completedSessionIds = sessionRows
+      .filter((row) => stringValue(row.status) === 'completed')
+      .map((row) => stringValue(row.id))
+      .filter(Boolean);
+    const [extensions, changes, pauses, sessionBills, pendingFoodBills, unbilledFoodSessionIds] = await Promise.all([
       sessionIds.length ? supabase.from('session_extensions').select('*').in('session_id', sessionIds) : Promise.resolve({ data: [], error: null }),
       sessionIds.length ? supabase.from('session_player_changes').select('*').in('session_id', sessionIds) : Promise.resolve({ data: [], error: null }),
       sessionIds.length ? supabase.from('session_pause_intervals').select('*').in('session_id', sessionIds) : Promise.resolve({ data: [], error: null }),
+      sessionIds.length ? fetchSessionBillsBySessionIds(sessionIds).catch(() => []) : Promise.resolve([] as SessionBill[]),
+      completedSessionIds.length ? fetchPendingFoodBillsBySessionIds(completedSessionIds).catch(() => []) : Promise.resolve([] as SessionPendingFoodBill[]),
+      completedSessionIds.length ? fetchUnbilledFoodSessionIds(completedSessionIds).catch(() => []) : Promise.resolve([] as string[]),
     ]);
     if (extensions.error) throw new Error(extensions.error.message);
     if (changes.error) throw new Error(changes.error.message);
     if (pauses.error) throw new Error(pauses.error.message);
+    const billBySessionId = new Map<string, SessionBill>(sessionBills.map((bill) => [bill.sessionId, bill]));
+    const pendingBySessionId = new Map<string, SessionPendingFoodBill>(
+      pendingFoodBills.map((pending) => [pending.sessionId, pending]),
+    );
+    const unbilledFoodSet = new Set(unbilledFoodSessionIds);
     const bySession = new Map<string, JsonRecord>();
     for (const row of sessionRows) {
       const id = stringValue(row.id);
+      const bill = billBySessionId.get(id) ?? null;
+      const pending = bill ? null : (pendingBySessionId.get(id) ?? null);
       bySession.set(id, {
         ...row,
         extensions: asRecords(extensions.data).filter((item) => stringValue(item.session_id) === id),
         playerChanges: asRecords(changes.data).filter((item) => stringValue(item.session_id) === id),
         pauseIntervals: asRecords(pauses.data).filter((item) => stringValue(item.session_id) === id),
+        sessionBill: bill,
+        pendingFoodBill: pending,
+        hasUnbilledFood: !bill && (unbilledFoodSet.has(id) || pending?.status === 'PENDING_PRICE_APPROVAL'),
       });
     }
     const records = [

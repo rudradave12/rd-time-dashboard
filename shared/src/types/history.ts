@@ -42,6 +42,9 @@ export interface HistoryRecord {
   playerChanges: SessionPlayerChangeRecord[];
   pauseIntervals: SessionPauseIntervalRecord[];
   transfers?: SessionTransferRecord[];
+  sessionBill?: import('./sessionBilling.js').SessionBill | null;
+  pendingFoodBill?: import('./sessionBilling.js').SessionPendingFoodBill | null;
+  hasUnbilledFood?: boolean;
 }
 
 export interface HistoryGroupItem {

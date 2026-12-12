@@ -282,6 +282,11 @@ async function buildBookingHarness() {
             updatedAt: legacyStart.toISOString(),
           });
 
+          let configuredBookingFoodIds = [];
+          window.__qaSetConfiguredBookingFoodIds = (ids) => {
+            configuredBookingFoodIds = Array.isArray(ids) ? [...ids] : [];
+          };
+
           export const supabase = {
             realtime: { setAuth: async () => {} },
             channel() {
@@ -307,6 +312,10 @@ async function buildBookingHarness() {
                   },
                   error: null,
                 };
+              }
+
+              if (name === 'rd_get_configured_booking_food_ids') {
+                return { data: [...configuredBookingFoodIds], error: null };
               }
 
               if (name === 'rd_booking_json') {
@@ -608,6 +617,31 @@ async function main() {
     `);
     console.log('  [BROWSER BOOT]', bootState);
 
+    await runTest('NewBookingView disables unconfigured booking food (Price Pending) before prices are set, then enables all configured food cleanly', async () => {
+      const unpricedState = await cdp.eval(`
+        const cards = Array.from(document.querySelectorAll('[data-food-item-id]'));
+        const allDisabled = cards.length === 10 && cards.every((c) => c.querySelector('.booking-food-item-toggle')?.disabled === true);
+        const showsPricePending = (document.querySelector('.booking-food-section')?.textContent || '').includes('Price Pending');
+        window.__qaSetConfiguredBookingFoodIds([
+          'maggi', 'chinese_bhel', 'sweet_corn', 'kulhad_pizza', 'pasta',
+          'masala_khakhra', 'cold_coffee', 'hot_coffee', 'cupcake', 'milkshakes'
+        ]);
+        document.getElementById('qa-nav-bookings').click();
+        await new Promise((r) => setTimeout(r, 100));
+        document.getElementById('qa-nav-new-booking').click();
+        for (let i = 0; i < 30; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          const m = document.querySelector('[data-food-item-id="maggi"] .booking-food-item-toggle');
+          if (m && !m.disabled) break;
+        }
+        const enabledAfter = document.querySelector('[data-food-item-id="maggi"] .booking-food-item-toggle')?.disabled === false;
+        return { allDisabled, showsPricePending, enabledAfter };
+      `);
+      assert.equal(unpricedState.allDisabled, true, 'All 10 items must be disabled when unconfigured');
+      assert.equal(unpricedState.showsPricePending, true, 'Unconfigured items must show Price Pending');
+      assert.equal(unpricedState.enabledAfter, true, 'Configured items must become interactive once priced');
+    });
+
     await runTest('NewBookingView ADVANCED mode enforces explicit payment status, validates negative amount, selects multiple food items (qty-only), and prints confirmation ticket', async () => {
       const outcome = await cdp.eval(`
         const setReactInput = (el, val) => {
@@ -675,9 +709,9 @@ async function main() {
           if (!document.querySelector('.booking-payment-error')) break;
         }
         document.querySelector('.booking-confirm-button').click();
-        for (let i = 0; i < 25; i++) {
-          await new Promise((r) => setTimeout(r, 80));
-          if (document.body.textContent.includes('Booking Confirmed!') || document.querySelector('.booking-error-banner')) break;
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => setTimeout(r, 60));
+          if (document.querySelector('.booking-confirmation-dialog')) break;
         }
 
         const confirmedModalText = document.querySelector('.booking-confirmation-dialog')?.textContent || '';
@@ -867,17 +901,21 @@ async function main() {
 
           // Switch to BookingsView and check EditBookingModal viewport bounds
           document.getElementById('qa-nav-bookings').click();
-          for (let i = 0; i < 20; i++) {
-            await new Promise((r) => setTimeout(r, 50));
-            if (document.querySelectorAll('.bookings-board-row').length > 0) break;
+          for (let i = 0; i < 40; i++) {
+            await new Promise((r) => setTimeout(r, 60));
+            const hasRohan = Array.from(document.querySelectorAll('.bookings-board-row')).some((r) => r.textContent?.includes('Rohan'));
+            if (hasRohan) break;
           }
           const row = Array.from(document.querySelectorAll('.bookings-board-row')).find((r) => r.textContent?.includes('Rohan'))
             || document.querySelector('.bookings-board-row');
-          if (!document.querySelector('.bookings-expanded-panel') && row) {
+          if (row) {
+            row.scrollIntoView({ block: 'center' });
+          }
+          if (!document.querySelector('.bookings-expanded-panel button') && row) {
             row.click();
-            for (let j = 0; j < 15; j++) {
+            for (let j = 0; j < 35; j++) {
               await new Promise((r) => setTimeout(r, 60));
-              if (document.querySelector('.bookings-expanded-panel button')) break;
+              if (Array.from(document.querySelectorAll('.bookings-expanded-panel button')).some((b) => b.textContent?.includes('EDIT'))) break;
             }
           }
           const editBtn = Array.from(document.querySelectorAll('.bookings-expanded-panel button')).find((b) => b.textContent?.includes('EDIT'));
@@ -939,7 +977,11 @@ async function main() {
 
         const editBtn = [...document.querySelectorAll('.bookings-expanded-panel button')].find((b) => b.textContent?.includes('Edit Details'));
         editBtn.click();
-        await new Promise((r) => setTimeout(r, 140));
+        for (let i = 0; i < 30; i++) {
+          await new Promise((r) => setTimeout(r, 40));
+          const cBtn = document.querySelector('.booking-edit-sheet [data-food-item-id="cupcake"] .booking-food-item-toggle');
+          if (cBtn && !cBtn.disabled) break;
+        }
 
         const editSheet = document.querySelector('.booking-edit-sheet');
         editSheet.querySelector('[data-food-item-id="maggi"] button[aria-label*="Remove"]')?.click();
@@ -957,7 +999,15 @@ async function main() {
         await new Promise((r) => setTimeout(r, 50));
 
         document.getElementById('btn-save-edit-booking').click();
-        await new Promise((r) => setTimeout(r, 200));
+        for (let i = 0; i < 50; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          if (!document.querySelector('.booking-edit-sheet')) break;
+        }
+        for (let i = 0; i < 30; i++) {
+          const panel = document.querySelector('.bookings-expanded-panel')?.textContent || '';
+          if (panel.includes('Cupcake') && panel.includes('Paid')) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
 
         const expandedText = document.querySelector('.bookings-expanded-panel')?.textContent || '';
         const printBtn = [...document.querySelectorAll('.bookings-expanded-panel button')].find((b) => b.textContent?.includes('Print'));

@@ -1,0 +1,456 @@
+import {
+  SESSION_FOOD_MENU,
+  getOperatingMidnightMs,
+  type BookingFoodSelection,
+  type ConsolidatedSessionFoodLine,
+  type ConsolidatedSessionFoodSummary,
+  type GameSession,
+  type HistoryRecord,
+  type SessionFoodCatalogItem,
+  type SessionFoodCategory,
+  type SessionFoodOrder,
+  type SessionFoodOrderLineInput,
+} from '@rd-dashboard/shared';
+
+const MAX_FOOD_QUANTITY = 999;
+const MAX_GAMEPLAY_INR = 10_000_000;
+
+const CATEGORY_SORT_ORDER: Readonly<Record<SessionFoodCategory, number>> = {
+  quick_bites: 1,
+  beverages: 2,
+  desserts: 3,
+};
+
+export class SessionBillingValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionBillingValidationError';
+  }
+}
+
+export function formatSessionPlayedDuration(totalSeconds: number): string {
+  const safeSeconds = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const seconds = safeSeconds % 60;
+
+  if (hours > 0 && minutes > 0) {
+    return `${hours}h ${minutes}m`;
+  }
+  if (hours > 0) {
+    return `${hours}h`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m`;
+  }
+  return `${seconds}s`;
+}
+
+/**
+ * Computes authoritative actual playing duration using the session's real start,
+ * active/pause state, final/closing boundary (11:30 PM IST cap), and accumulated
+ * pause intervals. Never substitutes scheduled booking duration.
+ */
+export function calculateAuthoritativePlayedSeconds(
+  session: Pick<
+    GameSession,
+    | 'actualStartTime'
+    | 'startTime'
+    | 'finalEndTime'
+    | 'status'
+    | 'isPaused'
+    | 'currentPauseStart'
+    | 'totalPauseSeconds'
+  >,
+  nowMs: number = Date.now(),
+): number {
+  const actualStartIso = session.actualStartTime || session.startTime;
+  const actualStartMs = new Date(actualStartIso).getTime();
+  if (!Number.isFinite(actualStartMs)) return 0;
+
+  const closingBoundaryMs = getOperatingMidnightMs(actualStartMs);
+  let effectiveEndMs: number;
+
+  if (session.finalEndTime) {
+    const parsedFinal = new Date(session.finalEndTime).getTime();
+    effectiveEndMs = Number.isFinite(parsedFinal)
+      ? Math.min(parsedFinal, closingBoundaryMs)
+      : Math.min(nowMs, closingBoundaryMs);
+  } else if (session.isPaused || session.status === 'paused') {
+    const pauseStartMs = session.currentPauseStart ? new Date(session.currentPauseStart).getTime() : nowMs;
+    effectiveEndMs = Number.isFinite(pauseStartMs)
+      ? Math.min(pauseStartMs, closingBoundaryMs)
+      : Math.min(nowMs, closingBoundaryMs);
+  } else {
+    effectiveEndMs = Math.min(nowMs, closingBoundaryMs);
+  }
+
+  const totalWallSeconds = Math.max(0, Math.floor((effectiveEndMs - actualStartMs) / 1000));
+  const pausedSeconds = Math.max(0, Math.floor(session.totalPauseSeconds || 0));
+  return Math.max(0, totalWallSeconds - pausedSeconds);
+}
+
+/**
+ * Strictly parses manually entered gameplay amount:
+ * - Blank / whitespace -> INVALID (never silently coerced to zero!)
+ * - Explicit "0" -> valid (0 INR)
+ * - Negative / decimal / non-numeric -> INVALID
+ */
+export function parseSessionGameplayAmountInput(
+  rawInput: string | number | null | undefined,
+): { readonly valid: true; readonly amountInr: number } | { readonly valid: false; readonly error: string } {
+  if (rawInput === null || rawInput === undefined) {
+    return { valid: false, error: 'Gameplay amount is required. Enter a whole-rupee INR amount (or 0 explicitly).' };
+  }
+
+  if (typeof rawInput === 'number') {
+    if (!Number.isFinite(rawInput) || !Number.isInteger(rawInput)) {
+      return { valid: false, error: 'Gameplay amount must be a whole integer INR amount.' };
+    }
+    if (rawInput < 0) {
+      return { valid: false, error: 'Gameplay amount cannot be negative.' };
+    }
+    if (rawInput > MAX_GAMEPLAY_INR) {
+      return { valid: false, error: `Gameplay amount cannot exceed ₹${MAX_GAMEPLAY_INR.toLocaleString('en-IN')}.` };
+    }
+    return { valid: true, amountInr: rawInput };
+  }
+
+  const trimmed = rawInput.trim();
+  if (trimmed.length === 0) {
+    return { valid: false, error: 'Gameplay amount is required. Enter an explicit integer INR amount.' };
+  }
+  if (trimmed.startsWith('-')) {
+    return { valid: false, error: 'Gameplay amount cannot be negative.' };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return { valid: false, error: 'Enter a valid whole-rupee INR gameplay amount (digits only).' };
+  }
+
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_GAMEPLAY_INR) {
+    return { valid: false, error: `Gameplay amount must be between ₹0 and ₹${MAX_GAMEPLAY_INR.toLocaleString('en-IN')}.` };
+  }
+
+  return { valid: true, amountInr: parsed };
+}
+
+export function validateSessionFoodSaveItems(
+  rawItems: readonly SessionFoodOrderLineInput[],
+  catalog: readonly SessionFoodCatalogItem[] = SESSION_FOOD_MENU,
+): readonly SessionFoodOrderLineInput[] {
+  if (!Array.isArray(rawItems)) {
+    throw new SessionBillingValidationError('Session food items must be an array.');
+  }
+  const byId = new Map(catalog.map((item) => [item.id, item]));
+  const deduped = new Map<string, number>();
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') {
+      throw new SessionBillingValidationError('Each food item entry must be an object.');
+    }
+    const foodItemId = typeof raw.foodItemId === 'string' ? raw.foodItemId.trim().toLowerCase() : '';
+    if (!foodItemId) {
+      throw new SessionBillingValidationError('Food item ID is required.');
+    }
+    const entry = byId.get(foodItemId);
+    if (!entry) {
+      throw new SessionBillingValidationError(`Unknown food catalog item: ${foodItemId}.`);
+    }
+    if (!entry.isActive) {
+      throw new SessionBillingValidationError(`Food item "${entry.name}" is currently inactive.`);
+    }
+    const qty = Number(raw.quantity);
+    if (!Number.isInteger(qty) || qty < 1 || qty > MAX_FOOD_QUANTITY) {
+      throw new SessionBillingValidationError(
+        `Quantity for ${entry.name} must be a whole integer between 1 and ${MAX_FOOD_QUANTITY}.`,
+      );
+    }
+    deduped.set(entry.id, (deduped.get(entry.id) ?? 0) + qty);
+  }
+
+  return Array.from(deduped.entries()).map(([foodItemId, quantity]) => ({
+    foodItemId,
+    quantity,
+  }));
+}
+
+export interface ConsolidateSessionFoodInput {
+  readonly sessionId: string;
+  readonly bookingId?: string | null;
+  readonly bookingGroupId?: string | null;
+  readonly bookingFoodAlreadyClaimedByBillNumber?: string | null;
+  readonly bookingFoodItems?: readonly (BookingFoodSelection | { itemId?: string; item_id?: string; name?: string; quantity?: unknown })[];
+  readonly sessionFoodOrders?: readonly SessionFoodOrder[];
+  readonly catalog?: readonly SessionFoodCatalogItem[];
+}
+
+/**
+ * Consolidates originating Advanced Booking food (unless already claimed on a
+ * sibling session in the same multi-setup group) with live session food orders
+ * using stable food item IDs, never silently dropping unknown items or coercing
+ * unconfigured/inactive prices to zero.
+ */
+export function consolidateSessionFoodItems(
+  input: ConsolidateSessionFoodInput,
+): ConsolidatedSessionFoodSummary {
+  const catalog = input.catalog ?? SESSION_FOOD_MENU;
+  const catalogById = new Map<string, SessionFoodCatalogItem>(
+    catalog.map((entry) => [entry.id.trim().toLowerCase(), entry]),
+  );
+
+  interface Bucket {
+    foodItemId: string;
+    fallbackName: string;
+    fallbackCategory: SessionFoodCategory;
+    fallbackCategoryLabel: string;
+    bookingQuantity: number;
+    sessionQuantity: number;
+    sourceBookingId: string | null;
+    sourceSessionOrderIds: string[];
+    invalidQtyError: string | null;
+  }
+
+  const buckets = new Map<string, Bucket>();
+  const ensureBucket = (
+    foodItemId: string,
+    fallbackName: string,
+    fallbackCategory: SessionFoodCategory = 'quick_bites',
+    fallbackCategoryLabel = 'Quick Bites',
+  ): Bucket => {
+    const existing = buckets.get(foodItemId);
+    if (existing) return existing;
+    const created: Bucket = {
+      foodItemId,
+      fallbackName,
+      fallbackCategory,
+      fallbackCategoryLabel,
+      bookingQuantity: 0,
+      sessionQuantity: 0,
+      sourceBookingId: null,
+      sourceSessionOrderIds: [],
+      invalidQtyError: null,
+    };
+    buckets.set(foodItemId, created);
+    return created;
+  };
+
+  const claimedBySibling = Boolean(input.bookingFoodAlreadyClaimedByBillNumber);
+  if (!claimedBySibling && Array.isArray(input.bookingFoodItems)) {
+    for (const rawBookingFood of input.bookingFoodItems) {
+      if (!rawBookingFood || typeof rawBookingFood !== 'object') continue;
+      const rec = rawBookingFood as Record<string, unknown>;
+      const rawId = typeof rec.itemId === 'string'
+        ? rec.itemId.trim().toLowerCase()
+        : typeof rec.item_id === 'string'
+          ? rec.item_id.trim().toLowerCase()
+          : '';
+      const rawName = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : rawId || 'Unknown item';
+      if (!rawId) continue;
+
+      const qty = Number(rec.quantity);
+      const bucket = ensureBucket(rawId, rawName);
+      if (!Number.isInteger(qty) || qty < 1 || qty > MAX_FOOD_QUANTITY) {
+        bucket.invalidQtyError = `Invalid booking food quantity for "${rawName}".`;
+        continue;
+      }
+      bucket.bookingQuantity += qty;
+      bucket.sourceBookingId = input.bookingId ?? null;
+    }
+  }
+
+  if (Array.isArray(input.sessionFoodOrders)) {
+    for (const order of input.sessionFoodOrders) {
+      if (!order) continue;
+      const foodId = String(order.foodItemId || '').trim().toLowerCase();
+      if (!foodId) continue;
+      const bucket = ensureBucket(
+        foodId,
+        order.foodName || foodId,
+        order.category || 'quick_bites',
+        order.categoryLabel || 'Quick Bites',
+      );
+      if (!Number.isInteger(order.quantity) || order.quantity < 1 || order.quantity > MAX_FOOD_QUANTITY) {
+        bucket.invalidQtyError = `Invalid session food quantity for "${order.foodName || foodId}".`;
+        continue;
+      }
+      bucket.sessionQuantity += order.quantity;
+      if (order.id && !bucket.sourceSessionOrderIds.includes(order.id)) {
+        bucket.sourceSessionOrderIds.push(order.id);
+      }
+    }
+  }
+
+  const lines: ConsolidatedSessionFoodLine[] = [];
+  const blockingIssues: string[] = [];
+  let foodSubtotalInr = 0;
+
+  const sortedBuckets = Array.from(buckets.values()).sort((a, b) => {
+    const catA = catalogById.get(a.foodItemId);
+    const catB = catalogById.get(b.foodItemId);
+    if (catA && catB) return catA.sortOrder - catB.sortOrder;
+    if (catA) return -1;
+    if (catB) return 1;
+    const grpDiff = (CATEGORY_SORT_ORDER[a.fallbackCategory] ?? 99) - (CATEGORY_SORT_ORDER[b.fallbackCategory] ?? 99);
+    if (grpDiff !== 0) return grpDiff;
+    return a.fallbackName.localeCompare(b.fallbackName);
+  });
+
+  for (const bucket of sortedBuckets) {
+    const catalogEntry = catalogById.get(bucket.foodItemId);
+    const totalQuantity = bucket.bookingQuantity + bucket.sessionQuantity;
+    const foodName = catalogEntry?.name || bucket.fallbackName;
+    const category = catalogEntry?.category || bucket.fallbackCategory;
+    const categoryLabel = catalogEntry?.categoryLabel || bucket.fallbackCategoryLabel;
+    const isActive = Boolean(catalogEntry?.isActive);
+    const rawPrice = catalogEntry?.priceInr ?? null;
+    const isPriceConfigured =
+      isActive && rawPrice !== null && Number.isInteger(rawPrice) && rawPrice > 0;
+
+    let issueReason: string | null = bucket.invalidQtyError;
+    if (!issueReason && !catalogEntry) {
+      issueReason = `Unknown food item "${foodName}" (${bucket.foodItemId}) cannot be resolved in approved menu.`;
+    } else if (!issueReason && !isActive) {
+      issueReason = `Food item "${foodName}" is inactive and cannot be finalized.`;
+    } else if (!issueReason && !isPriceConfigured) {
+      issueReason = `Price not configured for "${foodName}". Configure price before ending session.`;
+    }
+
+    if (issueReason) {
+      blockingIssues.push(issueReason);
+    }
+
+    const lineTotalInr =
+      isPriceConfigured && rawPrice !== null && !bucket.invalidQtyError
+        ? rawPrice * totalQuantity
+        : null;
+
+    if (lineTotalInr !== null) {
+      foodSubtotalInr += lineTotalInr;
+    }
+
+    lines.push({
+      foodItemId: bucket.foodItemId,
+      foodName,
+      category,
+      categoryLabel,
+      bookingQuantity: bucket.bookingQuantity,
+      sessionQuantity: bucket.sessionQuantity,
+      quantity: totalQuantity,
+      unitPriceInr: isPriceConfigured ? rawPrice : null,
+      lineTotalInr,
+      isActive,
+      isPriceConfigured,
+      issueReason,
+      sourceBookingId: bucket.sourceBookingId,
+      sourceSessionOrderIds: bucket.sourceSessionOrderIds,
+    });
+  }
+
+  return {
+    sessionId: input.sessionId,
+    bookingId: input.bookingId ?? null,
+    bookingGroupId: input.bookingGroupId ?? null,
+    bookingFoodAlreadyClaimedByBillNumber: input.bookingFoodAlreadyClaimedByBillNumber ?? null,
+    lines,
+    hasFood: lines.length > 0,
+    foodSubtotalInr,
+    canFinalize: lines.length > 0 && blockingIssues.length === 0,
+    blockingIssues,
+  };
+}
+
+export function calculateSessionFinalBillPreview(
+  summary: ConsolidatedSessionFoodSummary,
+  rawGameplayInput: string | number | null | undefined,
+):
+  | {
+      readonly valid: true;
+      readonly gameplayAmountInr: number;
+      readonly foodSubtotalInr: number;
+      readonly finalTotalInr: number;
+    }
+  | {
+      readonly valid: false;
+      readonly error: string;
+      readonly foodSubtotalInr: number;
+    } {
+  if (!summary.hasFood) {
+    return {
+      valid: false,
+      error: 'No food items exist for this session. Standard End Session flow applies.',
+      foodSubtotalInr: 0,
+    };
+  }
+  if (!summary.canFinalize) {
+    return {
+      valid: false,
+      error: summary.blockingIssues[0] || 'Configure all food item prices before finalizing.',
+      foodSubtotalInr: summary.foodSubtotalInr,
+    };
+  }
+
+  const parsedGameplay = parseSessionGameplayAmountInput(rawGameplayInput);
+  if (!parsedGameplay.valid) {
+    return {
+      valid: false,
+      error: parsedGameplay.error,
+      foodSubtotalInr: summary.foodSubtotalInr,
+    };
+  }
+
+  return {
+    valid: true,
+    gameplayAmountInr: parsedGameplay.amountInr,
+    foodSubtotalInr: summary.foodSubtotalInr,
+    finalTotalInr: parsedGameplay.amountInr + summary.foodSubtotalInr,
+  };
+}
+
+/**
+ * Reconstructs a read-compatible GameSession view from an archived HistoryRecord
+ * so an auto-closed session with unbilled food can be finalized via EndConfirmModal
+ * using its recorded actual play window.
+ */
+export function historyRecordToBillingSession(record: HistoryRecord): GameSession {
+  return {
+    id: record.sessionId || record.id,
+    stationId: record.stationId,
+    stationName: record.stationName,
+    stationLabel: record.stationLabel || '',
+    setupTypeId: record.setupTypeId,
+    setupTitle: record.setupTitle,
+    platform: record.platform,
+    playerCount: record.playerCount,
+    initialPlayerCount: record.initialPlayerCount,
+    actualStartTime: record.actualStartTime,
+    startTime: record.startTime,
+    endTime: record.endTime,
+    plannedDurationMinutes: record.plannedDurationMinutes,
+    durationMinutes: record.durationMinutes,
+    mode: record.mode === 'OPEN_TIMER' ? 'OPEN_TIMER' : 'FIXED',
+    currentEndTime: record.endTime,
+    finalEndTime: record.finalEndTime || record.completedAt,
+    isPaused: false,
+    currentPauseStart: null,
+    totalPauseSeconds: record.totalPauseSeconds,
+    status: record.status === 'CANCELLED' ? 'cancelled' : 'completed',
+    customerName: record.customerName,
+    customerPhone: record.customerPhone ?? undefined,
+    startMethod: record.startMethod,
+    bookingId: record.bookingId ?? null,
+    groupId: record.groupId ?? null,
+    extensions: record.extensions || [],
+    playerChanges: record.playerChanges || [],
+    pauseIntervals: record.pauseIntervals || [],
+    transfers: record.transfers,
+    tokenNumber: record.tokenNumber,
+    tokenDisplay: record.tokenDisplay,
+    businessDate: record.businessDate,
+    sessionBill: record.sessionBill ?? null,
+    pendingFoodBill: record.pendingFoodBill ?? null,
+    hasUnbilledFood: record.hasUnbilledFood,
+    createdAt: record.actualStartTime || record.startTime,
+    updatedAt: record.completedAt,
+  };
+}

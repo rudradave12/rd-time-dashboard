@@ -6,20 +6,33 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Eye,
   Gamepad2,
   Layers,
   Phone,
+  Printer,
+  Receipt,
   Timer,
   Users,
 } from 'lucide-react';
-import { HistoryGroupItem, HistoryRecord } from '@rd-dashboard/shared';
+import { HistoryGroupItem, HistoryRecord, SessionBill, type GameSession } from '@rd-dashboard/shared';
 import { formatClockTime12, formatDurationCompact } from '../../utils/timeFormat.js';
+import { manualPrintSessionBill } from '../../services/sessionBillingApi.ts';
+import { historyRecordToBillingSession } from '../../utils/sessionBilling.ts';
+import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
+import {
+  formatPrintStatusLabel,
+  getPrintStatusClass,
+  SessionBillReceiptModal,
+} from '../session/SessionBillReceiptModal.tsx';
+import '../../styles/session-billing.css';
 
 interface HistoryTableProps {
   groups: HistoryGroupItem[];
   records?: HistoryRecord[];
   onSelectRecord?: (record: HistoryRecord) => void;
   onResetFilters?: () => void;
+  onBillUpdated?: () => void;
 }
 
 function formatTime(iso?: string): string {
@@ -30,9 +43,55 @@ function formatDuration(seconds: number): string {
   return formatDurationCompact(Math.round(seconds / 60));
 }
 
-export function HistoryTable({ groups, onResetFilters }: HistoryTableProps) {
+function formatBillCreatedTimestamp(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryTableProps) {
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [expandedChildIds, setExpandedChildIds] = useState<Record<string, boolean>>({});
+  const [viewingBill, setViewingBill] = useState<SessionBill | null>(null);
+  const [printingBillId, setPrintingBillId] = useState<string | null>(null);
+  const [billFeedbackById, setBillFeedbackById] = useState<Record<string, string>>({});
+  const [recoverySession, setRecoverySession] = useState<GameSession | null>(null);
+  const [recoveryReceiptOutcome, setRecoveryReceiptOutcome] = useState<{
+    bill: SessionBill;
+    errorMessage?: string | null;
+  } | null>(null);
+
+  const handleManualPrintFromHistory = async (bill: SessionBill) => {
+    if (printingBillId) return;
+    setPrintingBillId(bill.id);
+    try {
+      const isReprint = bill.printStatus === 'PRINTED' || bill.printAttempts > 0;
+      const outcome = await manualPrintSessionBill(bill, { isReprint });
+      setBillFeedbackById((prev) => ({
+        ...prev,
+        [bill.id]:
+          outcome.printStatus === 'PRINTED'
+            ? `Printed directly (${outcome.printedAtDisplay}).`
+            : outcome.errorMessage || `Print status: ${formatPrintStatusLabel(outcome.printStatus)}`,
+      }));
+      onBillUpdated?.();
+    } catch (err: any) {
+      setBillFeedbackById((prev) => ({
+        ...prev,
+        [bill.id]: err?.message || 'Failed to print session bill.',
+      }));
+    } finally {
+      setPrintingBillId(null);
+    }
+  };
 
   const toggleGroup = (id: string) => {
     setExpandedGroupIds((previous) => ({ ...previous, [id]: !previous[id] }));
@@ -83,6 +142,13 @@ export function HistoryTable({ groups, onResetFilters }: HistoryTableProps) {
         {groups.map((group) => {
           const isExpanded = Boolean(expandedGroupIds[group.id]);
           const isCompleted = group.status === 'COMPLETED';
+          const groupBills = group.records
+            .map((r) => r.sessionBill)
+            .filter((b): b is SessionBill => Boolean(b));
+          const unbilledFoodCount = group.records.filter(
+            (r) => r.status === 'COMPLETED' && !r.sessionBill && (r.hasUnbilledFood || r.pendingFoodBill?.status === 'PENDING_PRICE_APPROVAL'),
+          ).length;
+          const singleBill = groupBills.length === 1 ? groupBills[0] : null;
 
           return (
             <article
@@ -123,6 +189,25 @@ export function HistoryTable({ groups, onResetFilters }: HistoryTableProps) {
                     {group.records.length > 1 && (
                       <span className="history-multi-setup-tag">
                         Multi-setup ({group.records.length})
+                      </span>
+                    )}
+                    {singleBill ? (
+                      <>
+                        <span className="session-source-chip">
+                          {singleBill.billNumber} • ₹{singleBill.finalTotalInr}
+                        </span>
+                        <span className={`session-bill-print-badge ${getPrintStatusClass(singleBill.printStatus)}`}>
+                          {formatPrintStatusLabel(singleBill.printStatus)}
+                        </span>
+                      </>
+                    ) : groupBills.length > 1 ? (
+                      <span className="session-source-chip">
+                        {groupBills.length} Session Bills
+                      </span>
+                    ) : null}
+                    {unbilledFoodCount > 0 && (
+                      <span className="session-bill-print-badge is-print-failed">
+                        {unbilledFoodCount > 1 ? `${unbilledFoodCount} UNBILLED FOOD` : 'UNBILLED FOOD'}
                       </span>
                     )}
                   </div>
@@ -254,6 +339,26 @@ export function HistoryTable({ groups, onResetFilters }: HistoryTableProps) {
                               </span>
                             </div>
 
+                            {child.sessionBill ? (
+                              <div className="history-child-meta-chip">
+                                <Receipt size={12} />
+                                <span>
+                                  {child.sessionBill.billNumber} • ₹{child.sessionBill.finalTotalInr}
+                                </span>
+                                <span className={`session-bill-print-badge ${getPrintStatusClass(child.sessionBill.printStatus)}`}>
+                                  {formatPrintStatusLabel(child.sessionBill.printStatus)}
+                                </span>
+                              </div>
+                            ) : childCompleted && child.pendingFoodBill?.status === 'PENDING_PRICE_APPROVAL' ? (
+                              <span className="session-bill-print-badge is-not-printed">
+                                AWAITING PRICE APPROVAL
+                              </span>
+                            ) : childCompleted && child.hasUnbilledFood ? (
+                              <span className="session-bill-print-badge is-print-failed">
+                                UNBILLED FOOD
+                              </span>
+                            ) : null}
+
                             <span
                               className={`history-child-status-badge ${childCompleted ? 'is-completed' : 'is-cancelled'}`}
                             >
@@ -351,6 +456,156 @@ export function HistoryTable({ groups, onResetFilters }: HistoryTableProps) {
                                   </dd>
                                 </div>
                               </div>
+
+                              {child.sessionBill && (() => {
+                                const bill = child.sessionBill;
+                                const isReprint = bill.printStatus === 'PRINTED' || bill.printAttempts > 0;
+                                const isPrinting = printingBillId === bill.id;
+                                const feedback = billFeedbackById[bill.id];
+
+                                return (
+                                  <div className="history-session-bill-card" data-history-bill-id={bill.billNumber}>
+                                    <div className="history-session-bill-head">
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                        <Receipt size={15} color="var(--accent-cyan)" />
+                                        <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.92rem' }}>
+                                          Session Bill: {bill.billNumber}
+                                        </strong>
+                                        {(bill.tokenDisplay || child.tokenDisplay) && (
+                                          <span className="session-source-chip">
+                                            {bill.tokenDisplay || child.tokenDisplay}
+                                          </span>
+                                        )}
+                                        <span className={`session-bill-print-badge ${getPrintStatusClass(bill.printStatus)}`}>
+                                          {formatPrintStatusLabel(bill.printStatus)}
+                                        </span>
+                                      </div>
+
+                                      <div className="history-session-bill-actions">
+                                        <button
+                                          id={`btn-history-view-bill-${bill.billNumber}`}
+                                          type="button"
+                                          className="btn btn-secondary compact"
+                                          onClick={() => setViewingBill(bill)}
+                                        >
+                                          <Eye size={13} />
+                                          <span>VIEW BILL</span>
+                                        </button>
+                                        <button
+                                          id={`btn-history-print-bill-${bill.billNumber}`}
+                                          type="button"
+                                          className="btn btn-action-primary compact"
+                                          disabled={isPrinting}
+                                          onClick={() => void handleManualPrintFromHistory(bill)}
+                                        >
+                                          <Printer size={13} />
+                                          <span>{isPrinting ? 'Printing...' : isReprint ? 'REPRINT BILL' : 'PRINT BILL'}</span>
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <div className="history-record-detail-grid">
+                                      <div className="history-detail-item">
+                                        <dt>Setup Snapshot</dt>
+                                        <dd>
+                                          <strong>{bill.setupNameSnapshot}</strong>
+                                          <small>Duration played: {bill.actualDurationDisplay}</small>
+                                        </dd>
+                                      </div>
+                                      <div className="history-detail-item">
+                                        <dt>Original Bill Date &amp; Time</dt>
+                                        <dd>
+                                          <strong>{formatBillCreatedTimestamp(bill.createdAtIso)}</strong>
+                                          <small>Immutable creation timestamp</small>
+                                        </dd>
+                                      </div>
+                                      <div className="history-detail-item">
+                                        <dt>Food Subtotal</dt>
+                                        <dd>
+                                          <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{bill.foodSubtotalInr}</strong>
+                                          <small>{bill.items.length} consolidated {bill.items.length === 1 ? 'item' : 'items'}</small>
+                                        </dd>
+                                      </div>
+                                      <div className="history-detail-item">
+                                        <dt>Gameplay Amount</dt>
+                                        <dd>
+                                          <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{bill.gameplayAmountInr}</strong>
+                                          <small>Final Total: <strong style={{ color: 'var(--accent-emerald)' }}>₹{bill.finalTotalInr}</strong></small>
+                                        </dd>
+                                      </div>
+                                    </div>
+
+                                    {bill.items.length > 0 && (
+                                      <table className="session-final-food-table">
+                                        <thead>
+                                          <tr>
+                                            <th>Consolidated Food</th>
+                                            <th className="num">Qty</th>
+                                            <th className="num">Rate</th>
+                                            <th className="num">Line Total</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          {bill.items.map((item) => (
+                                            <tr key={item.id}>
+                                              <td>{item.foodNameSnapshot}</td>
+                                              <td className="num">{item.quantity}</td>
+                                              <td className="num">₹{item.unitPriceSnapshotInr}</td>
+                                              <td className="num">₹{item.lineTotalInr}</td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    )}
+
+                                    {(feedback || bill.lastPrintError) && (
+                                      <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                                        {feedback || bill.lastPrintError}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+
+                              {!child.sessionBill && childCompleted && (child.hasUnbilledFood || child.pendingFoodBill?.status === 'PENDING_PRICE_APPROVAL') && (
+                                <div className="history-session-bill-card">
+                                  <div className="history-session-bill-head">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                      <AlertCircle size={15} color="var(--accent-amber)" />
+                                      <strong style={{ fontSize: '0.88rem' }}>
+                                        {child.pendingFoodBill
+                                          ? 'Pending Food Price Approval'
+                                          : 'Unbilled Food — Session Auto-Closed'}
+                                      </strong>
+                                      <span className={`session-bill-print-badge ${child.pendingFoodBill ? 'is-not-printed' : 'is-print-failed'}`}>
+                                        {child.pendingFoodBill ? 'AWAITING PRICE APPROVAL' : 'BILL PENDING'}
+                                      </span>
+                                    </div>
+                                    <div className="history-session-bill-actions">
+                                      <button
+                                        id={`btn-history-create-bill-${child.sessionId || child.id}`}
+                                        type="button"
+                                        className="btn btn-action-primary compact"
+                                        onClick={() => setRecoverySession(historyRecordToBillingSession(child))}
+                                      >
+                                        <Receipt size={13} />
+                                        <span>{child.pendingFoodBill ? 'CHECK PRICES & CREATE BILL' : 'CREATE FINAL BILL'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                                    {child.pendingFoodBill ? (
+                                      <>
+                                        Recorded Gameplay: <strong>₹{child.pendingFoodBill.gameplayAmountInr}</strong> • Preserved{' '}
+                                        {child.pendingFoodBill.preservedFoodLines.length}{' '}
+                                        {child.pendingFoodBill.preservedFoodLines.length === 1 ? 'item' : 'items'} awaiting approved food prices before final Session Bill issuance.
+                                      </>
+                                    ) : (
+                                      'Food ordered for this setup was preserved when the timer closed. Enter gameplay amount to generate the immutable Session Bill.'
+                                    )}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           )}
                         </article>
@@ -363,6 +618,39 @@ export function HistoryTable({ groups, onResetFilters }: HistoryTableProps) {
           );
         })}
       </div>
+
+      <SessionBillReceiptModal
+        bill={viewingBill || recoveryReceiptOutcome?.bill || null}
+        mode={recoveryReceiptOutcome ? 'POST_CLOSE' : 'HISTORY_VIEW'}
+        initialNotice={recoveryReceiptOutcome?.errorMessage}
+        onClose={() => {
+          setViewingBill(null);
+          setRecoveryReceiptOutcome(null);
+        }}
+        onBillUpdated={(updated) => {
+          if (recoveryReceiptOutcome) {
+            setRecoveryReceiptOutcome({ ...recoveryReceiptOutcome, bill: updated });
+          } else {
+            setViewingBill(updated);
+          }
+          onBillUpdated?.();
+        }}
+      />
+
+      {recoverySession && (
+        <EndConfirmModal
+          session={recoverySession}
+          onClose={() => setRecoverySession(null)}
+          onSuccess={() => {
+            setRecoverySession(null);
+            onBillUpdated?.();
+          }}
+          onFinalizedBill={(outcome) => {
+            setRecoveryReceiptOutcome(outcome);
+            onBillUpdated?.();
+          }}
+        />
+      )}
     </section>
   );
 }

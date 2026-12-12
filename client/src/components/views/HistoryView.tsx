@@ -93,6 +93,7 @@ export function HistoryView({ onNavigate }: HistoryViewProps) {
         groups={data?.groups || []}
         records={data?.records || []}
         onResetFilters={handleResetFilters}
+        onBillUpdated={refreshHistory}
       />
 
       {data && (

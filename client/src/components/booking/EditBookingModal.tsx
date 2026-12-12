@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Clock, AlertCircle, Layers } from 'lucide-react';
 import {
   BookingRecord,
   PhysicalStationInfo,
   DURATION_OPTIONS,
+  type BookingFoodItemId,
   type BookingFoodSelection,
   type BookingPaymentStatus,
 } from '@rd-dashboard/shared';
@@ -12,6 +13,7 @@ import {
   updateBookingApi,
   updateBookingGroupDetailsApi,
   fetchSetupsList,
+  fetchAvailableBookingFoodIds,
 } from '../../services/api.ts';
 import { BookingFoodSelector } from './BookingFoodSelector.tsx';
 import { BookingPaymentFields } from './BookingPaymentFields.tsx';
@@ -42,6 +44,9 @@ export function EditBookingModal({
   const [startTimeStr, setStartTimeStr] = useState<string>('');
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
   const [foodItems, setFoodItems] = useState<BookingFoodSelection[]>([]);
+  const [configuredFoodIds, setConfiguredFoodIds] = useState<ReadonlySet<BookingFoodItemId>>(
+    () => new Set<BookingFoodItemId>(),
+  );
   const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus | null>('UNPAID');
   const [paymentAmountInput, setPaymentAmountInput] = useState<string>('');
   const [stations, setStations] = useState<PhysicalStationInfo[]>([]);
@@ -72,10 +77,24 @@ export function EditBookingModal({
     const localIso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
     setStartTimeStr(localIso);
 
-    fetchSetupsList()
-      .then((data) => setStations(data))
+    Promise.all([
+      fetchSetupsList(),
+      fetchAvailableBookingFoodIds().catch(() => [] as string[]),
+    ])
+      .then(([data, foodIds]) => {
+        setStations(data);
+        setConfiguredFoodIds(new Set(foodIds as BookingFoodItemId[]));
+      })
       .catch(console.error);
   }, [booking]);
+
+  const initialLockedFoodQuantities = useMemo(() => {
+    const map = new Map<BookingFoodItemId, number>();
+    for (const item of normalizeBookingFoodSelections(booking?.foodItems)) {
+      map.set(item.itemId, item.quantity);
+    }
+    return map;
+  }, [booking?.foodItems]);
 
   if (!booking) return null;
 
@@ -98,6 +117,13 @@ export function EditBookingModal({
     if (!foodValidation.valid) {
       setError(foodValidation.error);
       return;
+    }
+    for (const entry of foodValidation.items) {
+      const prevQty = initialLockedFoodQuantities.get(entry.itemId) ?? 0;
+      if (!configuredFoodIds.has(entry.itemId) && entry.quantity > prevQty) {
+        setError(`Cannot add or increase "${entry.name}" until an approved price is configured.`);
+        return;
+      }
     }
 
     const paymentValidation = validateBookingPaymentInput({
@@ -285,6 +311,8 @@ export function EditBookingModal({
               value={foodItems}
               onChange={setFoodItems}
               disabled={isSubmitting}
+              enabledItemIds={configuredFoodIds}
+              initialLockedQuantities={initialLockedFoodQuantities}
               compact
             />
           </div>

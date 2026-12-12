@@ -1,0 +1,255 @@
+import { useState } from 'react';
+import { createPortal } from 'react-dom';
+import { CheckCircle2, Printer, Receipt, AlertTriangle, X } from 'lucide-react';
+import type { SessionBill } from '@rd-dashboard/shared';
+import { manualPrintSessionBill, type SessionBillPrintOutcome } from '../../services/sessionBillingApi.ts';
+import { formatSessionBillHtml } from '../../utils/sessionReceiptFormatter.ts';
+import '../../styles/session-billing.css';
+
+interface SessionBillReceiptModalProps {
+  bill: SessionBill | null;
+  mode?: 'POST_CLOSE' | 'HISTORY_VIEW';
+  initialNotice?: string | null;
+  onClose: () => void;
+  onBillUpdated?: (updated: SessionBill) => void;
+}
+
+export function formatPrintStatusLabel(status: SessionBill['printStatus']): string {
+  if (status === 'PRINTED') return 'PRINTED';
+  if (status === 'PRINT_FAILED') return 'PRINT FAILED';
+  return 'NOT PRINTED';
+}
+
+export function getPrintStatusClass(status: SessionBill['printStatus']): string {
+  if (status === 'PRINTED') return 'is-printed';
+  if (status === 'PRINT_FAILED') return 'is-print-failed';
+  return 'is-not-printed';
+}
+
+function formatBillCreatedIst(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function SessionBillReceiptModal({
+  bill,
+  mode = 'HISTORY_VIEW',
+  initialNotice = null,
+  onClose,
+  onBillUpdated,
+}: SessionBillReceiptModalProps) {
+  const [currentBill, setCurrentBill] = useState<SessionBill | null>(bill);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [printOutcome, setPrintOutcome] = useState<SessionBillPrintOutcome | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const activeBill = currentBill && bill && currentBill.id === bill.id ? currentBill : bill;
+  if (!activeBill) return null;
+
+  const isReprintAction = activeBill.printStatus === 'PRINTED' || activeBill.printAttempts > 0;
+  const actionLabel = isReprintAction ? 'REPRINT BILL' : 'PRINT BILL';
+  const previewHtml = formatSessionBillHtml(activeBill, {
+    isReprint: isReprintAction,
+    includeLogo: false,
+  });
+
+  const handleManualPrint = async () => {
+    if (isPrinting) return;
+    setIsPrinting(true);
+    setActionError(null);
+    try {
+      const outcome = await manualPrintSessionBill(activeBill, { isReprint: isReprintAction });
+      setCurrentBill(outcome.bill);
+      setPrintOutcome(outcome);
+      onBillUpdated?.(outcome.bill);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to print session bill.');
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+
+  return createPortal(
+    <div className="apple-sheet-backdrop" data-scroll-lock-overlay="true" onClick={onClose}>
+      <div
+        className="apple-sheet session-final-bill-sheet"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="apple-sheet-header" style={{ flexShrink: 0 }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span className="apple-sheet-eyebrow">
+                {mode === 'POST_CLOSE' ? 'SESSION CLOSED & BILLED' : 'SESSION BILL ARCHIVE'}
+              </span>
+              <span className={`session-bill-print-badge ${getPrintStatusClass(activeBill.printStatus)}`}>
+                {formatPrintStatusLabel(activeBill.printStatus)}
+              </span>
+            </div>
+            <h2 className="apple-sheet-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Receipt size={18} />
+              <span>{activeBill.billNumber}</span>
+              {activeBill.tokenDisplay && (
+                <span className="session-source-chip">{activeBill.tokenDisplay}</span>
+              )}
+            </h2>
+          </div>
+          <button type="button" className="apple-close-btn modal-close-btn" onClick={onClose} aria-label="Close session bill">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="apple-sheet-body" style={{ overflowY: 'auto', flex: 1 }}>
+          {initialNotice && (
+            <div className="session-food-notice-banner" style={{ marginBottom: '0.85rem' }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+              <span>{initialNotice}</span>
+            </div>
+          )}
+
+          {printOutcome && (
+            <div
+              className={printOutcome.printStatus === 'PRINTED' ? 'session-food-success-banner' : 'session-food-notice-banner'}
+              style={{ marginBottom: '0.85rem' }}
+            >
+              {printOutcome.printStatus === 'PRINTED' ? <CheckCircle2 size={16} /> : <Printer size={16} />}
+              <span>
+                {printOutcome.printStatus === 'PRINTED'
+                  ? `Printed directly on ${printOutcome.deviceName || 'thermal printer'} (${printOutcome.printedAtDisplay}).`
+                  : printOutcome.errorMessage || `Print status: ${formatPrintStatusLabel(printOutcome.printStatus)}`}
+              </span>
+            </div>
+          )}
+
+          {activeBill.lastPrintError && !printOutcome && (
+            <div className="session-food-notice-banner" style={{ marginBottom: '0.85rem' }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+              <span>{activeBill.lastPrintError}</span>
+            </div>
+          )}
+
+          {actionError && (
+            <div className="apple-error-banner" role="alert" style={{ marginBottom: '0.85rem' }}>
+              <span>{actionError}</span>
+            </div>
+          )}
+
+          <div className="booking-summary-card" style={{ marginBottom: '0.9rem' }}>
+            <div className="summary-card-row">
+              <span className="summary-card-label">Bill ID</span>
+              <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)' }}>{activeBill.billNumber}</span>
+            </div>
+            <div className="summary-card-row">
+              <span className="summary-card-label">Setup</span>
+              <span className="summary-card-value">{activeBill.setupNameSnapshot}</span>
+            </div>
+            <div className="summary-card-row">
+              <span className="summary-card-label">Customer</span>
+              <span className="summary-card-value">{activeBill.customerNameSnapshot}</span>
+            </div>
+            <div className="summary-card-row">
+              <span className="summary-card-label">Actual Playing Duration</span>
+              <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)' }}>{activeBill.actualDurationDisplay}</span>
+            </div>
+            <div className="summary-card-row">
+              <span className="summary-card-label">Bill Date &amp; Time</span>
+              <span className="summary-card-value">{formatBillCreatedIst(activeBill.createdAtIso)}</span>
+            </div>
+            <div className="summary-card-row">
+              <span className="summary-card-label">Food Subtotal</span>
+              <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)' }}>₹{activeBill.foodSubtotalInr}</span>
+            </div>
+            <div className="summary-card-row">
+              <span className="summary-card-label">Gameplay Amount</span>
+              <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)' }}>₹{activeBill.gameplayAmountInr}</span>
+            </div>
+            <div className="summary-card-row">
+              <span className="summary-card-label" style={{ fontWeight: 800, color: 'var(--text-primary)' }}>Final Total</span>
+              <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)', fontSize: '1.05rem', color: 'var(--accent-emerald)' }}>
+                ₹{activeBill.finalTotalInr}
+              </span>
+            </div>
+          </div>
+
+          <div style={{ marginBottom: '0.9rem' }}>
+            <div className="session-food-context-label" style={{ marginBottom: '0.45rem' }}>
+              Consolidated Food Items
+            </div>
+            <table className="session-final-food-table">
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th className="num">Qty</th>
+                  <th className="num">Rate</th>
+                  <th className="num">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeBill.items.map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      <div>{item.foodNameSnapshot}</div>
+                      {(item.bookingQuantity > 0 || item.sessionQuantity > 0) && (
+                        <span className="session-source-chip">
+                          {item.bookingQuantity > 0 ? `Booking: ${item.bookingQuantity}` : ''}
+                          {item.bookingQuantity > 0 && item.sessionQuantity > 0 ? ' + ' : ''}
+                          {item.sessionQuantity > 0 ? `Session: ${item.sessionQuantity}` : ''}
+                        </span>
+                      )}
+                    </td>
+                    <td className="num">{item.quantity}</td>
+                    <td className="num">₹{item.unitPriceSnapshotInr}</td>
+                    <td className="num"><strong>₹{item.lineTotalInr}</strong></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div>
+            <div className="session-food-context-label" style={{ marginBottom: '0.45rem' }}>
+              58mm Receipt Preview
+            </div>
+            <div className="thermal-preview-container">
+              <div
+                className="thermal-preview-paper"
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="apple-sheet-actions" style={{ padding: '0.85rem 1.25rem 1.1rem', flexShrink: 0, gap: '0.6rem' }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ flex: 1, minHeight: '44px' }}
+            onClick={onClose}
+          >
+            {mode === 'POST_CLOSE' ? 'Done' : 'Close'}
+          </button>
+          <button
+            id="btn-session-bill-manual-print"
+            type="button"
+            className="btn btn-action-primary"
+            style={{ flex: 1, minHeight: '44px' }}
+            onClick={handleManualPrint}
+            disabled={isPrinting}
+          >
+            <Printer size={16} />
+            <span>{isPrinting ? 'Printing...' : actionLabel}</span>
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

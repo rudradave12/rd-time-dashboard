@@ -1,0 +1,532 @@
+/* ============================================================================
+   RD TIME DASHBOARD — Session Food Management & Final Session Billing Styles
+   Dark charcoal & slate aesthetic matching existing app tokens.
+   Strictly no neon, no glow effects, no gold accents.
+   ============================================================================ */
+
+.session-food-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  padding-bottom: calc(2.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.session-food-hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 1.15rem 1.25rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.session-food-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.session-food-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  align-self: flex-start;
+  padding: 0.4rem 0.7rem;
+  min-height: 40px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.session-food-back-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
+}
+
+.session-food-eyebrow {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-cyan);
+}
+
+.session-food-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.session-food-title-row h1 {
+  margin: 0;
+  font-size: 1.38rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.session-food-context-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.session-food-context-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.8rem 0.95rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.session-food-context-label {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.session-food-context-value {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.session-food-context-sub {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.session-food-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 1.15rem;
+  align-items: start;
+}
+
+.session-food-catalog-panel,
+.session-food-summary-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+  padding: 1.05rem 1.1rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  min-width: 0;
+}
+
+.session-food-summary-panel {
+  position: sticky;
+  top: 1rem;
+}
+
+.session-food-category-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.session-food-cat-tab {
+  min-height: 40px;
+  padding: 0.45rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.session-food-cat-tab.is-active {
+  background: rgba(159, 181, 201, 0.16);
+  border-color: var(--accent-cyan);
+  color: var(--text-primary);
+}
+
+.session-food-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0.75rem;
+}
+
+.session-food-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.85rem 0.95rem;
+  background: rgba(15, 18, 24, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.session-food-card.is-selected {
+  background: rgba(159, 181, 201, 0.11);
+  border-color: var(--accent-cyan);
+}
+
+.session-food-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.session-food-card-name {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.session-food-card-cat {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.session-food-card-price {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: var(--accent-emerald);
+  white-space: nowrap;
+}
+
+.session-food-price-pending {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.16rem 0.45rem;
+  border-radius: 6px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: rgba(209, 154, 109, 0.14);
+  border: 1px solid rgba(209, 154, 109, 0.32);
+  color: var(--accent-amber);
+}
+
+.session-food-card-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.session-food-qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.session-food-qty-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  min-height: 38px;
+  border-radius: 8px;
+  border: 1px solid var(--border-medium);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.session-food-qty-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.session-food-qty-num {
+  min-width: 24px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.session-food-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.session-food-summary-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 0.82rem;
+}
+
+.session-food-notice-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: rgba(209, 154, 109, 0.12);
+  border: 1px solid rgba(209, 154, 109, 0.34);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.session-food-success-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: rgba(158, 188, 168, 0.14);
+  border: 1px solid rgba(158, 188, 168, 0.35);
+  color: var(--accent-emerald);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+/* Final Bill Review & History Bill Components */
+.session-final-bill-sheet {
+  max-width: 580px !important;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.session-final-food-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.session-final-food-table th,
+.session-final-food-table td {
+  padding: 0.48rem 0.35rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  text-align: left;
+}
+
+.session-final-food-table th {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.session-final-food-table td.num,
+.session-final-food-table th.num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+.session-source-chip {
+  display: inline-block;
+  font-size: 0.64rem;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(159, 181, 201, 0.14);
+  border: 1px solid rgba(159, 181, 201, 0.28);
+  color: var(--accent-cyan);
+  margin-top: 2px;
+}
+
+.session-gameplay-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  background: rgba(15, 18, 24, 0.78);
+  border: 1px solid var(--border-medium);
+}
+
+.session-gameplay-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-medium);
+}
+
+.session-gameplay-input-wrap span {
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--text-secondary);
+}
+
+.session-gameplay-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 1.35rem;
+  font-weight: 800;
+  min-height: 44px;
+}
+
+.session-final-total-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  background: rgba(159, 181, 201, 0.08);
+  border: 1px solid rgba(159, 181, 201, 0.25);
+}
+
+.session-final-total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.session-final-total-row.is-grand {
+  margin-top: 0.3rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.session-bill-print-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.16rem 0.5rem;
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.session-bill-print-badge.is-printed {
+  background: rgba(158, 188, 168, 0.16);
+  border: 1px solid rgba(158, 188, 168, 0.35);
+  color: var(--accent-emerald);
+}
+
+.session-bill-print-badge.is-not-printed {
+  background: rgba(209, 154, 109, 0.16);
+  border: 1px solid rgba(209, 154, 109, 0.35);
+  color: var(--accent-amber);
+}
+
+.session-bill-print-badge.is-print-failed {
+  background: rgba(209, 123, 118, 0.16);
+  border: 1px solid rgba(209, 123, 118, 0.38);
+  color: var(--accent-red);
+}
+
+.history-session-bill-card {
+  margin-top: 0.85rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-md);
+  background: rgba(15, 18, 24, 0.72);
+  border: 1px solid var(--border-medium);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.history-session-bill-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.history-session-bill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+@media (max-width: 1040px) {
+  .session-food-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .session-food-summary-panel {
+    position: static;
+  }
+
+  .session-food-context-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) and (orientation: portrait) {
+  .session-food-page {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .session-food-hero,
+  .session-food-catalog-panel,
+  .session-food-summary-panel {
+    padding: 0.9rem;
+  }
+
+  .session-food-context-strip,
+  .session-food-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.65rem;
+  }
+
+  .session-food-card {
+    width: 100%;
+    padding: 0.85rem;
+  }
+
+  .session-food-card button,
+  .session-food-qty-btn,
+  .session-food-cat-tab,
+  .session-food-summary-actions > button,
+  .history-session-bill-actions > button {
+    min-height: 44px;
+  }
+
+  .session-food-qty-btn {
+    min-width: 44px;
+  }
+
+  .history-session-bill-actions > button {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}

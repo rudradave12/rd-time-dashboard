@@ -40,6 +40,9 @@ const DisplaySettingsView = lazy(() =>
 const PosBillsView = lazy(() =>
   import('./components/views/PosBillsView.tsx').then((m) => ({ default: m.PosBillsView }))
 );
+const SessionFoodView = lazy(() =>
+  import('./components/views/SessionFoodView.tsx').then((m) => ({ default: m.SessionFoodView }))
+);
 import { useSystemStatus } from './hooks/useSystemStatus.ts';
 import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
 import { useLiveSessions } from './hooks/useLiveSessions.ts';
@@ -49,7 +52,7 @@ import { signOutFromFirebase } from './services/firebase.ts';
 import { useOverlayScrollLock } from './hooks/useOverlayScrollLock.ts';
 import { printerService } from './services/printerService.ts';
 
-export type AppView = NavItem | 'new-session' | 'new-booking';
+export type AppView = NavItem | 'new-session' | 'new-booking' | 'session-food';
 
 export default function App() {
   return (
@@ -109,13 +112,33 @@ function getViewFromLocation(): AppView {
   if (target === 'pos-bills' || target === 'pos') return 'pos-bills';
   if (target === 'display' || target === 'tv-display') return 'display';
   if (target === 'settings') return 'settings';
+  if (target === 'session-food' || /^sessions\/[^/]+\/food$/.test(target)) return 'session-food';
   return 'dashboard';
 }
 
-function updateBrowserUrl(view: AppView) {
+function getSessionFoodIdFromLocation(): string {
+  const path = window.location.pathname.replace(/^\//, '').replace(/\/+$/, '');
+  const hash = window.location.hash.replace(/^#\/?/, '').replace(/\/+$/, '');
+  const target = hash || path;
+  const match = target.match(/^sessions\/([^/]+)\/food$/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  const params = new URLSearchParams(window.location.search);
+  return params.get('sessionId') || '';
+}
+
+function updateBrowserUrl(view: AppView, sessionId?: string) {
   let targetPath = '/';
   if (view === 'new-session') targetPath = '/sessions/new';
   else if (view === 'new-booking') targetPath = '/bookings/new';
+  else if (view === 'session-food') {
+    targetPath = sessionId ? `/sessions/${encodeURIComponent(sessionId)}/food` : '/session-food';
+  }
   else if (view === 'display') targetPath = '/tv-display';
   else if (view !== 'dashboard') targetPath = `/${view}`;
 
@@ -130,6 +153,7 @@ function updateBrowserUrl(view: AppView) {
 
 function DashboardWorkspace() {
   const [currentView, setCurrentView] = useState<AppView>(() => getViewFromLocation());
+  const [selectedSessionIdForFood, setSelectedSessionIdForFood] = useState<string>(() => getSessionFoodIdFromLocation());
   const [selectedStationForBooking, setSelectedStationForBooking] = useState<string | undefined>(undefined);
   const [conflictsCount, setConflictsCount] = useState<number>(0);
   const [bookingPrefill, setBookingPrefill] = useState<{
@@ -150,6 +174,8 @@ function DashboardWorkspace() {
   useEffect(() => {
     const handleUrlChange = () => {
       setCurrentView(getViewFromLocation());
+      const nextFoodId = getSessionFoodIdFromLocation();
+      if (nextFoodId) setSelectedSessionIdForFood(nextFoodId);
     };
     window.addEventListener('popstate', handleUrlChange);
     window.addEventListener('hashchange', handleUrlChange);
@@ -159,10 +185,14 @@ function DashboardWorkspace() {
     };
   }, []);
 
-  const navigateTo = (view: AppView | string) => {
+  const navigateTo = (view: AppView | string, sessionId?: string) => {
     const target = view as AppView;
+    const resolvedSessionId = sessionId ?? selectedSessionIdForFood;
+    if (sessionId) {
+      setSelectedSessionIdForFood(sessionId);
+    }
     setCurrentView(target);
-    updateBrowserUrl(target);
+    updateBrowserUrl(target, target === 'session-food' ? resolvedSessionId : undefined);
   };
 
   // Supabase Realtime sync for the conflict count.
@@ -218,7 +248,7 @@ function DashboardWorkspace() {
   };
 
   const activeNavItem: NavItem = (
-    currentView === 'new-session'
+    currentView === 'new-session' || currentView === 'session-food'
       ? 'sessions'
       : currentView === 'new-booking'
       ? 'bookings'
@@ -248,6 +278,15 @@ function DashboardWorkspace() {
             <ActiveSessionsView
               onNavigate={navigateTo}
               onOpenBooking={handleOpenBooking}
+              onOpenFoodItems={(session) => navigateTo('session-food', session.id)}
+            />
+          )}
+          {currentView === 'session-food' && (
+            <SessionFoodView
+              sessionId={selectedSessionIdForFood}
+              sessions={sessions}
+              onBackToSessions={() => navigateTo('sessions')}
+              onSessionFoodSaved={() => refreshSessions()}
             />
           )}
           {currentView === 'new-session' && (

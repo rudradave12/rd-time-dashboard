@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Calendar,
   Zap,
@@ -11,10 +11,11 @@ import {
 } from 'lucide-react';
 import {
   BookingRecord,
+  type BookingFoodItemId,
   type BookingFoodSelection,
   type BookingPaymentStatus,
 } from '@rd-dashboard/shared';
-import { createBookingBatchApi } from '../../services/api.ts';
+import { createBookingBatchApi, fetchAvailableBookingFoodIds } from '../../services/api.ts';
 import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { useBookings } from '../../hooks/useBookings.ts';
 import { BookingFoodSelector } from '../booking/BookingFoodSelector.tsx';
@@ -94,8 +95,31 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
 
   // Advanced Booking Food Selection & Manual Payment Status
   const [foodItems, setFoodItems] = useState<BookingFoodSelection[]>([]);
+  const [configuredFoodIds, setConfiguredFoodIds] = useState<ReadonlySet<BookingFoodItemId>>(
+    () => new Set<BookingFoodItemId>(),
+  );
+  const [loadingFoodAvailability, setLoadingFoodAvailability] = useState<boolean>(true);
   const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus | null>(null);
   const [paymentAmountInput, setPaymentAmountInput] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    fetchAvailableBookingFoodIds()
+      .then((ids) => {
+        if (!active) return;
+        setConfiguredFoodIds(new Set(ids as BookingFoodItemId[]));
+      })
+      .catch(() => {
+        if (!active) return;
+        setConfiguredFoodIds(new Set<BookingFoodItemId>());
+      })
+      .finally(() => {
+        if (active) setLoadingFoodAvailability(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Duration in minutes (1h to 5h in 30m steps, default 60 min)
   const [durationMinutes, setDurationMinutes] = useState<number>(() => {
@@ -276,6 +300,11 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
       const foodValidation = validateBookingFoodSelections(foodItems);
       if (!foodValidation.valid) {
         setErrorMessage(foodValidation.error);
+        return;
+      }
+      const unconfigured = foodValidation.items.find((entry) => !configuredFoodIds.has(entry.itemId));
+      if (unconfigured) {
+        setErrorMessage(`Cannot select "${unconfigured.name}" because its price has not been configured yet.`);
         return;
       }
       const paymentValidation = validateBookingPaymentInput({
@@ -907,7 +936,8 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
             <BookingFoodSelector
               value={foodItems}
               onChange={setFoodItems}
-              disabled={isSubmitting}
+              disabled={isSubmitting || loadingFoodAvailability}
+              enabledItemIds={configuredFoodIds}
             />
           </div>
         )}

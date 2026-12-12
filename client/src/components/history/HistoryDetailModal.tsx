@@ -1,13 +1,32 @@
 import { formatClockTime12, formatDurationHuman } from '../../utils/timeFormat.js';
-import { X, User, Clock, ArrowRightLeft } from 'lucide-react';
-import { HistoryRecord } from '@rd-dashboard/shared';
+import { useState } from 'react';
+import { X, User, Clock, ArrowRightLeft, Receipt, Printer, Eye, AlertTriangle } from 'lucide-react';
+import { HistoryRecord, type GameSession, type SessionBill } from '@rd-dashboard/shared';
+import { manualPrintSessionBill } from '../../services/sessionBillingApi.ts';
+import { historyRecordToBillingSession } from '../../utils/sessionBilling.ts';
+import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
+import {
+  formatPrintStatusLabel,
+  getPrintStatusClass,
+  SessionBillReceiptModal,
+} from '../session/SessionBillReceiptModal.tsx';
+import '../../styles/session-billing.css';
 
 interface HistoryDetailModalProps {
   record: HistoryRecord | null;
   onClose: () => void;
+  onBillUpdated?: () => void;
 }
 
-export function HistoryDetailModal({ record, onClose }: HistoryDetailModalProps) {
+export function HistoryDetailModal({ record, onClose, onBillUpdated }: HistoryDetailModalProps) {
+  const [viewingBill, setViewingBill] = useState<SessionBill | null>(null);
+  const [printing, setPrinting] = useState(false);
+  const [recoverySession, setRecoverySession] = useState<GameSession | null>(null);
+  const [recoveryReceiptOutcome, setRecoveryReceiptOutcome] = useState<{
+    bill: SessionBill;
+    errorMessage?: string | null;
+  } | null>(null);
+
   if (!record) return null;
 
   const formatTimeOnly = (isoString?: string | null) => (isoString ? formatClockTime12(isoString) : '—');
@@ -155,6 +174,83 @@ export function HistoryDetailModal({ record, onClose }: HistoryDetailModalProps)
           )}
 
           {/* Status Badge Footer */}
+          {record.sessionBill && (() => {
+            const bill = record.sessionBill;
+            const isReprint = bill.printStatus === 'PRINTED' || bill.printAttempts > 0;
+            return (
+              <div className="history-session-bill-card">
+                <div className="history-session-bill-head">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <Receipt size={15} color="var(--accent-cyan)" />
+                    <strong style={{ fontFamily: 'var(--font-mono)' }}>{bill.billNumber}</strong>
+                    <span className={`session-bill-print-badge ${getPrintStatusClass(bill.printStatus)}`}>
+                      {formatPrintStatusLabel(bill.printStatus)}
+                    </span>
+                  </div>
+                  <div className="history-session-bill-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary compact"
+                      onClick={() => setViewingBill(bill)}
+                    >
+                      <Eye size={13} />
+                      <span>VIEW BILL</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-action-primary compact"
+                      disabled={printing}
+                      onClick={async () => {
+                        setPrinting(true);
+                        try {
+                          await manualPrintSessionBill(bill, { isReprint });
+                          onBillUpdated?.();
+                        } finally {
+                          setPrinting(false);
+                        }
+                      }}
+                    >
+                      <Printer size={13} />
+                      <span>{printing ? 'Printing...' : isReprint ? 'REPRINT BILL' : 'PRINT BILL'}</span>
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}>
+                  <span>Food: ₹{bill.foodSubtotalInr} • Gameplay: ₹{bill.gameplayAmountInr}</span>
+                  <strong style={{ color: 'var(--accent-emerald)', fontFamily: 'var(--font-mono)' }}>Total: ₹{bill.finalTotalInr}</strong>
+                </div>
+              </div>
+            );
+          })()}
+
+          {!record.sessionBill && record.status === 'COMPLETED' && (record.hasUnbilledFood || record.pendingFoodBill?.status === 'PENDING_PRICE_APPROVAL') && (
+            <div className="history-session-bill-card">
+              <div className="history-session-bill-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <AlertTriangle size={15} color="var(--accent-amber)" />
+                  <strong>
+                    {record.pendingFoodBill ? 'Awaiting Food Price Approval' : 'Unbilled Food — Bill Pending'}
+                  </strong>
+                </div>
+                <div className="history-session-bill-actions">
+                  <button
+                    type="button"
+                    className="btn btn-action-primary compact"
+                    onClick={() => setRecoverySession(historyRecordToBillingSession(record))}
+                  >
+                    <Receipt size={13} />
+                    <span>{record.pendingFoodBill ? 'CHECK PRICES & CREATE BILL' : 'CREATE FINAL BILL'}</span>
+                  </button>
+                </div>
+              </div>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                {record.pendingFoodBill
+                  ? `Preserved gameplay charge ₹${record.pendingFoodBill.gameplayAmountInr} and original food orders. Issue the immutable Session Bill once approved prices are set.`
+                  : 'This session closed automatically with unbilled consolidated food. Enter gameplay charges to issue the Session Bill.'}
+              </div>
+            </div>
+          )}
+
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '1.25rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border-subtle)' }}>
             <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
               Completed at: {new Date(record.completedAt).toLocaleString()}
@@ -172,6 +268,39 @@ export function HistoryDetailModal({ record, onClose }: HistoryDetailModalProps)
           </div>
         </div>
       </div>
+
+      {recoverySession && (
+        <EndConfirmModal
+          session={recoverySession}
+          onClose={() => setRecoverySession(null)}
+          onSuccess={() => {
+            setRecoverySession(null);
+            onBillUpdated?.();
+          }}
+          onFinalizedBill={(outcome) => {
+            setRecoveryReceiptOutcome(outcome);
+            onBillUpdated?.();
+          }}
+        />
+      )}
+
+      <SessionBillReceiptModal
+        bill={viewingBill || recoveryReceiptOutcome?.bill || null}
+        mode={recoveryReceiptOutcome ? 'POST_CLOSE' : 'HISTORY_VIEW'}
+        initialNotice={recoveryReceiptOutcome?.errorMessage}
+        onClose={() => {
+          setViewingBill(null);
+          setRecoveryReceiptOutcome(null);
+        }}
+        onBillUpdated={(updated) => {
+          if (recoveryReceiptOutcome) {
+            setRecoveryReceiptOutcome({ ...recoveryReceiptOutcome, bill: updated });
+          } else {
+            setViewingBill(updated);
+          }
+          onBillUpdated?.();
+        }}
+      />
     </div>
   );
 }

@@ -78,6 +78,11 @@ export interface GameSession {
   tokenNumber?: number;
   tokenDisplay?: string;
   businessDate?: string;
+  version?: number;
+  foodOrders?: import('./sessionBilling.js').SessionFoodOrder[];
+  sessionBill?: import('./sessionBilling.js').SessionBill | null;
+  pendingFoodBill?: import('./sessionBilling.js').SessionPendingFoodBill | null;
+  hasUnbilledFood?: boolean;
   createdAt: string;
   updatedAt: string;
 }

@@ -11,6 +11,10 @@ export interface BookingFoodSelectorProps {
   onChange: (next: BookingFoodSelection[]) => void;
   disabled?: boolean;
   compact?: boolean;
+  /** Configured food item IDs allowed for new selection; unpriced items remain disabled for adding/increasing. */
+  enabledItemIds?: ReadonlySet<BookingFoodItemId> | null;
+  /** Existing saved quantities (e.g. legacy bookings) preserved read/reduce/remove even while unpriced. */
+  initialLockedQuantities?: ReadonlyMap<BookingFoodItemId, number> | null;
 }
 
 export const BookingFoodSelector: React.FC<BookingFoodSelectorProps> = ({
@@ -18,18 +22,32 @@ export const BookingFoodSelector: React.FC<BookingFoodSelectorProps> = ({
   onChange,
   disabled = false,
   compact = false,
+  enabledItemIds = null,
+  initialLockedQuantities = null,
 }) => {
   const quantityById = new Map<BookingFoodItemId, number>(
     value.map((entry) => [entry.itemId, entry.quantity]),
   );
 
+  const hasDisabledItems = Boolean(
+    enabledItemIds && ADVANCE_BOOKING_FOOD_MENU.some((item) => !enabledItemIds.has(item.id)),
+  );
+
   const setItemQuantity = (itemId: BookingFoodItemId, name: string, nextQty: number) => {
     if (disabled) return;
+    const isItemEnabled = !enabledItemIds || enabledItemIds.has(itemId);
+    const preservedMaxQty = initialLockedQuantities?.get(itemId) ?? 0;
+    const currentQty = quantityById.get(itemId) ?? 0;
+    const clampedTarget = Math.min(999, Math.trunc(nextQty));
+    if (!isItemEnabled && clampedTarget > Math.max(preservedMaxQty, currentQty)) {
+      return;
+    }
+
     const updatedMap = new Map(quantityById);
     if (nextQty <= 0) {
       updatedMap.delete(itemId);
     } else {
-      updatedMap.set(itemId, Math.min(999, Math.trunc(nextQty)));
+      updatedMap.set(itemId, !isItemEnabled ? Math.min(clampedTarget, Math.max(preservedMaxQty, currentQty)) : clampedTarget);
     }
 
     const ordered: BookingFoodSelection[] = [];
@@ -48,10 +66,19 @@ export const BookingFoodSelector: React.FC<BookingFoodSelectorProps> = ({
 
   return (
     <div className={`booking-food-section ${compact ? 'is-compact' : ''}`}>
+      {hasDisabledItems && (
+        <p className="booking-payment-hint" role="note" style={{ marginBottom: '0.6rem' }}>
+          Food items without approved prices cannot be added to new bookings yet. Existing booking items remain preserved.
+        </p>
+      )}
       <div className="booking-food-menu-grid" role="group" aria-label="Food selection menu">
         {ADVANCE_BOOKING_FOOD_MENU.map((item) => {
           const qty = quantityById.get(item.id) || 0;
           const isSelected = qty > 0;
+          const isItemEnabled = !enabledItemIds || enabledItemIds.has(item.id);
+          const lockedMaxQty = initialLockedQuantities?.get(item.id) ?? 0;
+          const canSelect = isSelected || isItemEnabled;
+          const canIncrease = isItemEnabled ? qty < 999 : qty < lockedMaxQty;
 
           return (
             <div
@@ -62,13 +89,19 @@ export const BookingFoodSelector: React.FC<BookingFoodSelectorProps> = ({
               <button
                 type="button"
                 className="booking-food-item-toggle"
-                disabled={disabled}
+                disabled={disabled || !canSelect}
                 aria-pressed={isSelected}
-                onClick={() => setItemQuantity(item.id, item.name, isSelected ? 0 : 1)}
+                onClick={() => {
+                  if (isSelected) {
+                    setItemQuantity(item.id, item.name, 0);
+                  } else if (isItemEnabled) {
+                    setItemQuantity(item.id, item.name, 1);
+                  }
+                }}
               >
                 <span className="booking-food-item-name">{item.name}</span>
                 <span className="booking-food-item-state">
-                  {isSelected ? `Selected (${qty})` : 'Add'}
+                  {isSelected ? `Selected (${qty})` : isItemEnabled ? 'Add' : 'Price Pending'}
                 </span>
               </button>
 
@@ -89,7 +122,7 @@ export const BookingFoodSelector: React.FC<BookingFoodSelectorProps> = ({
                   <button
                     type="button"
                     className="booking-food-qty-btn"
-                    disabled={disabled || qty >= 999}
+                    disabled={disabled || !canIncrease}
                     aria-label={`Increase ${item.name} quantity`}
                     onClick={() => setItemQuantity(item.id, item.name, qty + 1)}
                   >

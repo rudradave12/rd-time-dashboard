@@ -15,14 +15,16 @@ import {
   ChevronLeft,
   ChevronRight,
   Zap,
+  Utensils,
 } from 'lucide-react';
-import { BookingRecord, GameSession, getPublicSetupName, SOCKET_EVENTS } from '@rd-dashboard/shared';
+import { BookingRecord, GameSession, SessionBill, getPublicSetupName, SOCKET_EVENTS } from '@rd-dashboard/shared';
 import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { pauseSessionApi, resumeSessionApi, fetchUpcomingBookings } from '../../services/api.ts';
 import { getSocket } from '../../services/socket.ts';
 import { ExtendModal } from '../session/ExtendModal.tsx';
 import { PlayerChangeModal } from '../session/PlayerChangeModal.tsx';
 import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
+import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
 import { EditStartTimeModal } from '../session/EditStartTimeModal.tsx';
 import { TransferModal } from '../session/TransferModal.tsx';
 import { NavItem } from '../layout/Sidebar.tsx';
@@ -33,12 +35,13 @@ import { getSessionTiming } from '../../utils/sessionTiming.ts';
 interface ActiveSessionsViewProps {
   onNavigate?: (view: NavItem | string) => void;
   onOpenBooking: (stationId?: string) => void;
+  onOpenFoodItems?: (session: GameSession) => void;
 }
 
 type FilterStatus = 'all' | 'active' | 'paused' | 'timeover';
 const PAGE_SIZE = 8;
 
-export function ActiveSessionsView({ onNavigate, onOpenBooking }: ActiveSessionsViewProps) {
+export function ActiveSessionsView({ onNavigate, onOpenBooking, onOpenFoodItems }: ActiveSessionsViewProps) {
   const { sessions, now, refreshSessions } = useLiveSessions({ enableClockTick: true });
   const [upcomingBookings, setUpcomingBookings] = useState<BookingRecord[]>([]);
   const [filter, setFilter] = useState<FilterStatus>('all');
@@ -84,6 +87,10 @@ export function ActiveSessionsView({ onNavigate, onOpenBooking }: ActiveSessions
   const [isEditStartOpen, setIsEditStartOpen] = useState<boolean>(false);
   const [isTransferOpen, setIsTransferOpen] = useState<boolean>(false);
   const [isNextAvailableOpen, setIsNextAvailableOpen] = useState<boolean>(false);
+  const [finalizedBillOutcome, setFinalizedBillOutcome] = useState<{
+    bill: SessionBill;
+    errorMessage?: string | null;
+  } | null>(null);
   const [isActionLoading, setIsActionLoading] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -708,12 +715,36 @@ export function ActiveSessionsView({ onNavigate, onOpenBooking }: ActiveSessions
                         <span>Transfer Setup</span>
                       </button>
 
-                      {/* [Row 3, Col 2]: End Session */}
+                      {/* [Row 3, Col 2]: Food Items (Dedicated Full-Screen Page) */}
+                      <button
+                        id={`btn-food-items-${session.id}`}
+                        type="button"
+                        className="btn btn-secondary compact"
+                        onClick={() => {
+                          if (onOpenFoodItems) {
+                            onOpenFoodItems(session);
+                          } else if (onNavigate) {
+                            onNavigate('session-food');
+                          }
+                        }}
+                        style={{
+                          display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem',
+                          minHeight: '40px'
+                        }}
+                        title="Open full-screen Session Food Items page"
+                      >
+                        <Utensils size={13} />
+                        <span>
+                          Food Items{session.foodOrders && session.foodOrders.length > 0 ? ` (${session.foodOrders.length})` : ''}
+                        </span>
+                      </button>
+
+                      {/* [Row 4, Full Width]: End Session */}
                       <button
                         type="button"
                         className="btn btn-action-danger compact"
                         onClick={() => setIsEndConfirmOpen(true)}
-                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem', minHeight: '40px' }}
+                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem', minHeight: '42px', gridColumn: '1 / -1' }}
                       >
                         <Square size={13} />
                         <span>End Session</span>
@@ -892,12 +923,14 @@ export function ActiveSessionsView({ onNavigate, onOpenBooking }: ActiveSessions
           {isEndConfirmOpen && (
             <EndConfirmModal
               session={selectedSession}
+              now={now}
               onClose={() => setIsEndConfirmOpen(false)}
               onSuccess={() => {
                 refreshSessions();
                 setSelectedSessionId(null);
                 setIsEndConfirmOpen(false);
               }}
+              onFinalizedBill={(outcome) => setFinalizedBillOutcome(outcome)}
             />
           )}
 
@@ -934,6 +967,16 @@ export function ActiveSessionsView({ onNavigate, onOpenBooking }: ActiveSessions
         onBookingConfirmed={() => {
           if (onNavigate) onNavigate('bookings');
         }}
+      />
+
+      <SessionBillReceiptModal
+        bill={finalizedBillOutcome?.bill ?? null}
+        mode="POST_CLOSE"
+        initialNotice={finalizedBillOutcome?.errorMessage ?? null}
+        onClose={() => setFinalizedBillOutcome(null)}
+        onBillUpdated={(updated) =>
+          setFinalizedBillOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
+        }
       />
     </div>
   );
