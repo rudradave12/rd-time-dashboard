@@ -455,6 +455,18 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                                     <small>Overtime or extra playtime</small>
                                   </dd>
                                 </div>
+
+                                {child.transfers && child.transfers.length > 0 && (
+                                  <div className="history-detail-item">
+                                    <dt>Setup Transfers</dt>
+                                    <dd>
+                                      <strong>
+                                        {child.transfers.map((tx) => `${tx.fromStationName} → ${tx.toStationName}`).join(', ')}
+                                      </strong>
+                                      <small>{child.transfers[child.transfers.length - 1]?.reason || 'Station transfer'}</small>
+                                    </dd>
+                                  </div>
+                                )}
                               </div>
 
                               {child.sessionBill && (() => {

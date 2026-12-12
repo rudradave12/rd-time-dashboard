@@ -162,7 +162,9 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
     if (publicDisplay) return;
     const checkExpired = () => {
       const currentNow = Date.now();
-      const expired = (sessions ?? []).filter((s) => isSessionEndedAtClosing(s, currentNow));
+      const expired = (sessions ?? []).filter(
+        (s) => ['active', 'paused'].includes(s.status) && isSessionEndedAtClosing(s, currentNow),
+      );
       for (const exp of expired) {
         if (!endingSessionIds.current.has(exp.id)) {
           endingSessionIds.current.add(exp.id);

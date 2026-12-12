@@ -1,12 +1,12 @@
-import { useState, useEffect, useCallback } from 'react';
-import { 
-  HistoryFilterParams, 
-  PaginatedHistoryResponse, 
-  HistorySummary, 
-  HistoryRecord, 
-  SOCKET_EVENTS 
+import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  HistoryFilterParams,
+  PaginatedHistoryResponse,
+  HistorySummary,
+  HistoryRecord,
+  SOCKET_EVENTS,
 } from '@rd-dashboard/shared';
-import { fetchHistoryList, fetchHistorySummary } from '../services/api.ts';
+import { fetchHistoryBundle } from '../services/api.ts';
 import { getSocket } from '../services/socket.ts';
 
 export function useHistory(initialParams: HistoryFilterParams = {}) {
@@ -26,33 +26,50 @@ export function useHistory(initialParams: HistoryFilterParams = {}) {
   const [selectedRecord, setSelectedRecord] = useState<HistoryRecord | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const requestGenRef = useRef(0);
+  const realtimeTimerRef = useRef<number | null>(null);
 
   const loadHistory = useCallback(async () => {
+    const currentGen = ++requestGenRef.current;
     setLoading(true);
     setError(null);
     try {
-      const [historyRes, summaryRes] = await Promise.all([
-        fetchHistoryList(params),
-        fetchHistorySummary(params),
-      ]);
-      setData(historyRes);
-      setSummary(summaryRes);
+      const bundle = await fetchHistoryBundle(params);
+      if (currentGen !== requestGenRef.current) return;
+      setData({
+        groups: bundle.groups,
+        records: bundle.records,
+        total: bundle.total,
+        page: bundle.page,
+        limit: bundle.limit,
+        totalPages: bundle.totalPages,
+      });
+      setSummary(bundle.summary);
     } catch (err: any) {
+      if (currentGen !== requestGenRef.current) return;
       setError(err?.message || 'Failed to load historical records');
     } finally {
-      setLoading(false);
+      if (currentGen === requestGenRef.current) {
+        setLoading(false);
+      }
     }
   }, [params]);
 
   useEffect(() => {
-    loadHistory();
+    void loadHistory();
   }, [loadHistory]);
 
-  // Realtime update listener on session completion and cancellation
+  // Coalesced realtime update listener on session completion, billing, and cancellation
   useEffect(() => {
     const socket = getSocket();
     const handleRecordAdded = () => {
-      loadHistory();
+      if (realtimeTimerRef.current !== null) {
+        window.clearTimeout(realtimeTimerRef.current);
+      }
+      realtimeTimerRef.current = window.setTimeout(() => {
+        realtimeTimerRef.current = null;
+        void loadHistory();
+      }, 150);
     };
 
     socket.on(SOCKET_EVENTS.HISTORY_RECORD_ADDED, handleRecordAdded);
@@ -63,6 +80,10 @@ export function useHistory(initialParams: HistoryFilterParams = {}) {
     socket.on(SOCKET_EVENTS.BOOKINGS_SYNC, handleRecordAdded);
 
     return () => {
+      if (realtimeTimerRef.current !== null) {
+        window.clearTimeout(realtimeTimerRef.current);
+        realtimeTimerRef.current = null;
+      }
       socket.off(SOCKET_EVENTS.HISTORY_RECORD_ADDED, handleRecordAdded);
       socket.off(SOCKET_EVENTS.SESSION_ENDED, handleRecordAdded);
       socket.off(SOCKET_EVENTS.BOOKING_CANCELLED, handleRecordAdded);

@@ -10,6 +10,7 @@ import {
   formatClockTime12,
   getOperatingDayLimits,
 } from '../client/src/utils/timeFormat.ts';
+import { resolveStagingMutationTarget } from './test-mutation-safety.mjs';
 
 if (fs.existsSync('.env')) {
   process.loadEnvFile?.('.env');
@@ -18,19 +19,20 @@ if (fs.existsSync('.env')) {
 function normalizeSupabaseUrl(value) {
   return String(value || '')
     .trim()
+    .replace(/\/+$/, '')
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '');
 }
 
-const SUPABASE_URL = normalizeSupabaseUrl(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
-const SUPABASE_KEY = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  throw new Error('Set SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SECRET_KEY in environment or .env');
+const unitOnly = process.argv.includes('--unit-only');
+let supabase = null;
+if (!unitOnly) {
+  const { supabaseUrl, supabaseKey: SUPABASE_KEY } = resolveStagingMutationTarget();
+  const SUPABASE_URL = normalizeSupabaseUrl(supabaseUrl);
+  supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { persistSession: false },
+  });
 }
-
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { persistSession: false },
-});
 
 console.log('================================================================');
 console.log('   TASK 5: OPEN TIMER SAFETY & AVAILABILITY VERIFICATION SUITE   ');
@@ -389,11 +391,9 @@ runTest(8, 'Setup transfer correctly updates availability on old and new setups'
 // ─────────────────────────────────────────────────────────────────────────────
 // TEST 9: Backend Revalidation: Concurrent Open Timer Attempts On Same Station
 // ─────────────────────────────────────────────────────────────────────────────
+if (!unitOnly) {
 await runAsyncTest(9, 'Backend RPC serializes concurrent session starts (only one succeeds)', async () => {
   const testStation = 'pc-07';
-
-  // Clean up any test sessions on pc-07 first
-  await supabase.from('sessions').update({ status: 'completed' }).eq('station_id', testStation).in('status', ['active', 'paused']);
 
   const mut1 = 'mut_concur_test_1_' + Date.now();
   const mut2 = 'mut_concur_test_2_' + Date.now();
@@ -425,8 +425,13 @@ await runAsyncTest(9, 'Backend RPC serializes concurrent session starts (only on
   const oneSuccess = (res1.data?.ok === true && !res2.data?.ok) || (!res1.data?.ok && res2.data?.ok);
   assert.equal(oneSuccess, true, 'Exactly one concurrent creation must succeed, second must fail/error');
 
-  // Clean up test session
-  await supabase.from('sessions').update({ status: 'completed' }).eq('station_id', testStation).in('status', ['active', 'paused']);
+  const winnerId = res1.data?.session?.id || res2.data?.session?.id;
+  if (winnerId) {
+    await supabase.from('operational_events').delete().eq('entity_id', winnerId);
+    await supabase.from('mutation_receipts').delete().in('mutation_id', [mut1, mut2]);
+    await supabase.from('sessions').delete().eq('id', winnerId);
+    await supabase.from('stations').update({ status: 'available' }).eq('id', testStation);
+  }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -434,9 +439,6 @@ await runAsyncTest(9, 'Backend RPC serializes concurrent session starts (only on
 // ─────────────────────────────────────────────────────────────────────────────
 await runAsyncTest(10, 'Backend RPC rejects Open Timer when station has an upcoming booking', async () => {
   const testStation = 'pc-08';
-
-  // Clean up active sessions on pc-08
-  await supabase.from('sessions').update({ status: 'completed' }).eq('station_id', testStation).in('status', ['active', 'paused']);
 
   // Directly insert an upcoming test booking on pc-08
   const testBookingId = 'bok_test_block_' + Date.now();
@@ -450,7 +452,7 @@ await runAsyncTest(10, 'Backend RPC rejects Open Timer when station has an upcom
     setup_title: 'PC Arena • Regular',
     platform: 'PC',
     player_count: 1,
-    scheduled_date: '2026-09-22',
+    scheduled_date: '2099-01-01',
     scheduled_start_time: bookingStart.toISOString(),
     scheduled_end_time: bookingEnd.toISOString(),
     duration_minutes: 60,
@@ -460,9 +462,9 @@ await runAsyncTest(10, 'Backend RPC rejects Open Timer when station has an upcom
   });
   assert(!insErr, `Booking directly inserted: ${insErr?.message}`);
 
+  const openTimerMut = 'mut_test_blocked_opentimer_' + Date.now();
   try {
     // Attempt to start an Open Timer on pc-08 while upcoming booking exists
-    const openTimerMut = 'mut_test_blocked_opentimer_' + Date.now();
     const openTimerRes = await supabase.rpc('rd_apply_mutation_core', {
       p_operation: 'create_session',
       p_payload: {
@@ -478,7 +480,8 @@ await runAsyncTest(10, 'Backend RPC rejects Open Timer when station has an upcom
     assert.equal(openTimerRes.data?.conflict, true, 'Conflict flag must be true');
     assert.match(openTimerRes.data?.message, /upcoming booking|Open Timer cannot be started/i, 'Message must explain conflict');
   } finally {
-    // Clean up test booking
+    await supabase.from('operational_events').delete().eq('mutation_id', openTimerMut);
+    await supabase.from('mutation_receipts').delete().eq('mutation_id', openTimerMut);
     await supabase.from('bookings').delete().eq('id', testBookingId);
   }
 });
@@ -488,8 +491,6 @@ await runAsyncTest(10, 'Backend RPC rejects Open Timer when station has an upcom
 // ─────────────────────────────────────────────────────────────────────────────
 await runAsyncTest(11, 'Open Timer receives a daily token upon creation (TOKEN #XXX)', async () => {
   const testStation = 'pc-06';
-
-  await supabase.from('sessions').update({ status: 'completed' }).eq('station_id', testStation).in('status', ['active', 'paused']);
 
   const mutId = 'mut_token_test_' + Date.now();
   const res = await supabase.rpc('rd_apply_mutation_core', {
@@ -509,9 +510,15 @@ await runAsyncTest(11, 'Open Timer receives a daily token upon creation (TOKEN #
   assert.ok(tokenNum > 0, 'Token number must be > 0');
   assert.match(tokenDisp, /^TOKEN #\d{3}$/, 'Token display must match TOKEN #XXX format');
 
-  // Clean up
-  await supabase.from('sessions').update({ status: 'completed' }).eq('station_id', testStation).in('status', ['active', 'paused']);
+  const createdSessionId = res.data?.session?.id;
+  if (createdSessionId) {
+    await supabase.from('operational_events').delete().eq('entity_id', createdSessionId);
+    await supabase.from('mutation_receipts').delete().eq('mutation_id', mutId);
+    await supabase.from('sessions').delete().eq('id', createdSessionId);
+    await supabase.from('stations').update({ status: 'available' }).eq('id', testStation);
+  }
 });
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TEST 12: 11:30 PM Hard Close Enforced For Open Timer

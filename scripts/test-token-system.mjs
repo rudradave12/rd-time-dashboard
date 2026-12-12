@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
+import { assertSyntheticTestBusinessDate, resolveStagingMutationTarget } from './test-mutation-safety.mjs';
 
 if (fs.existsSync('.env')) {
   process.loadEnvFile?.('.env');
@@ -8,15 +9,13 @@ if (fs.existsSync('.env')) {
 function normalizeSupabaseUrl(value) {
   return String(value || '')
     .trim()
+    .replace(/\/+$/, '')
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '');
 }
 
-const SUPABASE_URL = normalizeSupabaseUrl(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
-const SUPABASE_KEY = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  throw new Error('Set SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SECRET_KEY in environment or .env');
-}
+const { supabaseUrl, supabaseKey: SUPABASE_KEY } = resolveStagingMutationTarget();
+const SUPABASE_URL = normalizeSupabaseUrl(supabaseUrl);
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: false },
@@ -42,6 +41,8 @@ async function runTests() {
 
   const testDateA = '2099-01-01';
   const testDateB = '2099-01-02';
+  assertSyntheticTestBusinessDate(testDateA);
+  assertSyntheticTestBusinessDate(testDateB);
   let regSession = null;
   let openSession = null;
   let bk = null;
@@ -49,10 +50,11 @@ async function runTests() {
   let bkA = null;
   let bkB = null;
   let testGroupId = null;
+  const createdMutationIds = [];
 
   try {
     // Clean up test sequences if left from previous runs
-    await supabase.from('daily_token_sequences').delete().in('business_date', [testDateA, testDateB]);
+    await supabase.from('daily_token_sequences').delete().in('business_date', [testDateA, testDateB, '2099-01-03']);
 
     // 1. Sequence Generation on New Business Date
     console.log('--- 1. Daily Token Sequence & Formatting ---');
@@ -134,6 +136,7 @@ async function runTests() {
         customerName: 'Test Token Walkin'
       }
     };
+    createdMutationIds.push(testSessionMutation.mutation_id);
     const { data: regResult, error: regErr } = await supabase.rpc('rd_apply_mutation_core', {
       p_operation: testSessionMutation.operation,
       p_payload: testSessionMutation.payload,
@@ -159,6 +162,7 @@ async function runTests() {
         customerName: 'Test Open Timer'
       }
     };
+    createdMutationIds.push(testOpenTimerMutation.mutation_id);
     const { data: openResult, error: openErr } = await supabase.rpc('rd_apply_mutation_core', {
       p_operation: testOpenTimerMutation.operation,
       p_payload: testOpenTimerMutation.payload,
@@ -181,6 +185,7 @@ async function runTests() {
         reason: 'Staff Adjustment'
       }
     };
+    createdMutationIds.push(testTransferMutation.mutation_id);
     const { data: xferResult, error: xferErr } = await supabase.rpc('rd_apply_mutation_core', {
       p_operation: testTransferMutation.operation,
       p_payload: testTransferMutation.payload,
@@ -193,7 +198,8 @@ async function runTests() {
 
     // 8. Advanced Booking Creation & Auto-Start Token Preservation
     console.log('\n--- 8. Advanced Booking Creation & Auto-Start Token Preservation ---');
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const futureTestDate = '2099-01-03';
+    assertSyntheticTestBusinessDate(futureTestDate);
     const testBookingMutation = {
       mutation_id: `test_mut_bk_${Date.now()}`,
       operation: 'create_booking',
@@ -202,11 +208,12 @@ async function runTests() {
         playerCount: 1,
         customerName: 'Advance Rahul',
         customerPhone: '9876543210',
-        scheduledStartTime: `${todayStr}T14:00:00.000Z`,
+        scheduledStartTime: `${futureTestDate}T14:00:00.000Z`,
         durationMinutes: 60,
         allowConflict: true
       }
     };
+    createdMutationIds.push(testBookingMutation.mutation_id);
     const { data: bkResult, error: bkErr } = await supabase.rpc('rd_apply_mutation_core', {
       p_operation: testBookingMutation.operation,
       p_payload: testBookingMutation.payload,
@@ -225,10 +232,11 @@ async function runTests() {
       operation: 'update_booking',
       payload: {
         bookingId: bk?.id,
-        scheduledStartTime: `${todayStr}T14:30:00.000Z`,
+        scheduledStartTime: `${futureTestDate}T14:30:00.000Z`,
         durationMinutes: 60
       }
     };
+    createdMutationIds.push(testRescheduleMutation.mutation_id);
     const { data: reschedResult, error: reschedErr } = await supabase.rpc('rd_apply_mutation_core', {
       p_operation: testRescheduleMutation.operation,
       p_payload: testRescheduleMutation.payload,
@@ -240,8 +248,11 @@ async function runTests() {
       `Rescheduled booking preserved original token: ${reschedResult?.booking?.tokenDisplay} == ${bkTokenDisplay}`);
 
     // Auto-start booking via rd_start_booking_locked_window
+    const startBookingMutId = `test_mut_start_bk_${Date.now()}`;
+    createdMutationIds.push(startBookingMutId);
     const { data: startRes, error: startErr } = await supabase.rpc('rd_start_booking_locked_window', {
-      p_payload: { bookingId: bk?.id }
+      p_payload: { bookingId: bk?.id },
+      p_mutation_id: startBookingMutId,
     });
     startResult = startRes;
     assert(!startErr && startResult && startResult.session, `Advance booking started into live session ${startErr ? startErr.message : ''}`);
@@ -251,40 +262,46 @@ async function runTests() {
     // 9. Cancellation Does NOT Reuse Token
     console.log('\n--- 9. Cancellation Does NOT Reuse Token ---');
     // Create booking A, cancel it, then create booking B -> booking B must have strictly higher token
+    const bkAMutId = `test_mut_bk_a_${Date.now()}`;
+    createdMutationIds.push(bkAMutId);
     const { data: bkAData } = await supabase.rpc('rd_apply_mutation_core', {
       p_operation: 'create_booking',
       p_payload: {
         stationId: 'pc-04',
         playerCount: 1,
         customerName: 'Cancel Test A',
-        scheduledStartTime: `${todayStr}T15:00:00.000Z`,
+        scheduledStartTime: `${futureTestDate}T15:00:00.000Z`,
         durationMinutes: 60,
         allowConflict: true
       },
-      p_mutation_id: `test_mut_bk_a_${Date.now()}`
+      p_mutation_id: bkAMutId
     });
     bkA = bkAData;
     const tokenA = bkA?.booking?.tokenNumber;
 
     // Cancel booking A
+    const bkCancelMutId = `test_mut_bk_cancel_${Date.now()}`;
+    createdMutationIds.push(bkCancelMutId);
     await supabase.rpc('rd_apply_mutation_core', {
       p_operation: 'cancel_booking',
       p_payload: { bookingId: bkA?.booking?.id },
-      p_mutation_id: `test_mut_bk_cancel_${Date.now()}`
+      p_mutation_id: bkCancelMutId
     });
 
     // Create booking B
+    const bkBMutId = `test_mut_bk_b_${Date.now()}`;
+    createdMutationIds.push(bkBMutId);
     const { data: bkBData } = await supabase.rpc('rd_apply_mutation_core', {
       p_operation: 'create_booking',
       p_payload: {
         stationId: 'pc-04',
         playerCount: 1,
         customerName: 'New Test B',
-        scheduledStartTime: `${todayStr}T15:00:00.000Z`,
+        scheduledStartTime: `${futureTestDate}T15:00:00.000Z`,
         durationMinutes: 60,
         allowConflict: true
       },
-      p_mutation_id: `test_mut_bk_b_${Date.now()}`
+      p_mutation_id: bkBMutId
     });
     bkB = bkBData;
     const tokenB = bkB?.booking?.tokenNumber;
@@ -294,16 +311,26 @@ async function runTests() {
     console.error('Test execution error:', error);
     failed++;
   } finally {
-    // Clean up test records
+    // Clean up test records in isolated staging/local database only
     console.log('\n--- Cleaning up test records ---');
-    if (regSession?.id) await supabase.from('sessions').delete().eq('id', regSession.id);
-    if (openSession?.id) await supabase.from('sessions').delete().eq('id', openSession.id);
-    if (startResult?.session?.id) await supabase.from('sessions').delete().eq('id', startResult.session.id);
-    if (bk?.id) await supabase.from('bookings').delete().eq('id', bk.id);
-    if (bkA?.booking?.id) await supabase.from('bookings').delete().eq('id', bkA.booking.id);
-    if (bkB?.booking?.id) await supabase.from('bookings').delete().eq('id', bkB.booking.id);
+    const delSessionIds = [regSession?.id, openSession?.id, startResult?.session?.id].filter(Boolean);
+    const delBookingIds = [bk?.id, bkA?.booking?.id, bkB?.booking?.id].filter(Boolean);
+    if (delSessionIds.length) {
+      await supabase.from('operational_events').delete().in('entity_id', delSessionIds);
+      await supabase.from('mutation_receipts').delete().in('entity_id', delSessionIds);
+      await supabase.from('sessions').delete().in('id', delSessionIds);
+    }
+    if (delBookingIds.length) {
+      await supabase.from('operational_events').delete().in('entity_id', delBookingIds);
+      await supabase.from('mutation_receipts').delete().in('entity_id', delBookingIds);
+      await supabase.from('bookings').delete().in('id', delBookingIds);
+    }
+    if (createdMutationIds.length) {
+      await supabase.from('operational_events').delete().in('mutation_id', createdMutationIds);
+      await supabase.from('mutation_receipts').delete().in('mutation_id', createdMutationIds);
+    }
     if (testGroupId) await supabase.from('booking_groups').delete().eq('id', testGroupId);
-    await supabase.from('daily_token_sequences').delete().in('business_date', [testDateA, testDateB]);
+    await supabase.from('daily_token_sequences').delete().in('business_date', [testDateA, testDateB, '2099-01-03']);
 
     // Restore stations to available
     await supabase.from('stations').update({ status: 'available' }).in('id', ['pc-04', 'pc-05', 'pc-06', 'pc-07', 'pc-08']);

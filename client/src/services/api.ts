@@ -40,10 +40,19 @@ import {
   removeOfflineMutation,
   setOfflineMetadata,
   updateOfflineMutation,
+  upsertHistoryRecords,
   type OfflineMutation,
 } from './offlineStore.ts';
 import { supabase } from './supabase.ts';
 import { isSessionActiveInOperatingDay } from '../utils/sessionTiming.ts';
+import {
+  MAX_HISTORY_CHILD_BATCH_SIZE,
+  chunkIds,
+  filterHistoryRecords,
+  paginateHistoryGroups,
+  resolveHistoryDateWindowIst,
+  type HistoryBundleResult,
+} from '../utils/historyData.ts';
 import {
   fetchPendingFoodBillsBySessionIds,
   fetchSessionBillsBySessionIds,
@@ -242,6 +251,21 @@ function mapPause(raw: JsonRecord): GameSession['pauseIntervals'][number] {
   };
 }
 
+function mapTransfer(raw: JsonRecord): NonNullable<GameSession['transfers']>[number] {
+  return {
+    id: stringValue(raw.id),
+    sessionId: stringValue(raw.sessionId ?? raw.session_id),
+    fromStationId: stringValue(raw.fromStationId ?? raw.from_station_id),
+    fromStationName: stringValue(raw.fromStationName ?? raw.from_station_name),
+    toStationId: stringValue(raw.toStationId ?? raw.to_station_id),
+    toStationName: stringValue(raw.toStationName ?? raw.to_station_name),
+    reason: stringValue(raw.reason, 'Staff Adjustment'),
+    markSourceOutOfService: booleanValue(raw.markSourceOutOfService ?? raw.mark_source_out_of_service),
+    transferredAt: stringValue(raw.transferredAt ?? raw.transferred_at ?? raw.createdAt ?? raw.created_at),
+    createdAt: stringValue(raw.createdAt ?? raw.created_at ?? raw.transferredAt ?? raw.transferred_at),
+  };
+}
+
 function mapSession(raw: JsonRecord, station?: PhysicalStationInfo): GameSession {
   const stationId = stringValue(raw.stationId ?? raw.station_id);
   const publicDisplayId = `public-${stationId || 'station'}-${stringValue(raw.actualStartTime ?? raw.actual_start_time ?? raw.startTime ?? raw.start_time, 'live')}`;
@@ -289,6 +313,9 @@ function mapSession(raw: JsonRecord, station?: PhysicalStationInfo): GameSession
     extensions: asRecords(raw.extensions).map(mapExtension),
     playerChanges: asRecords(raw.playerChanges ?? raw.player_changes).map(mapPlayerChange),
     pauseIntervals: asRecords(raw.pauseIntervals ?? raw.pause_intervals).map(mapPause),
+    transfers: Array.isArray(raw.transfers)
+      ? asRecords(raw.transfers).map(mapTransfer)
+      : undefined,
     foodOrders: Array.isArray(raw.foodOrders ?? raw.food_orders)
       ? asRecords(raw.foodOrders ?? raw.food_orders).map(normalizeSessionFoodOrder)
       : undefined,
@@ -497,10 +524,7 @@ async function persistOperationResult(result: OperationResult): Promise<void> {
     const current = await readRecords<GameSession & JsonRecord>('sessions');
     const next = current.filter((item) => item.id !== result.session?.id);
     if (result.session.status === 'completed' || result.session.status === 'cancelled') {
-      const historyItems = await readRecords<HistoryRecord & JsonRecord>('history');
-      const nextHistory = historyItems.filter((item) => item.id !== result.session?.id && item.sessionId !== result.session?.id);
-      nextHistory.unshift(historyRecordFromSession(result.session) as unknown as HistoryRecord & JsonRecord);
-      await cacheRecords('history', nextHistory as unknown as JsonRecord[]);
+      await upsertHistoryRecords([historyRecordFromSession(result.session) as unknown as JsonRecord]);
     } else {
       next.push(result.session as unknown as GameSession & JsonRecord);
     }
@@ -517,16 +541,9 @@ async function persistOperationResult(result: OperationResult): Promise<void> {
     const next = current.filter((item) => !updatedIds.has(item.id));
     const cancelledItems = updatedBookings.filter((item) => item.status === 'CANCELLED');
     if (cancelledItems.length > 0) {
-      const cancelledIds = new Set(cancelledItems.map((item) => item.id));
-      const cancelledRecordIds = new Set(cancelledItems.map((item) => `booking-${item.id}`));
-      const historyItems = await readRecords<HistoryRecord & JsonRecord>('history');
-      const nextHistory = historyItems.filter(
-        (item) => !cancelledRecordIds.has(item.id) && !(item.bookingId && cancelledIds.has(item.bookingId)),
+      await upsertHistoryRecords(
+        cancelledItems.map((cancelled) => historyRecordFromCancelledBooking(cancelled) as unknown as JsonRecord),
       );
-      for (const cancelled of cancelledItems) {
-        nextHistory.unshift(historyRecordFromCancelledBooking(cancelled) as unknown as HistoryRecord & JsonRecord);
-      }
-      await cacheRecords('history', nextHistory as unknown as JsonRecord[]);
     }
     for (const item of updatedBookings) {
       next.push(item as unknown as BookingRecord & JsonRecord);
@@ -1865,6 +1882,7 @@ function historyRecordFromSession(session: GameSession, station?: PhysicalStatio
     extensions: session.extensions,
     playerChanges: session.playerChanges,
     pauseIntervals: session.pauseIntervals,
+    transfers: session.transfers || [],
     sessionBill: session.sessionBill ?? null,
     pendingFoodBill: session.pendingFoodBill ?? null,
     hasUnbilledFood: Boolean(
@@ -1918,166 +1936,406 @@ function historyRecordFromCancelledBooking(booking: BookingRecord, station?: Phy
   };
 }
 
-async function loadHistoryRecords(): Promise<HistoryRecord[]> {
-  if (isBrowserOffline()) return readRecords<HistoryRecord & JsonRecord>('history') as Promise<HistoryRecord[]>;
-  try {
-    const [sessionsResponse, bookingsResponse, stations] = await Promise.all([
-      supabase.from('sessions').select('*').in('status', ['completed', 'cancelled']),
-      supabase.from('bookings').select('*').eq('status', 'CANCELLED'),
-      fetchSetupsList(),
-    ]);
-    if (sessionsResponse.error) throw new Error(sessionsResponse.error.message);
-    if (bookingsResponse.error) throw new Error(bookingsResponse.error.message);
-    const stationById = new Map(stations.map((station) => [station.id, station]));
-    const sessionRows = asRecords(sessionsResponse.data);
-    const sessionIds = sessionRows.map((row) => stringValue(row.id)).filter(Boolean);
-    const completedSessionIds = sessionRows
-      .filter((row) => stringValue(row.status) === 'completed')
-      .map((row) => stringValue(row.id))
-      .filter(Boolean);
-    const [extensions, changes, pauses, sessionBills, pendingFoodBills, unbilledFoodSessionIds] = await Promise.all([
-      sessionIds.length ? supabase.from('session_extensions').select('*').in('session_id', sessionIds) : Promise.resolve({ data: [], error: null }),
-      sessionIds.length ? supabase.from('session_player_changes').select('*').in('session_id', sessionIds) : Promise.resolve({ data: [], error: null }),
-      sessionIds.length ? supabase.from('session_pause_intervals').select('*').in('session_id', sessionIds) : Promise.resolve({ data: [], error: null }),
-      sessionIds.length ? fetchSessionBillsBySessionIds(sessionIds).catch(() => []) : Promise.resolve([] as SessionBill[]),
-      completedSessionIds.length ? fetchPendingFoodBillsBySessionIds(completedSessionIds).catch(() => []) : Promise.resolve([] as SessionPendingFoodBill[]),
-      completedSessionIds.length ? fetchUnbilledFoodSessionIds(completedSessionIds).catch(() => []) : Promise.resolve([] as string[]),
-    ]);
-    if (extensions.error) throw new Error(extensions.error.message);
-    if (changes.error) throw new Error(changes.error.message);
-    if (pauses.error) throw new Error(pauses.error.message);
-    const billBySessionId = new Map<string, SessionBill>(sessionBills.map((bill) => [bill.sessionId, bill]));
-    const pendingBySessionId = new Map<string, SessionPendingFoodBill>(
-      pendingFoodBills.map((pending) => [pending.sessionId, pending]),
+function normalizeHistoryRecord(raw: JsonRecord): HistoryRecord {
+  const sessionBillRaw = raw.sessionBill ?? raw.session_bill;
+  const pendingBillRaw = raw.pendingFoodBill ?? raw.pending_food_bill;
+  const sessionBill = sessionBillRaw && typeof sessionBillRaw === 'object'
+    ? normalizeSessionBill(asRecord(sessionBillRaw))
+    : null;
+  const pendingFoodBill = sessionBill
+    ? null
+    : pendingBillRaw && typeof pendingBillRaw === 'object'
+      ? normalizeSessionPendingFoodBill(asRecord(pendingBillRaw))
+      : null;
+  const actualStartTime = stringValue(raw.actualStartTime ?? raw.actual_start_time ?? raw.startTime ?? raw.start_time);
+  const completedAt = stringValue(raw.completedAt ?? raw.completed_at ?? raw.finalEndTime ?? raw.final_end_time ?? actualStartTime);
+
+  return {
+    id: stringValue(raw.id),
+    sessionId: stringValue(raw.sessionId ?? raw.session_id),
+    bookingId: nullableString(raw.bookingId ?? raw.booking_id),
+    groupId: nullableString(raw.groupId ?? raw.group_id),
+    stationId: stringValue(raw.stationId ?? raw.station_id),
+    stationName: stringValue(raw.stationName ?? raw.station_name),
+    stationLabel: nullableString(raw.stationLabel ?? raw.station_label) || undefined,
+    setupTypeId: stringValue(raw.setupTypeId ?? raw.setup_type_id),
+    setupTitle: stringValue(raw.setupTitle ?? raw.setup_title),
+    platform: stringValue(raw.platform),
+    category: stringValue(raw.category),
+    tier: nullableString(raw.tier),
+    customerName: stringValue(raw.customerName ?? raw.customer_name, 'Customer'),
+    customerPhone: nullableString(raw.customerPhone ?? raw.customer_phone),
+    playerCount: Math.max(1, numberValue(raw.playerCount ?? raw.player_count, 1)),
+    initialPlayerCount: Math.max(1, numberValue(raw.initialPlayerCount ?? raw.initial_player_count ?? raw.playerCount ?? raw.player_count, 1)),
+    actualStartTime,
+    startTime: stringValue(raw.startTime ?? raw.start_time ?? actualStartTime),
+    endTime: stringValue(raw.endTime ?? raw.end_time ?? completedAt),
+    plannedDurationMinutes: numberValue(raw.plannedDurationMinutes ?? raw.planned_duration_minutes ?? raw.durationMinutes ?? raw.duration_minutes),
+    durationMinutes: numberValue(raw.durationMinutes ?? raw.duration_minutes ?? raw.plannedDurationMinutes ?? raw.planned_duration_minutes),
+    mode: stringValue(raw.mode, 'FIXED'),
+    scheduledStartTime: nullableString(raw.scheduledStartTime ?? raw.scheduled_start_time) || undefined,
+    scheduledEndTime: nullableString(raw.scheduledEndTime ?? raw.scheduled_end_time) || undefined,
+    finalEndTime: stringValue(raw.finalEndTime ?? raw.final_end_time ?? completedAt),
+    startMethod: (stringValue(raw.startMethod ?? raw.start_method, 'MANUAL').toUpperCase() === 'AUTO' ? 'AUTO' : 'MANUAL'),
+    totalPlayedSeconds: Math.max(0, numberValue(raw.totalPlayedSeconds ?? raw.total_played_seconds)),
+    totalPauseSeconds: Math.max(0, numberValue(raw.totalPauseSeconds ?? raw.total_pause_seconds)),
+    tokenNumber: nullableNumber(raw.tokenNumber ?? raw.token_number) ?? undefined,
+    tokenDisplay: nullableString(raw.tokenDisplay ?? raw.token_display) || undefined,
+    businessDate: nullableString(raw.businessDate ?? raw.business_date) || undefined,
+    status: stringValue(raw.status, 'COMPLETED').toUpperCase() === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
+    completedAt,
+    extensions: asRecords(raw.extensions).map(mapExtension),
+    playerChanges: asRecords(raw.playerChanges ?? raw.player_changes).map(mapPlayerChange),
+    pauseIntervals: asRecords(raw.pauseIntervals ?? raw.pause_intervals).map(mapPause),
+    transfers: asRecords(raw.transfers).map(mapTransfer),
+    sessionBill,
+    pendingFoodBill,
+    hasUnbilledFood: Boolean(
+      !sessionBill
+      && (booleanValue(raw.hasUnbilledFood ?? raw.has_unbilled_food)
+        || pendingFoodBill?.status === 'PENDING_PRICE_APPROVAL'),
+    ),
+  };
+}
+
+function normalizeHistoryGroup(raw: JsonRecord): HistoryGroupItem {
+  const records = asRecords(raw.records).map(normalizeHistoryRecord);
+  const first = records[0];
+  return {
+    id: stringValue(raw.id, first?.groupId || first?.id || ''),
+    groupId: nullableString(raw.groupId ?? raw.group_id) ?? first?.groupId ?? null,
+    groupName: stringValue(raw.groupName ?? raw.group_name, first?.customerName || 'Customer'),
+    customerPhone: nullableString(raw.customerPhone ?? raw.customer_phone) ?? first?.customerPhone ?? null,
+    tokenNumber: nullableNumber(raw.tokenNumber ?? raw.token_number) ?? first?.tokenNumber,
+    tokenDisplay: nullableString(raw.tokenDisplay ?? raw.token_display) || first?.tokenDisplay,
+    businessDate: nullableString(raw.businessDate ?? raw.business_date) || first?.businessDate,
+    date: stringValue(raw.date, first ? getBusinessDateForRecord(first) : ''),
+    totalSetups: Math.max(records.length, numberValue(raw.totalSetups ?? raw.total_setups, records.length)),
+    totalPlayers: numberValue(
+      raw.totalPlayers ?? raw.total_players,
+      records.reduce((sum, item) => sum + item.playerCount, 0),
+    ),
+    status: stringValue(raw.status, 'COMPLETED').toUpperCase() === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
+    completedAt: stringValue(raw.completedAt ?? raw.completed_at, first?.completedAt || ''),
+    records,
+  };
+}
+
+const HISTORY_POSTGREST_PAGE_SIZE = 500;
+
+async function fetchPaginatedPostgrestRows(
+  fetchPage: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
+  pageSize = HISTORY_POSTGREST_PAGE_SIZE,
+): Promise<JsonRecord[]> {
+  const allRows: JsonRecord[] = [];
+  let offset = 0;
+
+  while (true) {
+    const { data, error } = await fetchPage(offset, offset + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const pageRows = asRecords(data);
+    allRows.push(...pageRows);
+    if (pageRows.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return allRows;
+}
+
+async function fetchChildRowsInChunks(
+  table: 'session_extensions' | 'session_player_changes' | 'session_pause_intervals' | 'session_transfers',
+  sessionIds: readonly string[],
+): Promise<JsonRecord[]> {
+  if (sessionIds.length === 0) return [];
+  const batches = chunkIds(sessionIds, MAX_HISTORY_CHILD_BATCH_SIZE);
+  const allRows: JsonRecord[] = [];
+
+  for (const batch of batches) {
+    const rows = await fetchPaginatedPostgrestRows((from, to) =>
+      supabase
+        .from(table)
+        .select('*')
+        .in('session_id', batch)
+        .order('id', { ascending: true })
+        .range(from, to),
     );
-    const unbilledFoodSet = new Set(unbilledFoodSessionIds);
-    const bySession = new Map<string, JsonRecord>();
-    for (const row of sessionRows) {
-      const id = stringValue(row.id);
-      const bill = billBySessionId.get(id) ?? null;
-      const pending = bill ? null : (pendingBySessionId.get(id) ?? null);
-      bySession.set(id, {
-        ...row,
-        extensions: asRecords(extensions.data).filter((item) => stringValue(item.session_id) === id),
-        playerChanges: asRecords(changes.data).filter((item) => stringValue(item.session_id) === id),
-        pauseIntervals: asRecords(pauses.data).filter((item) => stringValue(item.session_id) === id),
-        sessionBill: bill,
-        pendingFoodBill: pending,
-        hasUnbilledFood: !bill && (unbilledFoodSet.has(id) || pending?.status === 'PENDING_PRICE_APPROVAL'),
-      });
+    allRows.push(...rows);
+  }
+
+  return allRows;
+}
+
+async function fetchBoundedPostgrestHistoryRecords(params: HistoryFilterParams = {}): Promise<HistoryRecord[]> {
+  const window = resolveHistoryDateWindowIst(params);
+
+  const [sessionRows, cancelledBookingRows, stations] = await Promise.all([
+    fetchPaginatedPostgrestRows((from, to) => {
+      let query = supabase
+        .from('sessions')
+        .select('*')
+        .in('status', ['completed', 'cancelled'])
+        .order('completed_at', { ascending: false, nullsFirst: false })
+        .order('id', { ascending: false })
+        .range(from, to);
+
+      if (window.startIso && window.endExclusiveIso) {
+        query = query.or(
+          `and(completed_at.gte.${window.startIso},completed_at.lt.${window.endExclusiveIso}),completed_at.is.null`,
+        );
+      } else if (window.startIso) {
+        query = query.or(`completed_at.gte.${window.startIso},completed_at.is.null`);
+      } else if (window.endExclusiveIso) {
+        query = query.or(`completed_at.lt.${window.endExclusiveIso},completed_at.is.null`);
+      }
+
+      return query;
+    }),
+    fetchPaginatedPostgrestRows((from, to) => {
+      let query = supabase
+        .from('bookings')
+        .select('*')
+        .eq('status', 'CANCELLED')
+        .order('updated_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to);
+
+      if (window.startIso) {
+        query = query.gte('updated_at', window.startIso);
+      }
+      if (window.endExclusiveIso) {
+        query = query.lt('updated_at', window.endExclusiveIso);
+      }
+
+      return query;
+    }),
+    fetchSetupsList(),
+  ]);
+
+  const stationById = new Map(stations.map((station) => [station.id, station]));
+  const sessionIds = sessionRows.map((row) => stringValue(row.id)).filter(Boolean);
+  const completedSessionIds = sessionRows
+    .filter((row) => stringValue(row.status) === 'completed')
+    .map((row) => stringValue(row.id))
+    .filter(Boolean);
+
+  const [extensions, changes, pauses, transfers, sessionBills, pendingFoodBills, unbilledFoodSessionIds] = await Promise.all([
+    fetchChildRowsInChunks('session_extensions', sessionIds),
+    fetchChildRowsInChunks('session_player_changes', sessionIds),
+    fetchChildRowsInChunks('session_pause_intervals', sessionIds),
+    fetchChildRowsInChunks('session_transfers', sessionIds),
+    sessionIds.length ? fetchSessionBillsBySessionIds(sessionIds) : Promise.resolve([] as SessionBill[]),
+    completedSessionIds.length ? fetchPendingFoodBillsBySessionIds(completedSessionIds) : Promise.resolve([] as SessionPendingFoodBill[]),
+    completedSessionIds.length ? fetchUnbilledFoodSessionIds(completedSessionIds) : Promise.resolve([] as string[]),
+  ]);
+
+  const extBySession = new Map<string, JsonRecord[]>();
+  for (const item of extensions) {
+    const sid = stringValue(item.session_id);
+    if (sid) extBySession.set(sid, [...(extBySession.get(sid) || []), item]);
+  }
+  const changesBySession = new Map<string, JsonRecord[]>();
+  for (const item of changes) {
+    const sid = stringValue(item.session_id);
+    if (sid) changesBySession.set(sid, [...(changesBySession.get(sid) || []), item]);
+  }
+  const pausesBySession = new Map<string, JsonRecord[]>();
+  for (const item of pauses) {
+    const sid = stringValue(item.session_id);
+    if (sid) pausesBySession.set(sid, [...(pausesBySession.get(sid) || []), item]);
+  }
+  const transfersBySession = new Map<string, JsonRecord[]>();
+  for (const item of transfers) {
+    const sid = stringValue(item.session_id);
+    if (sid) transfersBySession.set(sid, [...(transfersBySession.get(sid) || []), item]);
+  }
+
+  const billBySessionId = new Map<string, SessionBill>(sessionBills.map((bill) => [bill.sessionId, bill]));
+  const pendingBySessionId = new Map<string, SessionPendingFoodBill>(
+    pendingFoodBills.map((pending) => [pending.sessionId, pending]),
+  );
+  const unbilledFoodSet = new Set(unbilledFoodSessionIds);
+  const completedSessionIdSet = new Set(sessionIds);
+
+  const mappedSessions = sessionRows.map((row) => {
+    const id = stringValue(row.id);
+    const bill = billBySessionId.get(id) ?? null;
+    const pending = bill ? null : (pendingBySessionId.get(id) ?? null);
+    const hydrated: JsonRecord = {
+      ...row,
+      extensions: extBySession.get(id) || [],
+      playerChanges: changesBySession.get(id) || [],
+      pauseIntervals: pausesBySession.get(id) || [],
+      transfers: transfersBySession.get(id) || [],
+      sessionBill: bill,
+      pendingFoodBill: pending,
+      hasUnbilledFood: !bill && (unbilledFoodSet.has(id) || pending?.status === 'PENDING_PRICE_APPROVAL'),
+    };
+    const session = mapSession(hydrated, stationById.get(stringValue(row.station_id)));
+    return historyRecordFromSession(session, stationById.get(session.stationId));
+  });
+
+  const mappedCancelledBookings = cancelledBookingRows
+    .filter((row) => {
+      const linkedSessionId = nullableString(row.session_id);
+      return !linkedSessionId || !completedSessionIdSet.has(linkedSessionId);
+    })
+    .map((row) => {
+      const booking = mapBooking(row, stationById.get(stringValue(row.station_id)));
+      return historyRecordFromCancelledBooking(booking, stationById.get(booking.stationId));
+    });
+
+  const records = [...mappedSessions, ...mappedCancelledBookings];
+  await upsertHistoryRecords(records as unknown as JsonRecord[]);
+  return records;
+}
+
+function normalizeHistoryParams(params: HistoryFilterParams = {}): Required<Pick<HistoryFilterParams, 'dateRange' | 'stationId' | 'mode' | 'status' | 'customer' | 'page' | 'limit'>> & Pick<HistoryFilterParams, 'startDate' | 'endDate'> {
+  return {
+    dateRange: params.dateRange || 'today',
+    startDate: params.startDate?.trim() || undefined,
+    endDate: params.endDate?.trim() || undefined,
+    stationId: params.stationId?.trim() || 'ALL',
+    mode: params.mode?.trim() || 'ALL',
+    status: params.status || 'ALL',
+    customer: params.customer || '',
+    page: Math.max(1, Math.floor(params.page || 1)),
+    limit: Math.max(1, Math.min(200, Math.floor(params.limit || 10))),
+  };
+}
+
+const historyBundleRequests = new Map<string, Promise<HistoryBundleResult>>();
+
+async function loadOfflineHistoryBundle(params: HistoryFilterParams): Promise<HistoryBundleResult> {
+  const cachedRaw = await readRecords<HistoryRecord & JsonRecord>('history');
+  const cachedRecords = cachedRaw.map((item) => normalizeHistoryRecord(item as JsonRecord));
+  return paginateHistoryGroups(filterHistoryRecords(cachedRecords, params), params);
+}
+
+export async function fetchHistoryBundle(params: HistoryFilterParams = {}): Promise<HistoryBundleResult> {
+  const normalized = normalizeHistoryParams(params);
+  if (isBrowserOffline()) {
+    return loadOfflineHistoryBundle(normalized);
+  }
+
+  const key = JSON.stringify(normalized);
+  const existing = historyBundleRequests.get(key);
+  if (existing) return existing;
+
+  const request = (async (): Promise<HistoryBundleResult> => {
+    try {
+      const rpcRes = await supabase.rpc('rd_get_history_data', { p_params: normalized });
+      if (rpcRes.error) {
+        const msg = (rpcRes.error.message || '').toLowerCase();
+        const isMissingRpc = rpcRes.error.code === 'PGRST202' || msg.includes('could not find the function') || msg.includes('does not exist');
+        if (!isMissingRpc) {
+          throw new Error(rpcRes.error.message);
+        }
+        const fallbackRecords = await fetchBoundedPostgrestHistoryRecords(normalized);
+        return paginateHistoryGroups(filterHistoryRecords(fallbackRecords, normalized), normalized);
+      }
+
+      const raw = asRecord(rpcRes.data);
+      const groups = asRecords(raw.groups).map(normalizeHistoryGroup);
+      const records = groups.flatMap((group) => group.records);
+      const summaryRaw = asRecord(raw.summary);
+      const completedCount = numberValue(summaryRaw.completedCount);
+      const cancelledCount = numberValue(summaryRaw.cancelledCount);
+      const totalSessions = numberValue(summaryRaw.totalSessions, completedCount + cancelledCount);
+      const limit = Math.max(1, numberValue(raw.limit, normalized.limit));
+      const page = Math.max(1, numberValue(raw.page, normalized.page));
+      const total = Math.max(0, numberValue(raw.total, groups.length));
+      const totalPages = Math.max(1, numberValue(raw.totalPages, Math.ceil(total / limit)));
+
+      await upsertHistoryRecords(records as unknown as JsonRecord[]);
+
+      return {
+        groups,
+        records,
+        total,
+        page,
+        limit,
+        totalPages,
+        summary: {
+          totalSessions,
+          completedCount,
+          cancelledCount,
+        },
+      };
+    } catch (error) {
+      if (isNetworkError(error)) {
+        return loadOfflineHistoryBundle(normalized);
+      }
+      throw error;
     }
-    const records = [
-      ...Array.from(bySession.values()).map((row) => {
-        const session = mapSession(row, stationById.get(stringValue(row.station_id)));
-        return historyRecordFromSession(session, stationById.get(session.stationId));
-      }),
-      ...asRecords(bookingsResponse.data).map((row) => {
-        const booking = mapBooking(row, stationById.get(stringValue(row.station_id)));
-        return historyRecordFromCancelledBooking(booking, stationById.get(booking.stationId));
-      }),
-    ].sort((left, right) => right.completedAt.localeCompare(left.completedAt));
-    await cacheRecords('history', records as unknown as JsonRecord[]);
-    return records;
+  })().finally(() => {
+    historyBundleRequests.delete(key);
+  });
+
+  historyBundleRequests.set(key, request);
+  return request;
+}
+
+export async function fetchHistoryList(params: HistoryFilterParams = {}): Promise<PaginatedHistoryResponse> {
+  const { groups, records, total, page, limit, totalPages } = await fetchHistoryBundle(params);
+  return { groups, records, total, page, limit, totalPages };
+}
+
+export async function fetchHistorySummary(params: HistoryFilterParams = {}): Promise<HistorySummary> {
+  const { summary } = await fetchHistoryBundle(params);
+  return summary;
+}
+
+export async function fetchHistoryDetail(id: string): Promise<HistoryRecord> {
+  const trimmed = id.trim();
+  if (!trimmed) throw new CloudOperationError('History record not found.');
+  if (isBrowserOffline()) {
+    const cachedRaw = await readRecords<HistoryRecord & JsonRecord>('history');
+    const cached = cachedRaw.map((item) => normalizeHistoryRecord(item as JsonRecord));
+    const found = cached.find((item) => item.id === trimmed || item.sessionId === trimmed || item.bookingId === trimmed);
+    if (!found) throw new CloudOperationError('History record not found.');
+    return found;
+  }
+
+  try {
+    const rpcRes = await supabase.rpc('rd_get_history_detail', { p_id: trimmed });
+    if (rpcRes.error) {
+      const msg = (rpcRes.error.message || '').toLowerCase();
+      const isMissingRpc = rpcRes.error.code === 'PGRST202' || msg.includes('could not find the function') || msg.includes('does not exist');
+      if (!isMissingRpc) {
+        throw new Error(rpcRes.error.message);
+      }
+      const records = await fetchBoundedPostgrestHistoryRecords({ dateRange: 'thismonth' });
+      const found = records.find((item) => item.id === trimmed || item.sessionId === trimmed || item.bookingId === trimmed);
+      if (!found) throw new CloudOperationError('History record not found.');
+      return found;
+    }
+
+    const raw = asRecord(rpcRes.data);
+    if (Object.keys(raw).length === 0) {
+      throw new CloudOperationError('History record not found.');
+    }
+    const detail = normalizeHistoryRecord(raw);
+    await upsertHistoryRecords([detail as unknown as JsonRecord]);
+    return detail;
   } catch (error) {
-    if (isNetworkError(error)) return readRecords<HistoryRecord & JsonRecord>('history') as Promise<HistoryRecord[]>;
+    if (isNetworkError(error)) {
+      const cachedRaw = await readRecords<HistoryRecord & JsonRecord>('history');
+      const cached = cachedRaw.map((item) => normalizeHistoryRecord(item as JsonRecord));
+      const found = cached.find((item) => item.id === trimmed || item.sessionId === trimmed || item.bookingId === trimmed);
+      if (found) return found;
+    }
     throw error;
   }
 }
 
-function filterHistory(records: HistoryRecord[], params: HistoryFilterParams): HistoryRecord[] {
-  const todayStr = getOperatingBusinessDateStr();
-  const needle = (params.customer || '').trim().toLowerCase();
-
-  const todayParts = todayStr.split('-').map(Number);
-  const todayDateObj = new Date(todayParts[0], todayParts[1] - 1, todayParts[2]);
-  const yesterdayObj = new Date(todayDateObj);
-  yesterdayObj.setDate(yesterdayObj.getDate() - 1);
-  const yesterdayStr = `${yesterdayObj.getFullYear()}-${String(yesterdayObj.getMonth() + 1).padStart(2, '0')}-${String(yesterdayObj.getDate()).padStart(2, '0')}`;
-
-  const sevenDaysAgoObj = new Date(todayDateObj);
-  sevenDaysAgoObj.setDate(sevenDaysAgoObj.getDate() - 6);
-  const sevenDaysAgoStr = `${sevenDaysAgoObj.getFullYear()}-${String(sevenDaysAgoObj.getMonth() + 1).padStart(2, '0')}-${String(sevenDaysAgoObj.getDate()).padStart(2, '0')}`;
-
-  const currentMonthStr = todayStr.slice(0, 7);
-
-  return records.filter((record) => {
-    const recordDateStr = getBusinessDateForRecord(record);
-
-    if (params.startDate && recordDateStr < params.startDate) return false;
-    if (params.endDate && recordDateStr > params.endDate) return false;
-
-    if (!params.startDate && !params.endDate) {
-      if (params.dateRange === 'today' && recordDateStr !== todayStr) return false;
-      if (params.dateRange === 'yesterday' && recordDateStr !== yesterdayStr) return false;
-      if (params.dateRange === 'last7days' && (recordDateStr < sevenDaysAgoStr || recordDateStr > todayStr)) return false;
-      if (params.dateRange === 'thismonth' && !recordDateStr.startsWith(currentMonthStr)) return false;
-    }
-
-    if (params.stationId && params.stationId !== 'ALL' && record.stationId !== params.stationId) return false;
-    if (params.mode && params.mode !== 'ALL' && record.mode !== params.mode) return false;
-    if (params.status && params.status !== 'ALL' && record.status !== params.status) return false;
-    return !needle || record.customerName.toLowerCase().includes(needle);
-  });
-}
-
-function groupHistory(records: HistoryRecord[]): HistoryGroupItem[] {
-  const groups = new Map<string, HistoryRecord[]>();
-  for (const record of records) {
-    const key = record.groupId || record.id;
-    groups.set(key, [...(groups.get(key) || []), record]);
-  }
-  return Array.from(groups.entries()).map(([id, groupRecords]) => {
-    const first = groupRecords[0];
-    return {
-      id,
-      groupId: first.groupId,
-      groupName: first.customerName,
-      customerPhone: first.customerPhone,
-      date: getBusinessDateForRecord(first),
-      totalSetups: groupRecords.length,
-      totalPlayers: groupRecords.reduce((sum, record) => sum + record.playerCount, 0),
-      status: groupRecords.some((record) => record.status === 'COMPLETED') ? 'COMPLETED' : 'CANCELLED',
-      tokenNumber: first.tokenNumber,
-      tokenDisplay: first.tokenDisplay,
-      businessDate: first.businessDate,
-      completedAt: first.completedAt,
-      records: groupRecords,
-    };
-  });
-}
-
-export async function fetchHistoryList(params: HistoryFilterParams = {}): Promise<PaginatedHistoryResponse> {
-  const records = filterHistory(await loadHistoryRecords(), params);
-  const page = Math.max(1, params.page || 1);
-  const limit = Math.max(1, params.limit || 10);
-  const total = records.length;
-  return {
-    groups: groupHistory(records),
-    records: records.slice((page - 1) * limit, page * limit),
-    total,
-    page,
-    limit,
-    totalPages: Math.max(1, Math.ceil(total / limit)),
-  };
-}
-
-export async function fetchHistorySummary(params: HistoryFilterParams = {}): Promise<HistorySummary> {
-  const records = filterHistory(await loadHistoryRecords(), params);
-  return {
-    totalSessions: records.length,
-    completedCount: records.filter((record) => record.status === 'COMPLETED').length,
-    cancelledCount: records.filter((record) => record.status === 'CANCELLED').length,
-  };
-}
-
-export async function fetchHistoryDetail(id: string): Promise<HistoryRecord> {
-  const record = (await loadHistoryRecords()).find((item) => item.id === id || item.sessionId === id || item.bookingId === id);
-  if (!record) throw new CloudOperationError('History record not found.');
-  return record;
-}
-
 export async function fetchRecentActivity(limit = 5): Promise<RecentActivityItem[]> {
-  return (await loadHistoryRecords()).slice(0, limit).map((record) => ({
+  const safeLimit = Math.max(1, Math.floor(limit));
+  const { records } = await fetchHistoryBundle({
+    dateRange: 'last7days',
+    page: 1,
+    limit: safeLimit,
+  });
+  return records.slice(0, safeLimit).map((record) => ({
     id: record.id,
     completedAt: record.completedAt,
     timeFormatted: new Date(record.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),

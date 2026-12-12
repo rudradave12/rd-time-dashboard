@@ -854,57 +854,51 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
     return normalizeSessionBill(asRecord(res.data));
   };
 
-  const fetchSessionBillsBySessionIds = async (sessionIds: readonly string[]): Promise<SessionBill[]> => {
+  const invokeIdBatchRpc = async <TItem>(
+    fnName: string,
+    sessionIds: readonly string[],
+    mapItems: (rawData: unknown) => TItem[],
+  ): Promise<TItem[]> => {
     const cleanIds = sessionIds.map((id) => id.trim()).filter(Boolean);
     if (cleanIds.length === 0 || !deps.isOnline()) return [];
-    const res = await deps.invokeRpc<unknown>('rd_list_session_bills', { p_session_ids: cleanIds });
-    if (res.error) {
-      // Gracefully skip if running against a test stub that has not implemented rd_list_session_bills.
-      const msg = (res.error.message || '').toLowerCase();
-      if (res.error.code === 'PGRST202' || msg.includes('could not find the function') || msg.includes('does not exist')) {
-        return [];
+    const out: TItem[] = [];
+    for (let i = 0; i < cleanIds.length; i += 100) {
+      const batch = cleanIds.slice(i, i + 100);
+      const res = await deps.invokeRpc<unknown>(fnName, { p_session_ids: batch });
+      if (res.error) {
+        const msg = (res.error.message || '').toLowerCase();
+        if (res.error.code === 'PGRST202' || msg.includes('could not find the function') || msg.includes('does not exist')) {
+          return [];
+        }
+        throw new SessionBillingApiError(res.error.message, res.error.code);
       }
-      throw new SessionBillingApiError(res.error.message, res.error.code);
+      out.push(...mapItems(res.data));
     }
-    return asRecords(res.data)
-      .map((item) => normalizeSessionBill(item))
-      .filter((item): item is SessionBill => Boolean(item));
+    return out;
   };
 
-  const fetchUnbilledFoodSessionIds = async (sessionIds: readonly string[]): Promise<string[]> => {
-    const cleanIds = sessionIds.map((id) => id.trim()).filter(Boolean);
-    if (cleanIds.length === 0 || !deps.isOnline()) return [];
-    const res = await deps.invokeRpc<unknown>('rd_list_unbilled_food_session_ids', { p_session_ids: cleanIds });
-    if (res.error) {
-      const msg = (res.error.message || '').toLowerCase();
-      if (res.error.code === 'PGRST202' || msg.includes('could not find the function') || msg.includes('does not exist')) {
-        return [];
-      }
-      throw new SessionBillingApiError(res.error.message, res.error.code);
-    }
-    if (!Array.isArray(res.data)) return [];
-    return res.data
-      .map((item) => (typeof item === 'string' ? item.trim() : ''))
-      .filter(Boolean);
-  };
+  const fetchSessionBillsBySessionIds = async (sessionIds: readonly string[]): Promise<SessionBill[]> =>
+    invokeIdBatchRpc('rd_list_session_bills', sessionIds, (rawData) =>
+      asRecords(rawData)
+        .map((item) => normalizeSessionBill(item))
+        .filter((item): item is SessionBill => Boolean(item)),
+    );
+
+  const fetchUnbilledFoodSessionIds = async (sessionIds: readonly string[]): Promise<string[]> =>
+    invokeIdBatchRpc('rd_list_unbilled_food_session_ids', sessionIds, (rawData) =>
+      Array.isArray(rawData)
+        ? rawData.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+        : [],
+    );
 
   const fetchPendingFoodBillsBySessionIds = async (
     sessionIds: readonly string[],
-  ): Promise<SessionPendingFoodBill[]> => {
-    const cleanIds = sessionIds.map((id) => id.trim()).filter(Boolean);
-    if (cleanIds.length === 0 || !deps.isOnline()) return [];
-    const res = await deps.invokeRpc<unknown>('rd_list_pending_food_bills', { p_session_ids: cleanIds });
-    if (res.error) {
-      const msg = (res.error.message || '').toLowerCase();
-      if (res.error.code === 'PGRST202' || msg.includes('could not find the function') || msg.includes('does not exist')) {
-        return [];
-      }
-      throw new SessionBillingApiError(res.error.message, res.error.code);
-    }
-    return asRecords(res.data)
-      .map((item) => normalizeSessionPendingFoodBill(item))
-      .filter((item): item is SessionPendingFoodBill => Boolean(item));
-  };
+  ): Promise<SessionPendingFoodBill[]> =>
+    invokeIdBatchRpc('rd_list_pending_food_bills', sessionIds, (rawData) =>
+      asRecords(rawData)
+        .map((item) => normalizeSessionPendingFoodBill(item))
+        .filter((item): item is SessionPendingFoodBill => Boolean(item)),
+    );
 
   return {
     fetchSessionFoodMenu,

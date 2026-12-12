@@ -70,6 +70,21 @@ export async function cacheRecords(
   await transaction.done;
 }
 
+/**
+ * Merges newly fetched or completed History records into the IndexedDB `history`
+ * store without wiping cached entries from other date ranges or pages.
+ */
+export async function upsertHistoryRecords(records: Array<Record<string, unknown>>): Promise<void> {
+  if (records.length === 0) return;
+  const database = await db();
+  const transaction = database.transaction('history', 'readwrite');
+  for (const record of records) {
+    const id = String(record.id || '');
+    if (id) await transaction.store.put(record, id);
+  }
+  await transaction.done;
+}
+
 export async function readRecords<T extends Record<string, unknown>>(
   store: 'setups' | 'bookings' | 'sessions' | 'conflicts' | 'history',
 ): Promise<T[]> {

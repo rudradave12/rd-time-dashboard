@@ -9,6 +9,7 @@ import {
   SETUP_CAPACITY_REGISTRY,
 } from '../client/src/utils/availabilityEngine.ts';
 import { getOperatingDayLimits } from '../client/src/utils/timeFormat.ts';
+import { assertSyntheticTestBusinessDate, resolveStagingMutationTarget } from './test-mutation-safety.mjs';
 
 if (fs.existsSync('.env')) {
   process.loadEnvFile?.('.env');
@@ -17,19 +18,20 @@ if (fs.existsSync('.env')) {
 function normalizeSupabaseUrl(value) {
   return String(value || '')
     .trim()
+    .replace(/\/+$/, '')
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '');
 }
 
-const SUPABASE_URL = normalizeSupabaseUrl(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
-const SUPABASE_KEY = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  throw new Error('Set SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SECRET_KEY in environment or .env');
+const unitOnly = process.argv.includes('--unit-only');
+let supabase = null;
+if (!unitOnly) {
+  const { supabaseUrl, supabaseKey: SUPABASE_KEY } = resolveStagingMutationTarget();
+  const SUPABASE_URL = normalizeSupabaseUrl(supabaseUrl);
+  supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { persistSession: false },
+  });
 }
-
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { persistSession: false },
-});
 
 console.log('================================================================');
 console.log('   TASK 3: FINAL "NEXT AVAILABLE" MODE VERIFICATION SUITE       ');
@@ -327,8 +329,10 @@ runTest('N', 'Multi-setup Advanced Booking (50 A, 50 B & 50 C booked together) â
 // -------------------------------------------------------------
 // Test O: Daily Token System receives normal token on booking creation
 // -------------------------------------------------------------
+if (!unitOnly) {
 await runAsyncTest('O', 'Confirmed Next Available booking receives daily token (TOKEN #XXX)', async () => {
   const testDate = '2099-01-03';
+  assertSyntheticTestBusinessDate(testDate);
   // Clean up
   await supabase.from('daily_token_sequences').delete().eq('business_date', testDate);
 
@@ -357,9 +361,12 @@ await runAsyncTest('O', 'Confirmed Next Available booking receives daily token (
   assert.equal(data.booking.tokenDisplay, 'TOKEN #001', `Token display must be TOKEN #001 (got ${data.booking.tokenDisplay})`);
 
   // Clean up test record
+  await supabase.from('operational_events').delete().eq('mutation_id', mutationId);
+  await supabase.from('mutation_receipts').delete().eq('mutation_id', mutationId);
   await supabase.from('bookings').delete().eq('id', data.booking.id);
   await supabase.from('daily_token_sequences').delete().eq('business_date', testDate);
 });
+}
 
 // -------------------------------------------------------------
 // Test P: Offline queue integration & formatWaitTimeHuman helper
