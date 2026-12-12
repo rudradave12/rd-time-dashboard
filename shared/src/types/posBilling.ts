@@ -6,6 +6,10 @@ export type PosSetupCategory =
   | 'pro_pc'
   | 'regular_pc';
 
+export type PosFoodCategory = 'quick_bites' | 'beverages' | 'desserts';
+
+export type PosRevenueCategory = PosSetupCategory | PosFoodCategory;
+
 export type PosPlatform = 'PS4' | 'PS5' | 'PC';
 
 export type PosPaymentMethod = 'CASH' | 'UPI';
@@ -121,6 +125,55 @@ export interface PosBillDeletionAudit {
   readonly deletedAtIso: string;
 }
 
+export interface PosFoodItem {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly category: PosFoodCategory;
+  readonly categoryLabel: string;
+  /** Integer INR unit price when configured, or null until configured by the owner. */
+  readonly priceInr: number | null;
+  readonly sortOrder: number;
+  readonly isActive?: boolean;
+}
+
+export interface PosBillFoodItem {
+  readonly id: string;
+  readonly billId: string;
+  readonly foodItemId: string;
+  readonly foodNameSnapshot: string;
+  readonly categorySnapshot: PosFoodCategory;
+  readonly categoryLabelSnapshot: string;
+  readonly unitPriceSnapshotInr: number;
+  readonly quantity: number;
+  readonly lineTotalInr: number;
+  readonly sortOrder: number;
+  readonly createdAtIso: string;
+}
+
+export interface PosBillFoodLineInput {
+  readonly foodItemId: string;
+  readonly quantity: number;
+}
+
+export interface PosFoodCategorySubtotal {
+  readonly category: PosFoodCategory;
+  readonly categoryLabel: string;
+  readonly itemCount: number;
+  readonly totalQuantity: number;
+  readonly subtotalInr: number;
+}
+
+export interface PosFoodRevenueRow {
+  readonly foodItemId: string;
+  readonly foodName: string;
+  readonly category: PosFoodCategory;
+  readonly categoryLabel: string;
+  readonly billCount: number;
+  readonly totalQuantity: number;
+  readonly totalRevenueInr: number;
+}
+
 export interface PosBill {
   /** Internal database UUID */
   readonly id: string;
@@ -130,9 +183,13 @@ export interface PosBill {
   readonly customerName: string;
   readonly customerPhone: string | null;
   readonly items: readonly PosBillItem[];
+  readonly foodItems?: readonly PosBillFoodItem[];
   readonly categorySubtotals: readonly PosCategorySubtotal[];
+  readonly foodCategorySubtotals?: readonly PosFoodCategorySubtotal[];
   readonly initialSubtotalInr: number;
   readonly extensionSubtotalInr: number;
+  readonly setupSubtotalInr?: number;
+  readonly foodSubtotalInr?: number;
   readonly totalAmountInr: number;
   readonly paymentMode: PosPaymentMode;
   readonly paymentStatus: PosBillPaymentStatus;
@@ -172,7 +229,8 @@ export interface PosBillCreateInput {
   readonly billNumber?: string;
   readonly customerName?: string;
   readonly customerPhone?: string | null;
-  readonly lines: readonly PosBillCreateLineInput[];
+  readonly lines?: readonly PosBillCreateLineInput[];
+  readonly foodLines?: readonly PosBillFoodLineInput[];
   readonly payment: PosBillPaymentInput;
   readonly mutationId?: string;
 }
@@ -183,7 +241,8 @@ export interface PosBillCorrectInput {
   readonly correctionReason: string;
   readonly customerName?: string;
   readonly customerPhone?: string | null;
-  readonly lines: readonly PosBillCreateLineInput[];
+  readonly lines?: readonly PosBillCreateLineInput[];
+  readonly foodLines?: readonly PosBillFoodLineInput[];
   readonly cashAmountInr: number;
   readonly upiAmountInr: number;
   readonly referenceNote?: string | null;
@@ -235,6 +294,8 @@ export interface PosBillHistoryFilter {
 export interface PosBillSummary {
   readonly totalBills: number;
   readonly totalBilledInr: number;
+  readonly totalSetupBilledInr?: number;
+  readonly totalFoodBilledInr?: number;
   readonly totalCashInr: number;
   readonly totalUpiInr: number;
   readonly totalReceivedInr: number;
@@ -266,7 +327,7 @@ export interface PosSetupRevenueRow {
 }
 
 export interface PosCategoryRevenueRow {
-  readonly category: PosSetupCategory;
+  readonly category: PosRevenueCategory;
   readonly categoryLabel: string;
   readonly billCount: number;
   readonly totalRevenueInr: number;
@@ -289,6 +350,8 @@ export interface PosDailyFinancialRow {
   readonly businessDate: string;
   readonly billCount: number;
   readonly totalBilledSalesInr: number;
+  readonly totalSetupSalesInr?: number;
+  readonly totalFoodSalesInr?: number;
   readonly totalCashInr: number;
   readonly totalUpiInr: number;
   readonly totalReceivedInr: number;
@@ -301,11 +364,14 @@ export interface PosFinancialsReport {
   readonly endDate: string | null;
   readonly billCount: number;
   readonly totalBilledSalesInr: number;
+  readonly totalSetupSalesInr?: number;
+  readonly totalFoodSalesInr?: number;
   readonly totalCashInr: number;
   readonly totalUpiInr: number;
   readonly totalReceivedInr: number;
   readonly paymentBreakdown: PosPaymentModeBreakdown;
   readonly setupRevenue: readonly PosSetupRevenueRow[];
+  readonly foodRevenue?: readonly PosFoodRevenueRow[];
   readonly categoryRevenue: readonly PosCategoryRevenueRow[];
   readonly dailyBreakdown: readonly PosDailyFinancialRow[];
 }
@@ -341,6 +407,7 @@ export interface PosPricingMatrixResponse {
   readonly pricingVersion: string;
   readonly setups: readonly PosSetupCatalogEntry[];
   readonly rules: readonly PosPricingMatrixEntry[];
+  readonly foodItems?: readonly PosFoodItem[];
 }
 
 export interface PosBillsListResponse {
@@ -418,4 +485,28 @@ export const POS_PRICING_RULES: readonly PosPricingRule[] = [
   { id: 'pos-rule-65-ps5-4p', category: '65_ps5', categoryLabel: '65-inch PS5', playerCount: 4, hourlyRateInr: 400, extensionRate30mInr: 200, currency: 'INR' },
   { id: 'pos-rule-pro-pc-1p', category: 'pro_pc', categoryLabel: 'Pro PC', playerCount: 1, hourlyRateInr: 130, extensionRate30mInr: 70, currency: 'INR' },
   { id: 'pos-rule-regular-pc-1p', category: 'regular_pc', categoryLabel: 'Regular PC', playerCount: 1, hourlyRateInr: 100, extensionRate30mInr: 50, currency: 'INR' },
+];
+
+export const POS_FOOD_CATEGORY_LABELS: Readonly<Record<PosFoodCategory, string>> = {
+  quick_bites: 'Quick Bites',
+  beverages: 'Beverages',
+  desserts: 'Desserts',
+};
+
+/**
+ * Authoritative POS Food Menu catalog.
+ * IMPORTANT: Unit prices remain explicitly null (unconfigured) until supplied by the owner
+ * and configured in pos_food_items.price_inr / this catalog.
+ */
+export const POS_FOOD_MENU: readonly PosFoodItem[] = [
+  { id: 'maggi', code: 'MAGGI', name: 'Maggi', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 1, isActive: true },
+  { id: 'chinese_bhel', code: 'CHINESE-BHEL', name: 'Chinese Bhel', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 2, isActive: true },
+  { id: 'sweet_corn', code: 'SWEET-CORN', name: 'Sweet Corn', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 3, isActive: true },
+  { id: 'kulhad_pizza', code: 'KULHAD-PIZZA', name: 'Kulhad Pizza', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 4, isActive: true },
+  { id: 'pasta', code: 'PASTA', name: 'Pasta', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 5, isActive: true },
+  { id: 'masala_khakhra', code: 'MASALA-KHAKHRA', name: 'Masala Khakhra', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 6, isActive: true },
+  { id: 'cold_coffee', code: 'COLD-COFFEE', name: 'Cold Coffee', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 7, isActive: true },
+  { id: 'hot_coffee', code: 'HOT-COFFEE', name: 'Hot Coffee', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 8, isActive: true },
+  { id: 'milkshakes', code: 'MILKSHAKES', name: 'Milkshakes', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 9, isActive: true },
+  { id: 'cupcake', code: 'CUPCAKE', name: 'Cupcake', category: 'desserts', categoryLabel: 'Desserts', priceInr: null, sortOrder: 10, isActive: true },
 ];

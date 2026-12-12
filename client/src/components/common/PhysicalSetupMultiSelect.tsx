@@ -311,7 +311,6 @@ export const PhysicalSetupMultiSelect: React.FC<PhysicalSetupMultiSelectProps> =
         className="physical-setups-cards-grid"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 150px), 1fr))',
           gap: '0.65rem',
           width: '100%',
         }}

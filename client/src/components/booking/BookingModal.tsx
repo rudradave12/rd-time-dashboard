@@ -333,7 +333,7 @@ export function BookingModal({
                     >
                       {group.title}
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(115px, 1fr))', gap: '0.35rem' }}>
+                    <div className="booking-modal-station-grid">
                       {group.stations.map((st) => {
                         const isSelected = !!selectedStationAllocations[st.id];
                         const isOccupied = st.status === 'active';

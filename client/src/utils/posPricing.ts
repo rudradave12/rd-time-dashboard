@@ -1,5 +1,7 @@
 import {
   POS_EXTENSION_INCREMENT_MINUTES,
+  POS_FOOD_CATEGORY_LABELS,
+  POS_FOOD_MENU,
   POS_PRICING_RULES,
   POS_PRICING_VERSION,
   POS_SETUPS,
@@ -8,10 +10,15 @@ import {
   type PosBillCreateInput,
   type PosBillCreateLineInput,
   type PosBillCreateResult,
+  type PosBillFoodItem,
+  type PosBillFoodLineInput,
   type PosBillItem,
   type PosBillPayment,
   type PosBillPaymentInput,
   type PosCategorySubtotal,
+  type PosFoodCategory,
+  type PosFoodCategorySubtotal,
+  type PosFoodItem,
   type PosPaymentCalculation,
   type PosPaymentMode,
   type PosPricingRule,
@@ -26,6 +33,12 @@ const CATEGORY_ORDER: readonly PosSetupCategory[] = [
   '65_ps5',
   'pro_pc',
   'regular_pc',
+];
+
+const FOOD_CATEGORY_ORDER: readonly PosFoodCategory[] = [
+  'quick_bites',
+  'beverages',
+  'desserts',
 ];
 
 const IST_TIME_ZONE = 'Asia/Kolkata';
@@ -246,27 +259,111 @@ export function calculateCategorySubtotals(
     .filter((entry): entry is PosCategorySubtotal => entry !== undefined);
 }
 
+export interface CalculatedPosFoodLine {
+  readonly foodItem: PosFoodItem;
+  readonly quantity: number;
+  readonly unitPriceInr: number;
+  readonly lineTotalInr: number;
+}
+
+export function getPosFoodItem(
+  foodItemId: string,
+  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+): PosFoodItem {
+  const item = foodCatalog.find((f) => f.id === foodItemId || f.code === foodItemId);
+  if (!item) {
+    throw new PosPricingValidationError(`Unknown POS food item: "${foodItemId}".`);
+  }
+  if (item.isActive === false) {
+    throw new PosPricingValidationError(`POS food item "${item.name}" is inactive.`);
+  }
+  return item;
+}
+
+export function calculatePosFoodLineCharge(
+  input: PosBillFoodLineInput,
+  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+): CalculatedPosFoodLine {
+  const foodItem = getPosFoodItem(input.foodItemId, foodCatalog);
+  if (foodItem.priceInr === null || !Number.isSafeInteger(foodItem.priceInr) || foodItem.priceInr <= 0) {
+    throw new PosPricingValidationError(`Price not configured for "${foodItem.name}".`);
+  }
+  if (!Number.isSafeInteger(input.quantity) || input.quantity < 1 || input.quantity > 100) {
+    throw new PosPricingValidationError(
+      `Quantity must be a whole number between 1 and 100 for "${foodItem.name}".`,
+    );
+  }
+
+  return {
+    foodItem,
+    quantity: input.quantity,
+    unitPriceInr: foodItem.priceInr,
+    lineTotalInr: foodItem.priceInr * input.quantity,
+  };
+}
+
+export function calculateFoodCategorySubtotals(
+  lines: readonly CalculatedPosFoodLine[],
+): PosFoodCategorySubtotal[] {
+  const grouped = new Map<PosFoodCategory, PosFoodCategorySubtotal>();
+
+  for (const line of lines) {
+    const existing = grouped.get(line.foodItem.category);
+    const categoryLabel = line.foodItem.categoryLabel || POS_FOOD_CATEGORY_LABELS[line.foodItem.category];
+    if (!existing) {
+      grouped.set(line.foodItem.category, {
+        category: line.foodItem.category,
+        categoryLabel,
+        itemCount: 1,
+        totalQuantity: line.quantity,
+        subtotalInr: line.lineTotalInr,
+      });
+    } else {
+      grouped.set(line.foodItem.category, {
+        category: line.foodItem.category,
+        categoryLabel,
+        itemCount: existing.itemCount + 1,
+        totalQuantity: existing.totalQuantity + line.quantity,
+        subtotalInr: existing.subtotalInr + line.lineTotalInr,
+      });
+    }
+  }
+
+  return FOOD_CATEGORY_ORDER
+    .map((category) => grouped.get(category))
+    .filter((entry): entry is PosFoodCategorySubtotal => entry !== undefined);
+}
+
 export interface CalculatedPosBillPricing {
   readonly lines: readonly CalculatedPosLine[];
+  readonly foodLines: readonly CalculatedPosFoodLine[];
   readonly categorySubtotals: readonly PosCategorySubtotal[];
+  readonly foodCategorySubtotals: readonly PosFoodCategorySubtotal[];
   readonly initialSubtotalInr: number;
   readonly extensionSubtotalInr: number;
+  readonly setupSubtotalInr: number;
+  readonly foodSubtotalInr: number;
   readonly totalAmountInr: number;
 }
 
 export function calculatePosBillPricing(
-  inputs: readonly PosBillCreateLineInput[],
+  inputs: readonly PosBillCreateLineInput[] = [],
   rules: readonly PosPricingRule[] = POS_PRICING_RULES,
   setups: readonly PosSetup[] = POS_SETUPS,
+  foodInputs: readonly PosBillFoodLineInput[] = [],
+  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
 ): CalculatedPosBillPricing {
-  if (!Array.isArray(inputs) || inputs.length === 0) {
-    throw new PosPricingValidationError('At least one setup line item is required for a POS bill.');
+  const safeSetupInputs = Array.isArray(inputs) ? inputs : [];
+  const safeFoodInputs = Array.isArray(foodInputs) ? foodInputs : [];
+
+  if (safeSetupInputs.length === 0 && safeFoodInputs.length === 0) {
+    throw new PosPricingValidationError('At least one setup or food item is required for a POS bill.');
   }
 
   const seenSetupIds = new Set<string>();
   const calculatedLines: CalculatedPosLine[] = [];
 
-  for (const input of inputs) {
+  for (const input of safeSetupInputs) {
     const calculated = calculatePosLineCharge(input, rules, setups);
     if (seenSetupIds.has(calculated.setup.id)) {
       throw new PosPricingValidationError(
@@ -275,6 +372,19 @@ export function calculatePosBillPricing(
     }
     seenSetupIds.add(calculated.setup.id);
     calculatedLines.push(calculated);
+  }
+
+  const seenFoodIds = new Set<string>();
+  const calculatedFoodLines: CalculatedPosFoodLine[] = [];
+  for (const foodInput of safeFoodInputs) {
+    const calculatedFood = calculatePosFoodLineCharge(foodInput, foodCatalog);
+    if (seenFoodIds.has(calculatedFood.foodItem.id)) {
+      throw new PosPricingValidationError(
+        `Duplicate food item "${calculatedFood.foodItem.name}" cannot appear twice in the same POS bill.`,
+      );
+    }
+    seenFoodIds.add(calculatedFood.foodItem.id);
+    calculatedFoodLines.push(calculatedFood);
   }
 
   const categorySubtotals = calculateCategorySubtotals(
@@ -288,21 +398,33 @@ export function calculatePosBillPricing(
     })),
   );
 
+  const foodCategorySubtotals = calculateFoodCategorySubtotals(calculatedFoodLines);
+
   let initialSubtotalInr = 0;
   let extensionSubtotalInr = 0;
-  let totalAmountInr = 0;
+  let foodSubtotalInr = 0;
 
   for (const line of calculatedLines) {
     initialSubtotalInr += line.initialAmountInr;
     extensionSubtotalInr += line.extensionAmountInr;
-    totalAmountInr += line.lineTotalInr;
   }
+
+  for (const foodLine of calculatedFoodLines) {
+    foodSubtotalInr += foodLine.lineTotalInr;
+  }
+
+  const setupSubtotalInr = initialSubtotalInr + extensionSubtotalInr;
+  const totalAmountInr = setupSubtotalInr + foodSubtotalInr;
 
   return {
     lines: calculatedLines,
+    foodLines: calculatedFoodLines,
     categorySubtotals,
+    foodCategorySubtotals,
     initialSubtotalInr,
     extensionSubtotalInr,
+    setupSubtotalInr,
+    foodSubtotalInr,
     totalAmountInr,
   };
 }
@@ -546,6 +668,7 @@ export function calculatePosCorrectionReconciliation(params: {
   readonly existingCashInr: number;
   readonly existingUpiInr: number;
   readonly correctedLines: readonly PosBillCreateLineInput[];
+  readonly correctedFoodLines?: readonly PosBillFoodLineInput[];
   readonly correctedCashInr: number;
   readonly correctedUpiInr: number;
   readonly correctionId?: string;
@@ -553,6 +676,7 @@ export function calculatePosCorrectionReconciliation(params: {
   readonly createdAtIso?: string;
   readonly rules?: readonly PosPricingRule[];
   readonly setups?: readonly PosSetup[];
+  readonly foodCatalog?: readonly PosFoodItem[];
 }): PosCorrectionReconciliation {
   const {
     billId,
@@ -560,6 +684,7 @@ export function calculatePosCorrectionReconciliation(params: {
     existingCashInr,
     existingUpiInr,
     correctedLines,
+    correctedFoodLines = [],
     correctedCashInr,
     correctedUpiInr,
     correctionId = null,
@@ -567,9 +692,16 @@ export function calculatePosCorrectionReconciliation(params: {
     createdAtIso = new Date().toISOString(),
     rules = POS_PRICING_RULES,
     setups = POS_SETUPS,
+    foodCatalog = POS_FOOD_MENU,
   } = params;
 
-  const correctedPricing = calculatePosBillPricing(correctedLines, rules, setups);
+  const correctedPricing = calculatePosBillPricing(
+    correctedLines,
+    rules,
+    setups,
+    correctedFoodLines,
+    foodCatalog,
+  );
   const correctedPaymentMode = derivePosPaymentMode(
     correctedPricing.totalAmountInr,
     correctedCashInr,
@@ -630,6 +762,7 @@ export function createPosBillSnapshot(
   nowIsoOrMs: string | number = Date.now(),
   rules: readonly PosPricingRule[] = POS_PRICING_RULES,
   setups: readonly PosSetup[] = POS_SETUPS,
+  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
 ): PosBillCreateResult {
   const nowMs = typeof nowIsoOrMs === 'number'
     ? (Number.isFinite(nowIsoOrMs) ? nowIsoOrMs : Date.now())
@@ -640,7 +773,13 @@ export function createPosBillSnapshot(
 
   const createdAtIso = new Date(nowMs).toISOString();
   const businessDate = getPosIstBusinessDate(nowMs);
-  const pricing = calculatePosBillPricing(input.lines, rules, setups);
+  const pricing = calculatePosBillPricing(
+    input.lines ?? [],
+    rules,
+    setups,
+    input.foodLines ?? [],
+    foodCatalog,
+  );
   const paymentCalculation = resolvePosPaymentInput(pricing.totalAmountInr, input.payment);
 
   const billId = input.billId?.trim() || '00000000-0000-4000-8000-000000000001';
@@ -671,6 +810,20 @@ export function createPosBillSnapshot(
     createdAtIso,
   }));
 
+  const foodItems: PosBillFoodItem[] = pricing.foodLines.map((line, index) => ({
+    id: `${billId}-food-${index + 1}`,
+    billId,
+    foodItemId: line.foodItem.id,
+    foodNameSnapshot: line.foodItem.name,
+    categorySnapshot: line.foodItem.category,
+    categoryLabelSnapshot: line.foodItem.categoryLabel,
+    unitPriceSnapshotInr: line.unitPriceInr,
+    quantity: line.quantity,
+    lineTotalInr: line.lineTotalInr,
+    sortOrder: index + 1,
+    createdAtIso,
+  }));
+
   const payments = buildPosPaymentEntries(billId, paymentCalculation, {
     markAsReceived: true,
     referenceNote: input.payment.referenceNote ?? null,
@@ -684,9 +837,13 @@ export function createPosBillSnapshot(
     customerName: input.customerName?.trim() || 'Walk-in Customer',
     customerPhone: input.customerPhone?.trim() || null,
     items,
+    foodItems,
     categorySubtotals: pricing.categorySubtotals,
+    foodCategorySubtotals: pricing.foodCategorySubtotals,
     initialSubtotalInr: pricing.initialSubtotalInr,
     extensionSubtotalInr: pricing.extensionSubtotalInr,
+    setupSubtotalInr: pricing.setupSubtotalInr,
+    foodSubtotalInr: pricing.foodSubtotalInr,
     totalAmountInr: pricing.totalAmountInr,
     paymentMode: paymentCalculation.mode,
     paymentStatus: 'PAID',

@@ -60,12 +60,12 @@ const setups = Object.values(SETUP_CAPACITY_REGISTRY);
 assert(setups.length === 16, 'Exactly 16 physical setups configured');
 
 const ps4Setups = setups.filter((s) => s.platform === 'PS4');
-assert(ps4Setups.length === 4, 'Exactly 4 PS4 setups');
+assert(ps4Setups.length === 3, 'Exactly 3 PS4 setups');
 assert(ps4Setups.every((s) => s.category === '32_ps4' && s.maxPlayers === 1), 'All PS4 setups are 32" with max 1 player');
 assert(!setups.some((s) => s.name.includes('50') && s.platform === 'PS4'), 'Strictly NO 50" PS4 exists');
 
 const ps5_50 = setups.filter((s) => s.category === '50_ps5');
-assert(ps5_50.length === 2, 'Exactly 2 50" PS5 setups (50 A, 50 B)');
+assert(ps5_50.length === 3, 'Exactly 3 50" PS5 setups (50 A, 50 B, 50 C)');
 assert(ps5_50.every((s) => s.maxPlayers === 2), '50" PS5 has max 2 players');
 
 const ps5_65 = setups.filter((s) => s.category === '65_ps5');

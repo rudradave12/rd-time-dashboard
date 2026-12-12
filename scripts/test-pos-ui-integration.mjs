@@ -8,6 +8,7 @@ import esbuild from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  POS_FOOD_MENU,
   POS_PRICING_RULES,
   POS_PRICING_VERSION,
   POS_SETUPS,
@@ -353,12 +354,16 @@ try {
       }),
     );
 
-    for (const cat of ['32-inch PS4', '50-inch PS5', '50-inch PS4', '65-inch PS5', 'Pro PC', 'Regular PC']) {
+    for (const cat of ['32-inch PS4', '50-inch PS5', '50-inch PS4', '65-inch PS5', 'Pro PC', 'Regular PC', 'Quick Bites', 'Beverages', 'Desserts']) {
       assert.match(builderReady, new RegExp(cat), `Missing category heading: ${cat}`);
     }
     for (const setup of POS_SETUPS) {
       assert.match(builderReady, new RegExp(`>${setup.code}<`), `Missing setup tile: ${setup.code}`);
     }
+    for (const food of POS_FOOD_MENU) {
+      assert.match(builderReady, new RegExp(food.name), `Missing food menu item: ${food.name}`);
+    }
+    assert.match(builderReady, /Price not configured/, 'Unconfigured food items must show Price not configured');
     assert.doesNotMatch(builderReady, /Available Now|Occupied|Waiting Time/i);
 
     const builderSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/pos/PosBillBuilder.tsx'), 'utf8');
@@ -536,6 +541,80 @@ try {
     assert.match(finSrc, /exportPosFinancialsToExcel/);
     assert.match(finSrc, /exportPosFinancialsToCsv/);
     assert.doesNotMatch(finSrc, /jszip|zip/i);
+  });
+
+  await runTest('POS Financials handles combined Setup + Food revenue without false variance or mixing food into Setups', () => {
+    const fixtureFoodBill = createPosBillSnapshot(
+      {
+        billId: '33333333-3333-4333-8333-333333333333',
+        billNumber: 'RD-00999',
+        customerName: 'Cafe & Play',
+        lines: [{ setupId: '50-A', playerCount: 1, initialHours: 1, extensionCount: 0 }], // 130
+        foodLines: [{ foodItemId: 'maggi', quantity: 2 }], // 120
+        payment: { mode: 'FULL_UPI' },
+      },
+      '2026-12-12T11:00:00Z',
+      POS_PRICING_RULES,
+      POS_SETUPS,
+      POS_FOOD_MENU.map((f) => (f.id === 'maggi' ? { ...f, priceInr: 60 } : f)),
+    ).bill;
+
+    const mixedFin = {
+      ...financials,
+      totalBilledSalesInr: 780, // 660 setup + 120 food
+      totalSetupSalesInr: 660,
+      totalFoodSalesInr: 120,
+      totalUpiInr: 580,
+      totalReceivedInr: 780,
+      paymentBreakdown: {
+        ...financials.paymentBreakdown,
+        ledgerUpiInr: 580,
+      },
+      foodRevenue: [
+        { foodItemId: 'maggi', foodName: 'Maggi', category: 'quick_bites', categoryLabel: 'Quick Bites', billCount: 1, totalQuantity: 2, totalRevenueInr: 120 },
+      ],
+      categoryRevenue: [
+        ...financials.categoryRevenue,
+        { category: 'quick_bites', categoryLabel: 'Quick Bites', billCount: 1, totalRevenueInr: 120 },
+      ],
+    };
+
+    const recon = uiMod.computeFinancialReconciliationSummary(mixedFin);
+    assert.equal(recon.isBalanced, true, `Expected 0 variance when food is segregated from setups: ${recon.warningReasons.join('; ')}`);
+    assert.equal(recon.setupSumDiffInr, 0);
+    assert.equal(recon.foodSumDiffInr, 0);
+
+    const htmlWithFood = renderToStaticMarkup(
+      React.createElement(uiMod.PosFinancialsView, {
+        financials: mixedFin,
+        loading: false,
+        error: null,
+        filter: { dateRange: 'today' },
+        onChangeFilter: () => {},
+        onRefresh: () => {},
+        onInspectDateBills: () => {},
+      }),
+    );
+    assert.match(htmlWithFood, /Food &amp; Beverages Revenue/);
+    assert.match(htmlWithFood, />Maggi</);
+    assert.match(htmlWithFood, /Setup Sales: ₹660/);
+    assert.match(htmlWithFood, /Food Sales: ₹120/);
+    assert.equal(uiMod.resolvePosHistorySearchQuery('Maggi').serverFilterPatch.setupQuery, 'maggi');
+    const histWithFood = renderToStaticMarkup(
+      React.createElement(uiMod.PosHistoryTable, {
+        bills: [fixtureFoodBill],
+        loading: false,
+        filter: { dateRange: 'today', page: 1, limit: 50 },
+        page: 1,
+        totalCount: 1,
+        totalPages: 1,
+        onChangeFilter: () => {},
+        onSelectBill: () => {},
+        onCorrectBill: () => {},
+        onDeleteBill: () => {},
+      }),
+    );
+    assert.match(histWithFood, /Food: Maggi ×2/);
   });
 
   await runTest('PosBillsView connects all 3 primary tabs and pos-bills.css keeps responsive dark slate without neon/glow/gold', () => {

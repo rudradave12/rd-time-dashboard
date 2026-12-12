@@ -269,10 +269,12 @@ runTest('K', 'Multiple setups → pick earliest valid start time', () => {
   const bA = makeBooking('50-ps5-a', 14, 0, 16, 0);
   // Setup B: occupied until 2:00 PM
   const bB = makeBooking('50-ps5-b', 13, 0, 14, 0);
+  // Setup C (50 C PS5 / 32-ps4-d): occupied until 5:00 PM
+  const bC = makeBooking('32-ps4-d', 13, 0, 17, 0);
 
-  const res = findNextAvailableSlot(60, [], [bA, bB], '50_ps5', now);
+  const res = findNextAvailableSlot(60, [], [bA, bB, bC], '50_ps5', now);
   assert.ok(res.bestSlot);
-  // Setup B becomes free at 2:00 PM, Setup A at 4:00 PM -> chooses Setup B
+  // Setup B becomes free at 2:00 PM, Setup A at 4:00 PM, Setup C at 5:00 PM -> chooses Setup B
   assert.equal(res.bestSlot.stationId, '50-ps5-b', 'Must choose earliest setup (50-ps5-b)');
   assert.equal(res.bestSlot.startMs, timeMs(14, 0), 'Earliest start time must be 2:00 PM');
   assert.equal(res.bestSlot.isAvailableNow, false, 'Future slot, not available now');
@@ -308,15 +310,18 @@ runTest('M', 'Near 11:30 PM → never cross 11:30 PM hard close', () => {
 // -------------------------------------------------------------
 // Test N: Multi-setup Advanced Booking → preserve group logic
 // -------------------------------------------------------------
-runTest('N', 'Multi-setup Advanced Booking (50 A & 50 B booked together) → correctly marks both occupied', () => {
+runTest('N', 'Multi-setup Advanced Booking (50 A, 50 B & 50 C booked together) → correctly marks all occupied', () => {
   const now = timeMs(13, 0);
   const b1 = makeBooking('50-ps5-a', 13, 0, 15, 0);
   const b2 = makeBooking('50-ps5-b', 13, 0, 15, 0);
+  const resWithCFree = findNextAvailableSlot(60, [], [b1, b2], '50_ps5', now);
+  assert.equal(resWithCFree.bestSlot?.stationId, '32-ps4-d', '50 C PS5 must still be free now when only 50 A & 50 B are booked');
 
-  const res = findNextAvailableSlot(60, [], [b1, b2], '50_ps5', now);
+  const b3 = makeBooking('32-ps4-d', 13, 0, 15, 0);
+  const res = findNextAvailableSlot(60, [], [b1, b2, b3], '50_ps5', now);
   assert.ok(res.bestSlot);
-  // Both 50 A and 50 B are occupied until 3:00 PM
-  assert.equal(res.bestSlot.startMs, timeMs(15, 0), 'Both setups occupied, earliest slot is 3:00 PM');
+  // 50 A, 50 B, and 50 C are all occupied until 3:00 PM
+  assert.equal(res.bestSlot.startMs, timeMs(15, 0), 'All 50_ps5 setups occupied, earliest slot is 3:00 PM');
 });
 
 // -------------------------------------------------------------

@@ -6170,6 +6170,17 @@
   }
 }
 
+@media (max-width: 767px) and (orientation: portrait) {
+  .avail-card-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 0.65rem !important;
+  }
+
+  .live-setup-card {
+    min-height: auto !important;
+  }
+}
+
 /* ==========================================================================
    ADVANCED BOOKING RESPONSIVE LAYOUT & TOUCH CONTROLS (320px - Desktop)
    ========================================================================== */
@@ -6331,6 +6342,29 @@
   .transfer-setup-grid {
     grid-template-columns: 1fr !important;
     gap: 0.5rem !important;
+  }
+}
+
+.booking-modal-station-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(125px, 1fr));
+  gap: 0.45rem;
+}
+
+@media (max-width: 767px) and (orientation: portrait) {
+  .transfer-setup-grid,
+  .booking-modal-station-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 0.65rem !important;
+  }
+
+  .transfer-setup-card {
+    min-height: auto !important;
+    padding: 0.78rem 0.85rem !important;
+  }
+
+  .booking-modal-station-grid > button {
+    min-height: 44px;
   }
 }
 
@@ -6642,9 +6676,16 @@
 }
 
 /* ─── Task 12: Mobile Portrait & Landscape Safe Boundaries ─── */
+@media screen and (max-width: 767px) and (orientation: portrait) {
+  .physical-setups-cards-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 0.65rem !important;
+  }
+}
+
 @media screen and (max-width: 480px) and (orientation: portrait) {
   .setup-selection-card {
-    min-height: 104px !important;
+    min-height: auto !important;
     padding: 0.8rem !important;
   }
 
@@ -7473,6 +7514,41 @@
   }
 }
 
+@media (max-width: 767px) and (orientation: portrait) {
+  .new-session-view-container .physical-setups-cards-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 0.65rem !important;
+  }
+
+  .new-session-view-container .setup-selection-card {
+    min-height: auto !important;
+    padding: 0.78rem 0.85rem !important;
+  }
+
+  .new-session-view-container .setup-card-player-controls {
+    display: flex !important;
+    grid-template-columns: none !important;
+    justify-content: flex-end !important;
+    gap: 0.5rem !important;
+  }
+
+  .new-session-view-container .setup-card-player-button {
+    width: 44px !important;
+    height: 44px !important;
+    min-width: 44px !important;
+    min-height: 44px !important;
+  }
+
+  .new-session-view-container .setup-card-player-count {
+    grid-column: auto !important;
+    grid-row: auto !important;
+  }
+
+  .new-session-duration-options button {
+    min-height: 44px !important;
+  }
+}
+
 @media (max-height: 520px) and (orientation: landscape) {
   .new-session-view-container .physical-setups-cards-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
@@ -7617,6 +7693,13 @@
     gap: 0.45rem;
     padding: 0.55rem;
     font-size: 0.77rem;
+  }
+}
+
+@media (max-width: 767px) and (orientation: portrait) {
+  .display-station-options {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 0.55rem !important;
   }
 }
 
@@ -8843,6 +8926,42 @@
   }
 }
 
+@media (max-width: 767px) and (orientation: portrait) {
+  .booking-setup-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.65rem;
+  }
+
+  .booking-setup-card {
+    min-height: auto;
+    padding: 0.78rem 0.85rem;
+  }
+
+  .booking-player-stepper {
+    align-items: center;
+    flex-direction: row;
+  }
+
+  .booking-player-controls {
+    width: auto;
+    display: flex;
+    align-items: center;
+  }
+
+  .booking-player-button {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    flex: 0 0 44px;
+  }
+
+  .booking-slot-pill,
+  .booking-spotlight-select-all {
+    min-height: 44px;
+  }
+}
+
 @media (max-height: 520px) and (orientation: landscape) {
   .booking-mode-switcher {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -9295,10 +9414,10 @@
   }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 767px) and (orientation: portrait), (max-width: 480px) {
   .booking-food-menu-grid,
   .booking-food-section.is-compact .booking-food-menu-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .booking-food-qty-btn,

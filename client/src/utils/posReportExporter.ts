@@ -233,11 +233,37 @@ export function validatePosExportConsistency(
     );
   }
 
+  const expectedFoodFromRevenue = financials.foodRevenue
+    ? financials.foodRevenue.reduce((sum, r) => sum + r.totalRevenueInr, 0)
+    : undefined;
+  const expectedFoodFromBills = bills
+    ? bills.reduce((sum, b) => sum + (b.foodSubtotalInr ?? (b.foodItems ?? []).reduce((s, f) => s + f.lineTotalInr, 0)), 0)
+    : undefined;
+  const expectedFoodSales =
+    financials.totalFoodSalesInr ?? expectedFoodFromRevenue ?? expectedFoodFromBills ?? 0;
+  const expectedSetupSales =
+    financials.totalSetupSalesInr ?? (financials.totalBilledSalesInr - expectedFoodSales);
+
+  if (expectedSetupSales + expectedFoodSales !== financials.totalBilledSalesInr) {
+    errors.push(
+      `Setup Sales (${expectedSetupSales}) + Food Sales (${expectedFoodSales}) does not equal Total Sales (${financials.totalBilledSalesInr}).`,
+    );
+  }
+
   if (financials.setupRevenue.length > 0) {
     const setupSum = financials.setupRevenue.reduce((sum, r) => sum + r.totalRevenueInr, 0);
-    if (setupSum !== financials.totalBilledSalesInr) {
+    if (setupSum !== expectedSetupSales) {
       errors.push(
-        `Setup-wise revenue sum (${setupSum}) does not equal Total Sales (${financials.totalBilledSalesInr}).`,
+        `Setup-wise revenue sum (${setupSum}) does not equal Setup Sales (${expectedSetupSales}).`,
+      );
+    }
+  }
+
+  if (financials.foodRevenue && financials.foodRevenue.length > 0) {
+    const foodSum = financials.foodRevenue.reduce((sum, r) => sum + r.totalRevenueInr, 0);
+    if (foodSum !== expectedFoodSales) {
+      errors.push(
+        `Food-wise revenue sum (${foodSum}) does not equal Food Sales (${expectedFoodSales}).`,
       );
     }
   }
@@ -406,6 +432,20 @@ function summarizeBillSetups(bill: PosBill): string {
     .join('; ');
 }
 
+function summarizeBillFoodItems(bill: PosBill): string {
+  const foodItems = bill.foodItems ?? [];
+  return foodItems.map((item) => `${item.foodNameSnapshot} x${item.quantity}`).join('; ');
+}
+
+function getBillSetupSubtotal(bill: PosBill): number {
+  return bill.setupSubtotalInr ?? (bill.initialSubtotalInr + bill.extensionSubtotalInr);
+}
+
+function getBillFoodSubtotal(bill: PosBill): number {
+  if (bill.foodSubtotalInr !== undefined) return bill.foodSubtotalInr;
+  return (bill.foodItems ?? []).reduce((sum, item) => sum + item.lineTotalInr, 0);
+}
+
 function billTotalsCounts(bill: PosBill): { players: number; hours: number; extensions: number } {
   return bill.items.reduce(
     (acc, item) => ({
@@ -447,6 +487,9 @@ export function exportPosFinancialsToCsv(
       'Total Received (INR)',
       'Payment Mode',
       'Corrections',
+      'Food Items',
+      'Setup Subtotal (INR)',
+      'Food Subtotal (INR)',
     ].map((h) => escapeCsvCell(h)).join(','));
 
     for (const bill of bills) {
@@ -467,6 +510,9 @@ export function exportPosFinancialsToCsv(
         escapeCsvCell(bill.totalReceivedInr, true),
         escapeCsvCell(bill.paymentMode),
         escapeCsvCell(bill.correctionCount, true),
+        escapeCsvCell(summarizeBillFoodItems(bill)),
+        escapeCsvCell(getBillSetupSubtotal(bill), true),
+        escapeCsvCell(getBillFoodSubtotal(bill), true),
       ].join(','));
     }
   } else if (csvType === 'cash_transactions' || csvType === 'upi_transactions') {
@@ -620,12 +666,20 @@ export async function exportPosFinancialsToExcel(
     { key: 'colF', width: 20 },
   ];
 
+  const exportFoodSalesInr =
+    financials.totalFoodSalesInr
+    ?? financials.foodRevenue?.reduce((s, f) => s + f.totalRevenueInr, 0)
+    ?? 0;
+  const exportSetupSalesInr =
+    financials.totalSetupSalesInr
+    ?? (financials.totalBilledSalesInr - exportFoodSalesInr);
+
   summarySheet.addRow(['RD GAME ZONE — POS Financial Summary']);
   summarySheet.getRow(1).font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
   summarySheet.addRow(['Report Period (IST)', periodLabel]);
   summarySheet.addRow(['Generated Timestamp', formatIstReportTimestamp(generatedAtIso)]);
-  summarySheet.addRow(['Total Sales (INR)', financials.totalBilledSalesInr]);
-  summarySheet.addRow(['Cash Collections (INR)', financials.totalCashInr]);
+  summarySheet.addRow(['Total Sales (INR)', financials.totalBilledSalesInr, 'Setup Sales (INR)', exportSetupSalesInr]);
+  summarySheet.addRow(['Cash Collections (INR)', financials.totalCashInr, 'Food Sales (INR)', exportFoodSalesInr]);
   summarySheet.addRow(['UPI Collections (INR)', financials.totalUpiInr]);
   summarySheet.addRow(['Total Received (INR)', financials.totalReceivedInr]);
   summarySheet.addRow(['Confirmed Bill Count', financials.billCount]);
@@ -637,6 +691,8 @@ export async function exportPosFinancialsToExcel(
     summarySheet.getCell(rowIdx, 2).numFmt = '#,##0';
     summarySheet.getCell(rowIdx, 2).font = { bold: true };
   }
+  summarySheet.getCell(4, 4).numFmt = '#,##0';
+  summarySheet.getCell(5, 4).numFmt = '#,##0';
   for (const rowIdx of [9, 10, 11]) {
     summarySheet.getCell(rowIdx, 3).numFmt = '#,##0';
   }
@@ -648,11 +704,15 @@ export async function exportPosFinancialsToExcel(
     'Cash Received (INR)',
     'UPI Received (INR)',
     'Total Received (INR)',
+    'Setup Sales (INR)',
+    'Food Sales (INR)',
   ]);
   styleExcelHeaderRow(dailyHeaderRow as unknown as Parameters<typeof styleExcelHeaderRow>[0]);
 
   const dailyRows: readonly PosDailyFinancialRow[] = financials.dailyBreakdown;
   for (const day of dailyRows) {
+    const dayFood = day.totalFoodSalesInr ?? 0;
+    const daySetup = day.totalSetupSalesInr ?? (day.totalBilledSalesInr - dayFood);
     const r = summarySheet.addRow([
       toExcelUtcDate(day.businessDate),
       day.billCount,
@@ -660,6 +720,8 @@ export async function exportPosFinancialsToExcel(
       day.totalCashInr,
       day.totalUpiInr,
       day.totalReceivedInr,
+      daySetup,
+      dayFood,
     ]);
     r.getCell(1).numFmt = 'dd mmm yyyy';
     r.getCell(2).numFmt = '#,##0';
@@ -667,9 +729,11 @@ export async function exportPosFinancialsToExcel(
     r.getCell(4).numFmt = '#,##0';
     r.getCell(5).numFmt = '#,##0';
     r.getCell(6).numFmt = '#,##0';
+    r.getCell(7).numFmt = '#,##0';
+    r.getCell(8).numFmt = '#,##0';
   }
-  summarySheet.autoFilter = `A12:F${12 + dailyRows.length}`;
-  fitWorksheetColumnWidths(summarySheet as unknown as Parameters<typeof fitWorksheetColumnWidths>[0], [28, 16, 20, 20, 20, 20]);
+  summarySheet.autoFilter = `A12:H${12 + dailyRows.length}`;
+  fitWorksheetColumnWidths(summarySheet as unknown as Parameters<typeof fitWorksheetColumnWidths>[0], [28, 16, 20, 20, 20, 20, 18, 18]);
 
   // Sheet 2: Bill Details
   const billsSheet = workbook.addWorksheet('Bill Details', {
@@ -690,6 +754,9 @@ export async function exportPosFinancialsToExcel(
     'UPI (INR)',
     'Total Received (INR)',
     'Payment Mode',
+    'Food Items',
+    'Setup Subtotal (INR)',
+    'Food Subtotal (INR)',
   ]);
   styleExcelHeaderRow(billHeader as unknown as Parameters<typeof styleExcelHeaderRow>[0]);
 
@@ -710,14 +777,17 @@ export async function exportPosFinancialsToExcel(
       bill.upiAmountInr,
       bill.totalReceivedInr,
       bill.paymentMode,
+      sanitizeSpreadsheetText(summarizeBillFoodItems(bill)),
+      getBillSetupSubtotal(bill),
+      getBillFoodSubtotal(bill),
     ]);
     r.getCell(2).numFmt = 'dd mmm yyyy';
-    for (const numCol of [7, 8, 9, 10, 11, 12, 13]) {
+    for (const numCol of [7, 8, 9, 10, 11, 12, 13, 16, 17]) {
       r.getCell(numCol).numFmt = '#,##0';
     }
   }
-  billsSheet.autoFilter = `A1:N${Math.max(1, bills.length + 1)}`;
-  fitWorksheetColumnWidths(billsSheet as unknown as Parameters<typeof fitWorksheetColumnWidths>[0], [12, 14, 24, 18, 14, 24, 9, 12, 10, 16, 14, 14, 18, 18]);
+  billsSheet.autoFilter = `A1:Q${Math.max(1, bills.length + 1)}`;
+  fitWorksheetColumnWidths(billsSheet as unknown as Parameters<typeof fitWorksheetColumnWidths>[0], [12, 14, 24, 18, 14, 24, 9, 12, 10, 16, 14, 14, 18, 18, 26, 18, 18]);
 
   // Sheet 3 & 4: Cash Transactions and UPI Transactions
   const addLedgerSheet = (sheetTitle: string, method: 'CASH' | 'UPI') => {
@@ -831,7 +901,34 @@ export async function exportPosFinancialsToExcel(
     r.getCell(5).numFmt = '0.00';
   }
   categorySheet.autoFilter = `A1:E${Math.max(1, categoryRows.length + 1)}`;
-  fitWorksheetColumnWidths(categorySheet as unknown as Parameters<typeof fitWorksheetColumnWidths>[0], [20, 16, 12, 20, 12]);
+
+  if (financials.foodRevenue && financials.foodRevenue.length > 0) {
+    categorySheet.addRow([]);
+    const foodSectionTitle = categorySheet.addRow(['Itemized Food Menu Revenue (Excluded from Setup-wise Revenue)']);
+    foodSectionTitle.font = { bold: true, size: 11, color: { argb: 'FF0F172A' } };
+    const foodHdr = categorySheet.addRow([
+      'Food Item',
+      'Category',
+      'Bill Count',
+      'Total Revenue (INR)',
+      'Quantity Sold',
+    ]);
+    styleExcelHeaderRow(foodHdr as unknown as Parameters<typeof styleExcelHeaderRow>[0]);
+    for (const food of financials.foodRevenue) {
+      const fr = categorySheet.addRow([
+        food.foodName,
+        food.categoryLabel,
+        food.billCount,
+        food.totalRevenueInr,
+        food.totalQuantity,
+      ]);
+      fr.getCell(3).numFmt = '#,##0';
+      fr.getCell(4).numFmt = '#,##0';
+      fr.getCell(5).numFmt = '#,##0';
+    }
+  }
+
+  fitWorksheetColumnWidths(categorySheet as unknown as Parameters<typeof fitWorksheetColumnWidths>[0], [24, 16, 12, 20, 14]);
 
   const rawBuffer = await workbook.xlsx.writeBuffer();
   const bytes = rawBuffer instanceof Uint8Array
@@ -1092,6 +1189,39 @@ export async function exportPosFinancialsToPdf(
   });
   cursorY = getLastY() + 7;
 
+  if (financials.foodRevenue && financials.foodRevenue.length > 0) {
+    if (cursorY > 235) {
+      doc.addPage();
+      cursorY = 16;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Food & Beverages Revenue (Independent from Setups)', marginX, cursorY);
+
+    autoTable(doc, {
+      startY: cursorY + 2.5,
+      margin: { left: marginX, right: marginX, bottom: 16 },
+      head: [['Food Item', 'Category', 'Bills', 'Qty Sold', 'Total Revenue']],
+      body: financials.foodRevenue.map((f) => [
+        f.foodName,
+        f.categoryLabel,
+        String(f.billCount),
+        String(f.totalQuantity),
+        formatInrAscii(f.totalRevenueInr),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontSize: 7.5 },
+      styles: { fontSize: 7.5, textColor: [15, 23, 42], cellPadding: 1.8 },
+      columnStyles: {
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right', fontStyle: 'bold' },
+      },
+    });
+    cursorY = getLastY() + 7;
+  }
+
   // Individual Bill Details Section (for detailed reports or when full bills are supplied)
   if (bills && bills.length > 0) {
     if (cursorY > 245) {
@@ -1106,17 +1236,24 @@ export async function exportPosFinancialsToPdf(
     autoTable(doc, {
       startY: cursorY + 2.5,
       margin: { left: marginX, right: marginX, bottom: 16 },
-      head: [['RD Bill ID', 'Date', 'Customer', 'Setups', 'Cash', 'UPI', 'Total', 'Mode']],
-      body: bills.map((bill) => [
-        bill.billNumber,
-        formatIstReportDate(bill.businessDate),
-        bill.customerName,
-        summarizeBillSetups(bill),
-        formatInrAscii(bill.cashAmountInr),
-        formatInrAscii(bill.upiAmountInr),
-        formatInrAscii(bill.totalAmountInr),
-        bill.paymentMode === 'PARTIAL_CASH_UPI' ? 'CASH+UPI' : bill.paymentMode === 'FULL_CASH' ? 'CASH' : 'UPI',
-      ]),
+      head: [['RD Bill ID', 'Date', 'Customer', 'Setups & Food', 'Cash', 'UPI', 'Total', 'Mode']],
+      body: bills.map((bill) => {
+        const setupsText = summarizeBillSetups(bill);
+        const foodText = summarizeBillFoodItems(bill);
+        const lineDesc = setupsText && foodText
+          ? `${setupsText} | Food: ${foodText}`
+          : setupsText || (foodText ? `Food: ${foodText}` : '-');
+        return [
+          bill.billNumber,
+          formatIstReportDate(bill.businessDate),
+          bill.customerName,
+          lineDesc,
+          formatInrAscii(bill.cashAmountInr),
+          formatInrAscii(bill.upiAmountInr),
+          formatInrAscii(bill.totalAmountInr),
+          bill.paymentMode === 'PARTIAL_CASH_UPI' ? 'CASH+UPI' : bill.paymentMode === 'FULL_CASH' ? 'CASH' : 'UPI',
+        ];
+      }),
       theme: 'grid',
       headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontSize: 7.5 },
       styles: { fontSize: 7.2, textColor: [15, 23, 42], cellPadding: 1.6, overflow: 'linebreak' },

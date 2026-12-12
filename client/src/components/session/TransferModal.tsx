@@ -685,7 +685,7 @@ export function TransferModal({ session, booking, onClose, onSuccess }: Transfer
                     32" PS4 CONSOLES (MAX 1 PLAYER)
                   </span>
                 </div>
-                <div className="transfer-setup-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '0.65rem' }}>
+                <div className="transfer-setup-grid">
                   {groupedSetups.ps4_32.map((setup) => renderSetupCard(setup))}
                 </div>
               </div>
@@ -698,7 +698,7 @@ export function TransferModal({ session, booking, onClose, onSuccess }: Transfer
                     50" PS5 COUCH CONSOLES (MAX 2 PLAYERS)
                   </span>
                 </div>
-                <div className="transfer-setup-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '0.65rem' }}>
+                <div className="transfer-setup-grid">
                   {groupedSetups.ps5_50.map((setup) => renderSetupCard(setup))}
                 </div>
               </div>
@@ -711,7 +711,7 @@ export function TransferModal({ session, booking, onClose, onSuccess }: Transfer
                     65" PS5 SQUAD ARENA (MAX 4 PLAYERS)
                   </span>
                 </div>
-                <div className="transfer-setup-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '0.65rem' }}>
+                <div className="transfer-setup-grid">
                   {groupedSetups.ps5_65.map((setup) => renderSetupCard(setup))}
                 </div>
               </div>
@@ -724,7 +724,7 @@ export function TransferModal({ session, booking, onClose, onSuccess }: Transfer
                     PC GAMING ARENA (MAX 1 PLAYER)
                   </span>
                 </div>
-                <div className="transfer-setup-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '0.65rem' }}>
+                <div className="transfer-setup-grid">
                   {groupedSetups.pc.map((setup) => renderSetupCard(setup))}
                 </div>
               </div>

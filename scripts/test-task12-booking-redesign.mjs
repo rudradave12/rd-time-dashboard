@@ -145,7 +145,9 @@ runTest('NewSessionView supports multi-setup selection state Record<string, numb
 
 runTest('Physical setup player limits are strictly enforced (32" PS4: 1P, 50" PS5: 2P, 65" PS5: 4P, PC: 1P)', () => {
   assert.equal(SETUP_CAPACITY_REGISTRY['32-ps4-a'].maxPlayers, 1);
-  assert.equal(SETUP_CAPACITY_REGISTRY['32-ps4-d'].maxPlayers, 1);
+  assert.equal(SETUP_CAPACITY_REGISTRY['32-ps4-d'].name, '50 C PS5');
+  assert.equal(SETUP_CAPACITY_REGISTRY['32-ps4-d'].category, '50_ps5');
+  assert.equal(SETUP_CAPACITY_REGISTRY['32-ps4-d'].maxPlayers, 2);
   assert.equal(SETUP_CAPACITY_REGISTRY['50-ps5-a'].maxPlayers, 2);
   assert.equal(SETUP_CAPACITY_REGISTRY['50-ps5-b'].maxPlayers, 2);
   assert.equal(SETUP_CAPACITY_REGISTRY['65-ps5-a'].maxPlayers, 4);
@@ -225,10 +227,10 @@ runTest('Exactly 16 physical setups with 0 instances of 50" PS4', () => {
   assert.equal(ps450.length, 0, 'Zero 50" PS4 setups must exist');
 
   const ps432 = setups.filter((s) => s.category === '32_ps4');
-  assert.equal(ps432.length, 4);
+  assert.equal(ps432.length, 3);
 
   const ps550 = setups.filter((s) => s.category === '50_ps5');
-  assert.equal(ps550.length, 2);
+  assert.equal(ps550.length, 3);
 
   const ps565 = setups.filter((s) => s.category === '65_ps5');
   assert.equal(ps565.length, 2);

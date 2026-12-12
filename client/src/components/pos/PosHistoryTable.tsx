@@ -58,6 +58,18 @@ const SETUP_CATEGORY_SEARCH_TERMS = [
   '65-',
   'pc-',
   'pro-',
+  'quick bites',
+  'beverages',
+  'desserts',
+  'maggi',
+  'bhel',
+  'corn',
+  'kulhad',
+  'pasta',
+  'khakhra',
+  'coffee',
+  'cupcake',
+  'milkshake',
 ];
 
 export interface ResolvedPosSearchPatch {
@@ -110,13 +122,19 @@ export function filterVisibleHistoryBillsBySetupQuery(
 ): PosBill[] {
   const q = localSetupQuery.trim().toLowerCase();
   if (!q) return [...bills];
-  return bills.filter((bill) =>
-    bill.items.some(
-      (item) =>
-        item.setupNameSnapshot.toLowerCase().includes(q)
-        || item.setupCodeSnapshot.toLowerCase().includes(q)
-        || item.categoryLabelSnapshot.toLowerCase().includes(q),
-    ),
+  return bills.filter(
+    (bill) =>
+      bill.items.some(
+        (item) =>
+          item.setupNameSnapshot.toLowerCase().includes(q)
+          || item.setupCodeSnapshot.toLowerCase().includes(q)
+          || item.categoryLabelSnapshot.toLowerCase().includes(q),
+      )
+      || (bill.foodItems ?? []).some(
+        (food) =>
+          food.foodNameSnapshot.toLowerCase().includes(q)
+          || food.categoryLabelSnapshot.toLowerCase().includes(q),
+      ),
   );
 }
 
@@ -430,7 +448,7 @@ export function PosHistoryTable({
               <th>RD Bill ID</th>
               <th>Date / Time</th>
               <th>Customer</th>
-              <th>Setups</th>
+              <th>Setups / Food</th>
               <th>Total</th>
               <th>Cash</th>
               <th>UPI</th>
@@ -479,12 +497,28 @@ export function PosHistoryTable({
                     )}
                   </td>
                   <td style={{ fontSize: '0.78rem' }}>
-                    {bill.items
-                      .map((item) => {
-                        const ext = item.extensionCount > 0 ? `+${item.extensionCount * 30}m` : '';
-                        return `${item.setupNameSnapshot} (${item.playerCount}P, ${item.initialHours}h${ext})`;
-                      })
-                      .join(', ')}
+                    {(() => {
+                      const setupSummary = bill.items
+                        .map((item) => {
+                          const ext = item.extensionCount > 0 ? `+${item.extensionCount * 30}m` : '';
+                          return `${item.setupNameSnapshot} (${item.playerCount}P, ${item.initialHours}h${ext})`;
+                        })
+                        .join(', ');
+                      const foodSummary = (bill.foodItems ?? [])
+                        .map((food) => `${food.foodNameSnapshot} ×${food.quantity}`)
+                        .join(', ');
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                          {setupSummary && <span>{setupSummary}</span>}
+                          {foodSummary && (
+                            <span style={{ color: 'var(--accent-cyan)', fontSize: '0.73rem' }}>
+                              Food: {foodSummary}
+                            </span>
+                          )}
+                          {!setupSummary && !foodSummary && <span>—</span>}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, color: 'var(--text-primary)' }}>
                     ₹{bill.totalAmountInr}
@@ -584,9 +618,16 @@ export function PosHistoryTable({
               </div>
 
               <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-                {bill.items
-                  .map((item) => `${item.setupNameSnapshot} (${item.playerCount}P, ${item.initialHours}h${item.extensionCount > 0 ? `+${item.extensionCount * 30}m` : ''})`)
-                  .join(', ')}
+                {[
+                  bill.items
+                    .map((item) => `${item.setupNameSnapshot} (${item.playerCount}P, ${item.initialHours}h${item.extensionCount > 0 ? `+${item.extensionCount * 30}m` : ''})`)
+                    .join(', '),
+                  (bill.foodItems ?? []).length > 0
+                    ? `Food: ${(bill.foodItems ?? []).map((f) => `${f.foodNameSnapshot} ×${f.quantity}`).join(', ')}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </div>
 
               <div className="pos-payment-split-preview" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>

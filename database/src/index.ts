@@ -109,10 +109,9 @@ export function seedPricingAndStations(db: Database.Database): void {
     { id: '32-ps4-a', setup_type_id: 'tv32_ps4', name: '32 A PS4', label: 'A', type: 'CONSOLE', category: '32_ps4', tier: null, rate: 100.0 },
     { id: '32-ps4-b', setup_type_id: 'tv32_ps4', name: '32 B PS4', label: 'B', type: 'CONSOLE', category: '32_ps4', tier: null, rate: 100.0 },
     { id: '32-ps4-c', setup_type_id: 'tv32_ps4', name: '32 C PS4', label: 'C', type: 'CONSOLE', category: '32_ps4', tier: null, rate: 100.0 },
-    { id: '32-ps4-d', setup_type_id: 'tv32_ps4', name: '32 D PS4', label: 'D', type: 'CONSOLE', category: '32_ps4', tier: null, rate: 100.0 },
-
     { id: '50-ps5-a', setup_type_id: 'tv50_ps5', name: '50 A PS5', label: 'A', type: 'CONSOLE', category: '50_ps5', tier: null, rate: 150.0 },
     { id: '50-ps5-b', setup_type_id: 'tv50_ps5', name: '50 B PS5', label: 'B', type: 'CONSOLE', category: '50_ps5', tier: null, rate: 150.0 },
+    { id: '32-ps4-d', setup_type_id: 'tv50_ps5', name: '50 C PS5', label: 'C', type: 'CONSOLE', category: '50_ps5', tier: null, rate: 130.0 },
 
     { id: '65-ps5-a', setup_type_id: 'tv65_ps5', name: '65 A PS5', label: 'A', type: 'CONSOLE', category: '65_ps5', tier: null, rate: 180.0 },
     { id: '65-ps5-b', setup_type_id: 'tv65_ps5', name: '65 B PS5', label: 'B', type: 'CONSOLE', category: '65_ps5', tier: null, rate: 180.0 },
@@ -229,7 +228,7 @@ export function initDatabase(options: DatabaseOptions = {}): Database.Database {
       '32-ps4-a': '32 A PS4',
       '32-ps4-b': '32 B PS4',
       '32-ps4-c': '32 C PS4',
-      '32-ps4-d': '32 D PS4',
+      '32-ps4-d': '50 C PS5',
       '50-ps5-a': '50 A PS5',
       '50-ps5-b': '50 B PS5',
       '65-ps5-a': '65 A PS5',
@@ -246,6 +245,7 @@ export function initDatabase(options: DatabaseOptions = {}): Database.Database {
     for (const [sId, sName] of Object.entries(nameUpdates)) {
       dbInstance.prepare('UPDATE stations SET name = ? WHERE id = ?').run(sName, sId);
     }
+    dbInstance.prepare("UPDATE stations SET setup_type_id = 'tv50_ps5', label = 'C', type = 'CONSOLE', category = '50_ps5', hourly_rate = 130.0 WHERE id = '32-ps4-d'").run();
     dbInstance.prepare("UPDATE stations SET setup_type_id = 'pc_pro', tier = 'PRO' WHERE id IN ('pc-01', 'pc-02')").run();
     dbInstance.prepare("UPDATE stations SET setup_type_id = 'pc_reg', tier = 'REG' WHERE id IN ('pc-03', 'pc-04', 'pc-05', 'pc-06', 'pc-07', 'pc-08')").run();
   } catch (err: any) {

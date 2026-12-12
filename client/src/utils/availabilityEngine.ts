@@ -9,8 +9,8 @@
  * - Open Timers block the setup entirely (no predictable end) until ended
  * - Fixed Time: Max duration 10 hours / 600 minutes (in 30-min intervals)
  * - Exactly 16 physical setups:
- *     32" PS4 (32 A, 32 B, 32 C, 32 D) -> Max 1 player each
- *     50" PS5 (50 A, 50 B)             -> Max 2 players each
+ *     32" PS4 (32 A, 32 B, 32 C)       -> Max 1 player each
+ *     50" PS5 (50 A, 50 B, 50 C)       -> Max 2 players each
  *     65" PS5 (65 A, 65 B)             -> Max 4 players each
  *     PC Arena (PRO PC 01, PRO PC 02, PC 03 - PC 08) -> Max 1 player each
  * - NEVER allow 50" PS4
@@ -92,9 +92,9 @@ export const SETUP_CAPACITY_REGISTRY: Record<string, SetupCapacityRule> = {
   '32-ps4-a': { id: '32-ps4-a', name: '32 A PS4', category: '32_ps4', platform: 'PS4', maxPlayers: 1 },
   '32-ps4-b': { id: '32-ps4-b', name: '32 B PS4', category: '32_ps4', platform: 'PS4', maxPlayers: 1 },
   '32-ps4-c': { id: '32-ps4-c', name: '32 C PS4', category: '32_ps4', platform: 'PS4', maxPlayers: 1 },
-  '32-ps4-d': { id: '32-ps4-d', name: '32 D PS4', category: '32_ps4', platform: 'PS4', maxPlayers: 1 },
   '50-ps5-a': { id: '50-ps5-a', name: '50 A PS5', category: '50_ps5', platform: 'PS5', maxPlayers: 2 },
   '50-ps5-b': { id: '50-ps5-b', name: '50 B PS5', category: '50_ps5', platform: 'PS5', maxPlayers: 2 },
+  '32-ps4-d': { id: '32-ps4-d', name: '50 C PS5', category: '50_ps5', platform: 'PS5', maxPlayers: 2 },
   '65-ps5-a': { id: '65-ps5-a', name: '65 A PS5', category: '65_ps5', platform: 'PS5', maxPlayers: 4 },
   '65-ps5-b': { id: '65-ps5-b', name: '65 B PS5', category: '65_ps5', platform: 'PS5', maxPlayers: 4 },
   'pc-01':    { id: 'pc-01',    name: 'PRO PC 01', category: 'pc',     platform: 'PC',  maxPlayers: 1 },
@@ -784,14 +784,14 @@ export const SETUP_GROUPS: SetupGroupDefinition[] = [
     category: '32_ps4',
     platform: 'PS4',
     maxPlayers: 1,
-    setupIds: ['32-ps4-a', '32-ps4-b', '32-ps4-c', '32-ps4-d'],
+    setupIds: ['32-ps4-a', '32-ps4-b', '32-ps4-c'],
   },
   {
     title: '50" PS5',
     category: '50_ps5',
     platform: 'PS5',
     maxPlayers: 2,
-    setupIds: ['50-ps5-a', '50-ps5-b'],
+    setupIds: ['50-ps5-a', '50-ps5-b', '32-ps4-d'],
   },
   {
     title: '65" PS5',

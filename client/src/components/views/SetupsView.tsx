@@ -34,8 +34,8 @@ export function SetupsView({ onStartBookingForStation }: SetupsViewProps) {
   });
 
   const categories = [
-    { key: '32_ps4', title: '32" PS4 Stations', subtitle: '4 physical units (A, B, C, D) • 1 player per setup' },
-    { key: '50_ps5', title: '50" PS5 Stations', subtitle: '2 physical units (A, B) • up to 2 players per setup' },
+    { key: '32_ps4', title: '32" PS4 Stations', subtitle: '3 physical units (A, B, C) • 1 player per setup' },
+    { key: '50_ps5', title: '50" PS5 Stations', subtitle: '3 physical units (A, B, C) • up to 2 players per setup' },
     { key: '65_ps5', title: '65" PS5 Stations', subtitle: '2 physical units (A, B) • up to 4 players per setup' },
     { key: 'pc', title: 'PC Arena', subtitle: '8 physical units (01 to 08) • regular and pro stations' },
   ];

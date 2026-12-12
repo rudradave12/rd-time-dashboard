@@ -14,8 +14,10 @@ import { posOfflineStore, type PosOfflineStorageAdapter } from '../services/posO
 export const POS_REALTIME_TABLES = [
   'pos_bills',
   'pos_bill_items',
+  'pos_bill_food_items',
   'pos_bill_payments',
   'pos_bill_correction_audit',
+  'pos_food_items',
 ] as const;
 
 export type PosRealtimeTable = (typeof POS_REALTIME_TABLES)[number];
@@ -43,6 +45,7 @@ export interface PosRealtimeClientLike {
 
 export interface PosRealtimeSubscriptionHandlers {
   readonly onBillAffected: (billId: string, table: PosRealtimeTable, eventType: string) => void;
+  readonly onFoodCatalogChanged?: () => void;
   readonly onConnectedOrReconnected: () => void;
   readonly onStatusChange?: (connected: boolean, status: string) => void;
 }
@@ -51,6 +54,9 @@ export function extractAffectedBillId(
   table: PosRealtimeTable,
   payload: PosRealtimeChangePayload,
 ): string | null {
+  if (table === 'pos_food_items') {
+    return null;
+  }
   const newRec = payload.new ?? {};
   const oldRec = payload.old ?? {};
   const raw = table === 'pos_bills'
@@ -75,6 +81,10 @@ export function subscribeToPosBillChanges(
       'postgres_changes',
       { event: '*', schema: 'public', table },
       (payload) => {
+        if (table === 'pos_food_items') {
+          handlers.onFoodCatalogChanged?.();
+          return;
+        }
         const billId = extractAffectedBillId(table, payload);
         if (billId) {
           handlers.onBillAffected(billId, table, String(payload.eventType || 'UPDATE').toUpperCase());
@@ -236,6 +246,7 @@ export interface UsePosBillsOptions {
   readonly initialFilter?: PosBillHistoryFilter;
   readonly financialFilter?: PosFinancialsFilter;
   readonly loadFinancialsOnMount?: boolean;
+  readonly onFoodCatalogChanged?: () => void;
 }
 
 export interface UsePosBillsResult {
@@ -267,6 +278,7 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
     initialFilter = { dateRange: 'today', page: 1, limit: 50 },
     financialFilter,
     loadFinancialsOnMount = false,
+    onFoodCatalogChanged,
   } = options;
 
   const [bills, setBills] = useState<PosBill[]>([]);
@@ -291,6 +303,9 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
 
   const activeFinancialFilterRef = useRef<PosFinancialsFilter | undefined>(financialFilter);
   activeFinancialFilterRef.current = financialFilter;
+
+  const onFoodCatalogChangedRef = useRef(onFoodCatalogChanged);
+  onFoodCatalogChangedRef.current = onFoodCatalogChanged;
 
   const scheduledRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef<boolean>(true);
@@ -478,6 +493,9 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
             {
               onBillAffected: (billId, table, eventType) => {
                 void refreshAffectedBill(billId, table, eventType);
+              },
+              onFoodCatalogChanged: () => {
+                onFoodCatalogChangedRef.current?.();
               },
               onConnectedOrReconnected: () => {
                 if (hasConnectedRealtimeOnceRef.current) {

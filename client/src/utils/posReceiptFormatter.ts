@@ -205,7 +205,9 @@ export function formatPosBillHtml(
   const printedAtTime = formatIstDateTime(printedAtIso);
   const customerName = resolveEnteredCustomerName(bill.customerName);
   const customerPhone = resolveEnteredCustomerPhone(bill.customerPhone);
-  const computedSubtotal = bill.items.reduce((acc, item) => acc + item.lineTotalInr, 0);
+  const foodItems = bill.foodItems ?? [];
+  const setupSubtotal = bill.setupSubtotalInr ?? bill.items.reduce((acc, item) => acc + item.lineTotalInr, 0);
+  const foodSubtotal = bill.foodSubtotalInr ?? foodItems.reduce((acc, item) => acc + item.lineTotalInr, 0);
 
   return `
     ${isReprint ? '<div class="center bold" style="border: 1px dashed #000; padding: 2px 0; margin-bottom: 4px; letter-spacing: 1px;">*** REPRINT ***</div>' : ''}
@@ -222,6 +224,7 @@ export function formatPosBillHtml(
     ${customerPhone ? `<div class="row"><span>Mobile:</span><span>${escapeHtml(customerPhone)}</span></div>` : ''}
     <div class="divider"></div>
 
+    ${bill.items.length > 0 ? `
     <div class="bold" style="font-size: 10px; margin-bottom: 2px;">SETUPS &amp; BILL DETAILS</div>
     ${bill.items.map((item) => `
       <div style="margin-bottom: 4px; border-bottom: 1px dotted #999; padding-bottom: 3px;">
@@ -254,8 +257,30 @@ export function formatPosBillHtml(
       </div>
     `).join('')}
     <div class="divider"></div>` : ''}
+    ` : ''}
 
-    <div class="row"><span>Subtotal:</span><span>&#8377;${computedSubtotal}</span></div>
+    ${foodItems.length > 0 ? `
+    <div class="bold" style="font-size: 10px; margin-bottom: 2px;">FOOD &amp; BEVERAGES</div>
+    ${foodItems.map((food) => `
+      <div style="margin-bottom: 4px; border-bottom: 1px dotted #999; padding-bottom: 3px;">
+        <div class="row bold">
+          <span>${escapeHtml(food.foodNameSnapshot)} (${escapeHtml(food.categoryLabelSnapshot)})</span>
+          <span>&#8377;${food.lineTotalInr}</span>
+        </div>
+        <div class="row subtext">
+          <span>${food.quantity}x @ &#8377;${food.unitPriceSnapshotInr}</span>
+          <span>&#8377;${food.lineTotalInr}</span>
+        </div>
+      </div>
+    `).join('')}
+    <div class="divider"></div>` : ''}
+
+    ${bill.items.length > 0 && foodItems.length > 0
+      ? `<div class="row"><span>Setup Subtotal:</span><span>&#8377;${setupSubtotal}</span></div>
+         <div class="row"><span>Food Subtotal:</span><span>&#8377;${foodSubtotal}</span></div>`
+      : foodItems.length > 0
+        ? `<div class="row"><span>Food Subtotal:</span><span>&#8377;${foodSubtotal}</span></div>`
+        : `<div class="row"><span>Subtotal:</span><span>&#8377;${setupSubtotal}</span></div>`}
     <div class="row large">
       <span>TOTAL BILL</span>
       <span>&#8377;${bill.totalAmountInr}</span>
@@ -270,7 +295,7 @@ export function formatPosBillHtml(
     <div class="row"><span>Payment Status:</span><strong>${escapeHtml(payment.statusLabel)}</strong></div>
 
     <div class="double-divider"></div>
-    <div class="center bold" style="margin-top: 4px;">THANK YOU FOR GAMING AT RD!</div>
+    <div class="center bold" style="margin-top: 4px;">${bill.items.length === 0 ? 'THANK YOU FOR VISITING RD!' : 'THANK YOU FOR GAMING AT RD!'}</div>
     ${isReprint ? '<div class="center subtext">*** REPRINT ***</div>' : ''}
   `;
 }
@@ -291,7 +316,9 @@ export function formatPosBillEscPos(
   const printedAtCompact = formatIstDateTimeCompact(printedAtIso);
   const customerName = resolveEnteredCustomerName(bill.customerName);
   const customerPhone = resolveEnteredCustomerPhone(bill.customerPhone);
-  const computedSubtotal = bill.items.reduce((acc, item) => acc + item.lineTotalInr, 0);
+  const foodItems = bill.foodItems ?? [];
+  const setupSubtotal = bill.setupSubtotalInr ?? bill.items.reduce((acc, item) => acc + item.lineTotalInr, 0);
+  const foodSubtotal = bill.foodSubtotalInr ?? foodItems.reduce((acc, item) => acc + item.lineTotalInr, 0);
   const rawLines: PrinterTicketLine[] = [];
 
   if (isReprint) {
@@ -315,41 +342,66 @@ export function formatPosBillEscPos(
     rawLines.push({ text: `Mobile: ${customerPhone}` });
   }
 
-  rawLines.push({ text: POS_DIVIDER });
-  rawLines.push({ text: asciiRow('SETUP / DETAILS', 'AMT'), bold: true });
+  if (bill.items.length > 0) {
+    rawLines.push({ text: POS_DIVIDER });
+    rawLines.push({ text: asciiRow('SETUP / DETAILS', 'AMT'), bold: true });
 
-  for (const item of bill.items) {
-    rawLines.push({
-      text: asciiRow(`${item.setupNameSnapshot} (${item.categoryLabelSnapshot})`, `${item.playerCount}P`),
-      bold: true,
-    });
-    rawLines.push({
-      text: asciiRow(itemBaseLineText(item), `Rs.${item.initialAmountInr}`),
-    });
-    if (item.extensionCount > 0) {
+    for (const item of bill.items) {
       rawLines.push({
-        text: asciiRow(itemExtensionLineText(item), `Rs.${item.extensionAmountInr}`),
+        text: asciiRow(`${item.setupNameSnapshot} (${item.categoryLabelSnapshot})`, `${item.playerCount}P`),
+        bold: true,
+      });
+      rawLines.push({
+        text: asciiRow(itemBaseLineText(item), `Rs.${item.initialAmountInr}`),
+      });
+      if (item.extensionCount > 0) {
+        rawLines.push({
+          text: asciiRow(itemExtensionLineText(item), `Rs.${item.extensionAmountInr}`),
+        });
+      }
+      rawLines.push({
+        text: asciiRow(`Line Total (${formatDurationMinutes(item.totalDurationMinutes)})`, `Rs.${item.lineTotalInr}`),
+        bold: true,
       });
     }
-    rawLines.push({
-      text: asciiRow(`Line Total (${formatDurationMinutes(item.totalDurationMinutes)})`, `Rs.${item.lineTotalInr}`),
-      bold: true,
-    });
+
+    if (bill.categorySubtotals.length > 1) {
+      rawLines.push({ text: POS_DIVIDER });
+      rawLines.push({ text: 'CATEGORY SUBTOTALS', bold: true });
+      for (const cat of bill.categorySubtotals) {
+        rawLines.push({
+          text: asciiRow(`${cat.categoryLabel} (${cat.setupCount})`, `Rs.${cat.subtotalInr}`),
+        });
+      }
+    }
   }
 
-  if (bill.categorySubtotals.length > 1) {
+  if (foodItems.length > 0) {
     rawLines.push({ text: POS_DIVIDER });
-    rawLines.push({ text: 'CATEGORY SUBTOTALS', bold: true });
-    for (const cat of bill.categorySubtotals) {
+    rawLines.push({ text: asciiRow('FOOD / ITEM', 'AMT'), bold: true });
+
+    for (const food of foodItems) {
       rawLines.push({
-        text: asciiRow(`${cat.categoryLabel} (${cat.setupCount})`, `Rs.${cat.subtotalInr}`),
+        text: `${food.foodNameSnapshot}`,
+        bold: true,
+      });
+      rawLines.push({
+        text: asciiRow(`${food.quantity}x Rs.${food.unitPriceSnapshotInr}`, `Rs.${food.lineTotalInr}`),
       });
     }
+  }
+
+  rawLines.push({ text: POS_DIVIDER });
+  if (bill.items.length > 0 && foodItems.length > 0) {
+    rawLines.push({ text: asciiRow('SETUP SUBTOTAL', `Rs.${setupSubtotal}`) });
+    rawLines.push({ text: asciiRow('FOOD SUBTOTAL', `Rs.${foodSubtotal}`) });
+  } else if (foodItems.length > 0) {
+    rawLines.push({ text: asciiRow('FOOD SUBTOTAL', `Rs.${foodSubtotal}`) });
+  } else {
+    rawLines.push({ text: asciiRow('Subtotal', `Rs.${setupSubtotal}`) });
   }
 
   rawLines.push(
-    { text: POS_DIVIDER },
-    { text: asciiRow('Subtotal', `Rs.${computedSubtotal}`) },
     { text: POS_DOUBLE_DIVIDER },
     { text: asciiRow('TOTAL BILL', `Rs.${bill.totalAmountInr}`), bold: true },
     { text: POS_DIVIDER },
@@ -359,7 +411,7 @@ export function formatPosBillEscPos(
     { text: asciiRow('Total Received:', `Rs.${payment.confirmedTotalInr}`), bold: true },
     { text: `Status: ${payment.statusLabel}`, bold: true },
     { text: POS_DOUBLE_DIVIDER },
-    { text: 'THANK YOU FOR GAMING!', align: 'center', bold: true },
+    { text: bill.items.length === 0 ? 'THANK YOU FOR VISITING!' : 'THANK YOU FOR GAMING!', align: 'center', bold: true },
   );
 
   if (isReprint) {

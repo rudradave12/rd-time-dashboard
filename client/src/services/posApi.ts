@@ -1,4 +1,5 @@
 import {
+  POS_FOOD_MENU,
   POS_PRICING_VERSION,
   type PosBill,
   type PosBillCorrectInput,
@@ -11,6 +12,7 @@ import {
   type PosBillsListResponse,
   type PosFinancialsFilter,
   type PosFinancialsReport,
+  type PosFoodItem,
   type PosPendingOperation,
   type PosPricingMatrixEntry,
   type PosPricingMatrixResponse,
@@ -223,6 +225,8 @@ function normalizePosSummary(raw: JsonRecord, items: readonly PosBill[]): PosBil
 
   if (Object.keys(raw).length === 0) {
     let totalBilledInr = 0;
+    let totalSetupBilledInr = 0;
+    let totalFoodBilledInr = 0;
     let totalCashInr = 0;
     let totalUpiInr = 0;
     let totalReceivedInr = 0;
@@ -232,6 +236,8 @@ function normalizePosSummary(raw: JsonRecord, items: readonly PosBill[]): PosBil
 
     for (const bill of items) {
       totalBilledInr += bill.totalAmountInr;
+      totalSetupBilledInr += Number(bill.setupSubtotalInr ?? (bill.initialSubtotalInr + bill.extensionSubtotalInr));
+      totalFoodBilledInr += Number(bill.foodSubtotalInr ?? 0);
       totalCashInr += bill.cashAmountInr;
       totalUpiInr += bill.upiAmountInr;
       totalReceivedInr += bill.totalReceivedInr;
@@ -243,6 +249,8 @@ function normalizePosSummary(raw: JsonRecord, items: readonly PosBill[]): PosBil
     return {
       totalBills: items.length,
       totalBilledInr,
+      totalSetupBilledInr,
+      totalFoodBilledInr,
       totalCashInr,
       totalUpiInr,
       totalReceivedInr,
@@ -255,6 +263,8 @@ function normalizePosSummary(raw: JsonRecord, items: readonly PosBill[]): PosBil
   return {
     totalBills: numberField('totalBills'),
     totalBilledInr: numberField('totalBilledInr'),
+    totalSetupBilledInr: raw.totalSetupBilledInr !== undefined ? numberField('totalSetupBilledInr') : undefined,
+    totalFoodBilledInr: raw.totalFoodBilledInr !== undefined ? numberField('totalFoodBilledInr') : undefined,
     totalCashInr: numberField('totalCashInr'),
     totalUpiInr: numberField('totalUpiInr'),
     totalReceivedInr: numberField('totalReceivedInr'),
@@ -275,8 +285,22 @@ function normalizePosBill(raw: unknown): PosBill {
   const bill = rec as unknown as PosBill;
   const cashAmountInr = Number(bill.cashAmountInr ?? 0);
   const upiAmountInr = Number(bill.upiAmountInr ?? 0);
+  const initialSubtotalInr = Number(bill.initialSubtotalInr ?? 0);
+  const extensionSubtotalInr = Number(bill.extensionSubtotalInr ?? 0);
+  const foodItems = Array.isArray(bill.foodItems) ? bill.foodItems : [];
+  const foodSubtotalInr = bill.foodSubtotalInr !== undefined
+    ? Number(bill.foodSubtotalInr)
+    : foodItems.reduce((sum, f) => sum + Number(f.lineTotalInr ?? 0), 0);
+  const setupSubtotalInr = bill.setupSubtotalInr !== undefined
+    ? Number(bill.setupSubtotalInr)
+    : initialSubtotalInr + extensionSubtotalInr;
+
   return {
     ...bill,
+    initialSubtotalInr,
+    extensionSubtotalInr,
+    setupSubtotalInr,
+    foodSubtotalInr,
     cashAmountInr,
     upiAmountInr,
     totalReceivedInr: Number(bill.totalReceivedInr ?? cashAmountInr + upiAmountInr),
@@ -284,7 +308,9 @@ function normalizePosBill(raw: unknown): PosBill {
     correctionCount: Number(bill.correctionCount ?? 0),
     version: Number(bill.version ?? 1),
     items: Array.isArray(bill.items) ? bill.items : [],
+    foodItems,
     categorySubtotals: Array.isArray(bill.categorySubtotals) ? bill.categorySubtotals : [],
+    foodCategorySubtotals: Array.isArray(bill.foodCategorySubtotals) ? bill.foodCategorySubtotals : [],
     payments: Array.isArray(bill.payments) ? bill.payments : [],
     corrections: Array.isArray(bill.corrections) ? bill.corrections : [],
   };
@@ -376,6 +402,13 @@ function filterCachedBills(
             || i.categorySnapshot.toLowerCase().includes(setupQuery)
             || i.categoryLabelSnapshot.toLowerCase().includes(setupQuery),
         )
+        && !(bill.foodItems ?? []).some(
+          (f) =>
+            f.foodItemId.toLowerCase().includes(setupQuery)
+            || f.foodNameSnapshot.toLowerCase().includes(setupQuery)
+            || f.categorySnapshot.toLowerCase().includes(setupQuery)
+            || f.categoryLabelSnapshot.toLowerCase().includes(setupQuery),
+        )
       ) {
         return false;
       }
@@ -385,6 +418,7 @@ function filterCachedBills(
         && !bill.customerName.toLowerCase().includes(customerQuery)
         && !(bill.customerPhone || '').toLowerCase().includes(customerQuery)
         && !bill.billNumber.toLowerCase().includes(customerQuery)
+        && !(bill.foodItems ?? []).some((f) => f.foodNameSnapshot.toLowerCase().includes(customerQuery))
       ) {
         return false;
       }
@@ -393,18 +427,33 @@ function filterCachedBills(
     .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
 }
 
-function buildCreateBillPayload(input: PosBillCreateInput): JsonRecord {
-  const pricing = calculatePosBillPricing(input.lines);
+function buildCreateBillPayload(
+  input: PosBillCreateInput,
+  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+): JsonRecord {
+  const setupLines = input.lines ?? [];
+  const foodLines = input.foodLines ?? [];
+  const pricing = calculatePosBillPricing(
+    setupLines,
+    undefined,
+    undefined,
+    foodLines,
+    foodCatalog,
+  );
   const payment = resolvePosPaymentInput(pricing.totalAmountInr, input.payment);
 
   return {
     customerName: input.customerName?.trim() || 'Walk-in Customer',
     customerPhone: input.customerPhone?.trim() || null,
-    lines: input.lines.map((line) => ({
+    lines: setupLines.map((line) => ({
       setupId: line.setupId,
       playerCount: line.playerCount,
       initialHours: line.initialHours,
       extensionCount: line.extensionCount ?? 0,
+    })),
+    foodLines: foodLines.map((line) => ({
+      foodItemId: line.foodItemId,
+      quantity: line.quantity,
     })),
     payment: {
       mode: payment.mode,
@@ -415,7 +464,10 @@ function buildCreateBillPayload(input: PosBillCreateInput): JsonRecord {
   };
 }
 
-function buildCorrectBillPayload(input: PosBillCorrectInput): JsonRecord {
+function buildCorrectBillPayload(
+  input: PosBillCorrectInput,
+  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+): JsonRecord {
   const billId = input.billId?.trim();
   if (!billId) {
     throw new PosApiError('billId is required to correct a POS bill.', {
@@ -430,7 +482,15 @@ function buildCorrectBillPayload(input: PosBillCorrectInput): JsonRecord {
       status: 400,
     });
   }
-  const pricing = calculatePosBillPricing(input.lines);
+  const setupLines = input.lines ?? [];
+  const foodLines = input.foodLines ?? [];
+  const pricing = calculatePosBillPricing(
+    setupLines,
+    undefined,
+    undefined,
+    foodLines,
+    foodCatalog,
+  );
   derivePosPaymentMode(pricing.totalAmountInr, input.cashAmountInr, input.upiAmountInr);
 
   return {
@@ -439,11 +499,15 @@ function buildCorrectBillPayload(input: PosBillCorrectInput): JsonRecord {
     correctionReason: reason,
     customerName: input.customerName?.trim() || 'Walk-in Customer',
     customerPhone: input.customerPhone?.trim() || null,
-    lines: input.lines.map((line) => ({
+    lines: setupLines.map((line) => ({
       setupId: line.setupId,
       playerCount: line.playerCount,
       initialHours: line.initialHours,
       extensionCount: line.extensionCount ?? 0,
+    })),
+    foodLines: foodLines.map((line) => ({
+      foodItemId: line.foodItemId,
+      quantity: line.quantity,
     })),
     cashAmountInr: input.cashAmountInr,
     upiAmountInr: input.upiAmountInr,
@@ -522,12 +586,14 @@ export function createPosApi(deps: PosApiDeps) {
         pricingVersion: String(rec.pricingVersion || POS_PRICING_VERSION),
         setups: (Array.isArray(rec.setups) ? rec.setups : []) as PosSetupCatalogEntry[],
         rules: (Array.isArray(rec.rules) ? rec.rules : []) as PosPricingMatrixEntry[],
+        foodItems: (Array.isArray(rec.foodItems) ? rec.foodItems : POS_FOOD_MENU) as PosFoodItem[],
       };
 
       const rulesChanged =
         !previousCached
         || previousCached.pricingVersion !== matrix.pricingVersion
-        || JSON.stringify(previousCached.rules) !== JSON.stringify(matrix.rules);
+        || JSON.stringify(previousCached.rules) !== JSON.stringify(matrix.rules)
+        || JSON.stringify(previousCached.foodItems ?? []) !== JSON.stringify(matrix.foodItems ?? []);
 
       if (rulesChanged) {
         await deps.storage.clearPricingMatrix();
@@ -544,8 +610,17 @@ export function createPosApi(deps: PosApiDeps) {
     }
   }
 
+  async function resolveActiveFoodCatalog(): Promise<readonly PosFoodItem[]> {
+    const cached = await deps.storage.readPricingMatrix().catch(() => null);
+    if (cached?.foodItems && cached.foodItems.length > 0) {
+      return cached.foodItems;
+    }
+    return POS_FOOD_MENU;
+  }
+
   async function createPosBill(input: PosBillCreateInput): Promise<PosCreateBillSubmissionResult> {
-    const payload = buildCreateBillPayload(input);
+    const foodCatalog = await resolveActiveFoodCatalog();
+    const payload = buildCreateBillPayload(input, foodCatalog);
     const mutationId = input.mutationId?.trim() || genId('posmut');
     const nowIso = getNowIso();
 
@@ -609,7 +684,8 @@ export function createPosApi(deps: PosApiDeps) {
   }
 
   async function correctPosBill(input: PosBillCorrectInput): Promise<PosBill> {
-    const payload = buildCorrectBillPayload(input);
+    const foodCatalog = await resolveActiveFoodCatalog();
+    const payload = buildCorrectBillPayload(input, foodCatalog);
     const mutationId = input.mutationId?.trim() || genId('poscorr');
     const nowIso = getNowIso();
 

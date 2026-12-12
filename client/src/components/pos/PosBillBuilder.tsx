@@ -10,11 +10,16 @@ import {
   RefreshCw,
   Trash2,
   User,
+  UtensilsCrossed,
 } from 'lucide-react';
 import {
+  POS_FOOD_MENU,
   POS_SETUPS,
   type PosBill,
   type PosBillCreateLineInput,
+  type PosBillFoodLineInput,
+  type PosFoodCategory,
+  type PosFoodItem,
   type PosPaymentMode,
   type PosPricingMatrixResponse,
   type PosPricingRule,
@@ -53,6 +58,16 @@ const POS_CATEGORY_SECTIONS: readonly PosCategorySection[] = [
   { category: 'regular_pc', label: 'Regular PC' },
 ];
 
+const POS_FOOD_CATEGORY_SECTIONS: readonly { category: PosFoodCategory; label: string }[] = [
+  { category: 'quick_bites', label: 'Quick Bites' },
+  { category: 'beverages', label: 'Beverages' },
+  { category: 'desserts', label: 'Desserts' },
+];
+
+function isConfiguredFoodPrice(priceInr: number | null | undefined): priceInr is number {
+  return typeof priceInr === 'number' && Number.isSafeInteger(priceInr) && priceInr > 0;
+}
+
 interface SelectedLineDraft {
   readonly playerCount: number;
   readonly initialHours: number;
@@ -80,9 +95,14 @@ function generateDraftMutationId(): string {
 export function buildAuthoritativePricingMaps(matrix: PosPricingMatrixResponse | null): {
   setups: PosSetup[];
   rulesBySetupAndPlayers: Map<string, PosPricingRule>;
+  foodItems: PosFoodItem[];
 } {
   if (!matrix || matrix.rules.length === 0) {
-    return { setups: [], rulesBySetupAndPlayers: new Map() };
+    return {
+      setups: [],
+      rulesBySetupAndPlayers: new Map(),
+      foodItems: matrix?.foodItems && matrix.foodItems.length > 0 ? [...matrix.foodItems] : [...POS_FOOD_MENU],
+    };
   }
 
   const setups: PosSetup[] = matrix.setups.length > 0
@@ -114,7 +134,12 @@ export function buildAuthoritativePricingMaps(matrix: PosPricingMatrixResponse |
     });
   }
 
-  return { setups, rulesBySetupAndPlayers };
+  const foodItems: PosFoodItem[] =
+    matrix.foodItems && matrix.foodItems.length > 0
+      ? matrix.foodItems.filter((f) => f.isActive !== false)
+      : [...POS_FOOD_MENU];
+
+  return { setups, rulesBySetupAndPlayers, foodItems };
 }
 
 export function PosBillBuilder({
@@ -130,6 +155,8 @@ export function PosBillBuilder({
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [selectedLines, setSelectedLines] = useState<Record<string, SelectedLineDraft>>({});
+  const [selectedFoods, setSelectedFoods] = useState<Record<string, number>>({});
+  const [foodCategoryFilter, setFoodCategoryFilter] = useState<'ALL' | PosFoodCategory>('ALL');
 
   const [paymentMode, setPaymentMode] = useState<PosPaymentMode>('FULL_UPI');
   const [cashAmountStr, setCashAmountStr] = useState<string>('0');
@@ -147,7 +174,7 @@ export function PosBillBuilder({
   const draftMutationIdRef = useRef<string>(generateDraftMutationId());
   const submitLockRef = useRef<boolean>(false);
 
-  const { setups, rulesBySetupAndPlayers } = useMemo(
+  const { setups, rulesBySetupAndPlayers, foodItems: foodCatalog } = useMemo(
     () => buildAuthoritativePricingMaps(pricingMatrix),
     [pricingMatrix],
   );
@@ -158,7 +185,8 @@ export function PosBillBuilder({
   const pricingCalculation = useMemo(() => {
     if (!hasAuthoritativePricing) return null;
     const entries = Object.entries(selectedLines);
-    if (entries.length === 0) return null;
+    const foodEntries = Object.entries(selectedFoods).filter(([, qty]) => qty > 0);
+    if (entries.length === 0 && foodEntries.length === 0) return null;
 
     const lineInputs: PosBillCreateLineInput[] = [];
     const perSetupRules: PosPricingRule[] = [];
@@ -177,6 +205,11 @@ export function PosBillBuilder({
       });
     }
 
+    const foodInputs: PosBillFoodLineInput[] = foodEntries.map(([foodItemId, quantity]) => ({
+      foodItemId,
+      quantity,
+    }));
+
     try {
       const distinctRules: PosPricingRule[] = [];
       const seenRuleKeys = new Set<string>();
@@ -187,7 +220,7 @@ export function PosBillBuilder({
           distinctRules.push(r);
         }
       }
-      const result = calculatePosBillPricing(lineInputs, distinctRules, setups);
+      const result = calculatePosBillPricing(lineInputs, distinctRules, setups, foodInputs, foodCatalog);
       return { error: null, result };
     } catch (err) {
       return {
@@ -195,7 +228,7 @@ export function PosBillBuilder({
         result: null,
       };
     }
-  }, [hasAuthoritativePricing, selectedLines, rulesBySetupAndPlayers, setups]);
+  }, [hasAuthoritativePricing, selectedLines, selectedFoods, rulesBySetupAndPlayers, setups, foodCatalog]);
 
   const calculatedPricing = pricingCalculation?.result ?? null;
   const totalBillAmountInr = calculatedPricing?.totalAmountInr ?? 0;
@@ -258,6 +291,7 @@ export function PosBillBuilder({
 
   const clearWholeDraft = () => {
     setSelectedLines({});
+    setSelectedFoods({});
     setCustomerName('');
     setCustomerPhone('');
     setPaymentMode('FULL_UPI');
@@ -269,6 +303,28 @@ export function PosBillBuilder({
     setPrintStatus(null);
     setUnresolvedNotice(null);
     draftMutationIdRef.current = generateDraftMutationId();
+  };
+
+  const setFoodQuantity = (food: PosFoodItem, nextQuantity: number) => {
+    if (!isConfiguredFoodPrice(food.priceInr) && nextQuantity > 0) {
+      return;
+    }
+    setSubmitError(null);
+    setCreatedBill(null);
+    setPrintStatus(null);
+    resetDraftLockAndMutationId();
+    setSelectedFoods((prev) => {
+      if (nextQuantity <= 0) {
+        if (!(food.id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[food.id];
+        return copy;
+      }
+      return {
+        ...prev,
+        [food.id]: Math.min(100, nextQuantity),
+      };
+    });
   };
 
   const handlePaymentModeChange = (nextMode: PosPaymentMode) => {
@@ -325,6 +381,10 @@ export function PosBillBuilder({
           initialHours: line.initialHours,
           extensionCount: line.extensionCount,
         })),
+        foodLines: calculatedPricing.foodLines.map((line) => ({
+          foodItemId: line.foodItem.id,
+          quantity: line.quantity,
+        })),
         payment: {
           mode: parsedPayment.mode,
           cashAmountInr: parsedPayment.cashAmountInr,
@@ -336,6 +396,7 @@ export function PosBillBuilder({
       if (submission.status === 'CONFIRMED' && submission.bill) {
         setCreatedBill(submission.bill);
         setSelectedLines({});
+        setSelectedFoods({});
         setCustomerName('');
         setCustomerPhone('');
         setCashAmountStr('0');
@@ -376,6 +437,7 @@ export function PosBillBuilder({
       const result = await retryUnresolvedOperation(unresolvedNotice.mutationId);
       setCreatedBill(result.bill);
       setSelectedLines({});
+      setSelectedFoods({});
       setCustomerName('');
       setCustomerPhone('');
       setCashAmountStr('0');
@@ -503,9 +565,10 @@ export function PosBillBuilder({
             <h2>2. Select Setups, Players &amp; Billing Hours</h2>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
               <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                {Object.keys(selectedLines).length} setup{Object.keys(selectedLines).length === 1 ? '' : 's'} selected
+                {Object.keys(selectedLines).length} setup{Object.keys(selectedLines).length === 1 ? '' : 's'}
+                {Object.keys(selectedFoods).length > 0 ? ` · ${Object.values(selectedFoods).reduce((a, b) => a + b, 0)} food item(s)` : ''}
               </span>
-              {Object.keys(selectedLines).length > 0 && (
+              {(Object.keys(selectedLines).length > 0 || Object.keys(selectedFoods).length > 0) && (
                 <button type="button" className="btn btn-secondary compact" onClick={clearWholeDraft}>
                   <Trash2 size={13} />
                   <span>Clear Draft</span>
@@ -661,11 +724,156 @@ export function PosBillBuilder({
             );
           })}
         </section>
+
+        <section className="pos-section-card" aria-label="Food menu selection">
+          <div className="pos-section-heading">
+            <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+              <UtensilsCrossed size={16} color="var(--accent-cyan)" />
+              <span>3. Food Menu (Optional)</span>
+            </h2>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              Food-only or combined billing · Independent from gaming sessions
+            </span>
+          </div>
+
+          <div className="filter-pill-group" role="tablist" aria-label="Filter food categories">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={foodCategoryFilter === 'ALL'}
+              className={`filter-tab-pill ${foodCategoryFilter === 'ALL' ? 'active' : ''}`}
+              onClick={() => setFoodCategoryFilter('ALL')}
+            >
+              All Food ({foodCatalog.length})
+            </button>
+            {POS_FOOD_CATEGORY_SECTIONS.map((cat) => (
+              <button
+                key={cat.category}
+                type="button"
+                role="tab"
+                aria-selected={foodCategoryFilter === cat.category}
+                className={`filter-tab-pill ${foodCategoryFilter === cat.category ? 'active' : ''}`}
+                onClick={() => setFoodCategoryFilter(cat.category)}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          {POS_FOOD_CATEGORY_SECTIONS
+            .filter((sec) => foodCategoryFilter === 'ALL' || foodCategoryFilter === sec.category)
+            .map((sec) => {
+              const secFoods = foodCatalog.filter((f) => f.category === sec.category);
+              if (secFoods.length === 0) return null;
+
+              return (
+                <div key={sec.category} className="pos-category-group">
+                  <div className="pos-category-group-header">
+                    <span>{sec.label}</span>
+                    <span>{secFoods.length} items</span>
+                  </div>
+
+                  <div className="pos-food-grid">
+                    {secFoods.map((food) => {
+                      const hasPrice = isConfiguredFoodPrice(food.priceInr);
+                      const qty = selectedFoods[food.id] ?? 0;
+                      const isSelected = hasPrice && qty > 0;
+                      const lineTotal = hasPrice && qty > 0 ? food.priceInr! * qty : 0;
+
+                      return (
+                        <div
+                          key={food.id}
+                          className={`pos-food-card ${isSelected ? 'is-selected' : ''} ${!hasPrice ? 'is-unconfigured' : ''}`}
+                        >
+                          <div className="pos-food-card-head">
+                            <div>
+                              <div className="pos-food-name">{food.name}</div>
+                              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                {food.categoryLabel}
+                              </div>
+                            </div>
+                            {hasPrice ? (
+                              <span className="pos-food-price">₹{food.priceInr}</span>
+                            ) : (
+                              <span className="pos-food-unconfigured-badge">Price not configured</span>
+                            )}
+                          </div>
+
+                          {!hasPrice ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary compact"
+                              disabled
+                              aria-disabled="true"
+                              style={{ width: '100%', fontSize: '0.74rem' }}
+                            >
+                              <span>Price not configured</span>
+                            </button>
+                          ) : !isSelected ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary compact"
+                              disabled={!hasAuthoritativePricing}
+                              onClick={() => setFoodQuantity(food, 1)}
+                              style={{ width: '100%', fontSize: '0.76rem' }}
+                              aria-label={`Add ${food.name}`}
+                            >
+                              <Plus size={13} />
+                              <span>Add Item · ₹{food.priceInr}</span>
+                            </button>
+                          ) : (
+                            <div className="pos-food-card-actions">
+                              <div className="pos-stepper">
+                                <button
+                                  type="button"
+                                  className="pos-stepper-btn"
+                                  aria-label={`Decrease quantity for ${food.name}`}
+                                  onClick={() => setFoodQuantity(food, qty - 1)}
+                                >
+                                  <Minus size={12} />
+                                </button>
+                                <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '24px', textAlign: 'center' }}>
+                                  {qty}
+                                </strong>
+                                <button
+                                  type="button"
+                                  className="pos-stepper-btn"
+                                  aria-label={`Increase quantity for ${food.name}`}
+                                  disabled={qty >= 100}
+                                  onClick={() => setFoodQuantity(food, qty + 1)}
+                                >
+                                  <Plus size={12} />
+                                </button>
+                              </div>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                                <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-primary)' }}>
+                                  ₹{lineTotal}
+                                </strong>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger compact"
+                                  aria-label={`Remove ${food.name}`}
+                                  onClick={() => setFoodQuantity(food, 0)}
+                                  style={{ padding: '0.25rem 0.45rem' }}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+        </section>
       </div>
 
       <aside className="pos-section-card pos-summary-sticky" aria-label="POS bill summary">
         <div className="pos-section-heading">
-          <h2>3. Combined Bill Summary</h2>
+          <h2>4. Combined Bill Summary</h2>
           {calculatedPricing && (
             <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '1.2rem', color: 'var(--accent-cyan)' }}>
               ₹{calculatedPricing.totalAmountInr}
@@ -754,42 +962,84 @@ export function PosBillBuilder({
         {!calculatedPricing ? (
           <div className="empty-state-box" style={{ padding: '1.8rem 1rem' }}>
             <p className="empty-state-description" style={{ marginBottom: 0 }}>
-              Select one or more setups on the left to calculate hourly, +30m extension, category subtotal, and Cash/UPI totals.
+              Select one or more gaming setups or configured food items on the left to calculate setup, food, and Cash/UPI totals.
             </p>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            <div className="pos-itemized-table-wrap">
-              <table className="pos-itemized-table" aria-label="Itemized bill summary">
-                <thead>
-                  <tr>
-                    <th>Setup</th>
-                    <th>Pl</th>
-                    <th>Hrs</th>
-                    <th>Ext</th>
-                    <th>Base</th>
-                    <th>Ext Amt</th>
-                    <th>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {calculatedPricing.lines.map((line) => (
-                    <tr key={line.setup.id}>
-                      <td>
-                        <strong>{line.setup.code}</strong>
-                        <span className="pos-itemized-cat-sub">{line.setup.categoryLabel}</span>
-                      </td>
-                      <td>{line.playerCount}P</td>
-                      <td>{line.initialHours}h</td>
-                      <td>{line.extensionCount > 0 ? `${line.extensionCount}×30m` : '—'}</td>
-                      <td>₹{line.initialAmountInr}</td>
-                      <td>₹{line.extensionAmountInr}</td>
-                      <td><strong>₹{line.lineTotalInr}</strong></td>
+            {calculatedPricing.lines.length > 0 && (
+              <div className="pos-itemized-table-wrap">
+                <table className="pos-itemized-table" aria-label="Itemized setup summary">
+                  <thead>
+                    <tr>
+                      <th>Setup</th>
+                      <th>Pl</th>
+                      <th>Hrs</th>
+                      <th>Ext</th>
+                      <th>Base</th>
+                      <th>Ext Amt</th>
+                      <th>Total</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {calculatedPricing.lines.map((line) => (
+                      <tr key={line.setup.id}>
+                        <td>
+                          <strong>{line.setup.code}</strong>
+                          <span className="pos-itemized-cat-sub">{line.setup.categoryLabel}</span>
+                        </td>
+                        <td>{line.playerCount}P</td>
+                        <td>{line.initialHours}h</td>
+                        <td>{line.extensionCount > 0 ? `${line.extensionCount}×30m` : '—'}</td>
+                        <td>₹{line.initialAmountInr}</td>
+                        <td>₹{line.extensionAmountInr}</td>
+                        <td><strong>₹{line.lineTotalInr}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {calculatedPricing.foodLines.length > 0 && (
+              <div className="pos-itemized-table-wrap">
+                <table className="pos-itemized-table" aria-label="Itemized food summary">
+                  <thead>
+                    <tr>
+                      <th>Food Item</th>
+                      <th>Qty</th>
+                      <th>Rate</th>
+                      <th>Total</th>
+                      <th style={{ textAlign: 'right' }}>Remove</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {calculatedPricing.foodLines.map((line) => (
+                      <tr key={line.foodItem.id}>
+                        <td>
+                          <strong>{line.foodItem.name}</strong>
+                          <span className="pos-itemized-cat-sub">{line.foodItem.categoryLabel}</span>
+                        </td>
+                        <td>{line.quantity}×</td>
+                        <td>₹{line.unitPriceInr}</td>
+                        <td><strong>₹{line.lineTotalInr}</strong></td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn btn-danger compact"
+                            aria-label={`Remove ${line.foodItem.name} from bill`}
+                            onClick={() => setFoodQuantity(line.foodItem, 0)}
+                            style={{ padding: '0.2rem 0.45rem' }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             {calculatedPricing.categorySubtotals.length > 1 && (
               <div className="pos-breakdown-group">
@@ -809,14 +1059,30 @@ export function PosBillBuilder({
             )}
 
             <div className="booking-summary-card">
-              <div className="summary-card-row">
-                <span className="summary-card-label">Initial Subtotal</span>
-                <span className="summary-card-value">₹{calculatedPricing.initialSubtotalInr}</span>
-              </div>
-              <div className="summary-card-row">
-                <span className="summary-card-label">Extension Subtotal (+30m)</span>
-                <span className="summary-card-value">₹{calculatedPricing.extensionSubtotalInr}</span>
-              </div>
+              {calculatedPricing.lines.length > 0 && (
+                <>
+                  <div className="summary-card-row">
+                    <span className="summary-card-label">Initial Subtotal</span>
+                    <span className="summary-card-value">₹{calculatedPricing.initialSubtotalInr}</span>
+                  </div>
+                  <div className="summary-card-row">
+                    <span className="summary-card-label">Extension Subtotal (+30m)</span>
+                    <span className="summary-card-value">₹{calculatedPricing.extensionSubtotalInr}</span>
+                  </div>
+                  <div className="summary-card-row">
+                    <span className="summary-card-label">Setup Subtotal</span>
+                    <span className="summary-card-value">₹{calculatedPricing.setupSubtotalInr}</span>
+                  </div>
+                </>
+              )}
+              {calculatedPricing.foodLines.length > 0 && (
+                <div className="summary-card-row">
+                  <span className="summary-card-label">Food Subtotal</span>
+                  <span className="summary-card-value" style={{ color: 'var(--accent-cyan)' }}>
+                    ₹{calculatedPricing.foodSubtotalInr}
+                  </span>
+                </div>
+              )}
               <div className="summary-card-row" style={{ fontSize: '1rem' }}>
                 <span className="summary-card-label" style={{ color: 'var(--text-primary)', fontWeight: 800 }}>
                   Total Bill Amount
@@ -869,7 +1135,7 @@ export function PosBillBuilder({
             ? 'Saving Bill & Payment...'
             : calculatedPricing
               ? `Create Paid Bill (₹${calculatedPricing.totalAmountInr})`
-              : 'Select Setup(s) to Create Bill'}
+              : 'Select Setup or Food to Create Bill'}
         </button>
       </aside>
     </div>

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 import WebSocket from 'ws';
 import {
+  POS_FOOD_MENU,
   POS_PRICING_RULES,
   POS_PRICING_VERSION,
   POS_SETUPS,
@@ -159,9 +160,9 @@ async function buildBrowserTestHarness() {
     setup(build) {
       build.onResolve({ filter: /[\\/](firebase|supabase)\.ts$/ }, (args) => {
         if (args.path.endsWith('firebase.ts')) {
-          return { path: args.path, namespace: 'mock-firebase' };
+          return { path: 'mock-firebase-singleton', namespace: 'mock-firebase' };
         }
-        return { path: args.path, namespace: 'mock-supabase' };
+        return { path: 'mock-supabase-singleton', namespace: 'mock-supabase' };
       });
       build.onLoad({ filter: /.*/, namespace: 'mock-firebase' }, () => ({
         contents: `
@@ -173,7 +174,7 @@ async function buildBrowserTestHarness() {
       }));
       build.onLoad({ filter: /.*/, namespace: 'mock-supabase' }, () => ({
         contents: `
-          import { POS_SETUPS, POS_PRICING_RULES, POS_PRICING_VERSION } from '@rd-dashboard/shared';
+          import { POS_FOOD_MENU, POS_SETUPS, POS_PRICING_RULES, POS_PRICING_VERSION } from '@rd-dashboard/shared';
           import { calculatePosBillPricing, derivePosPaymentMode, createPosBillSnapshot, calculatePosCorrectionReconciliation, getPosIstBusinessDate, formatRdBillNumber } from '../client/src/utils/posPricing.ts';
 
           let seq = 0;
@@ -199,6 +200,20 @@ async function buildBrowserTestHarness() {
           };
           const listeners = [];
 
+          let foodItemsCatalog = POS_FOOD_MENU.map((f) => ({ ...f }));
+          window.__qaEnableFixtureFoodPrices = () => {
+            foodItemsCatalog = POS_FOOD_MENU.map((f) => ({
+              ...f,
+              priceInr: f.id === 'maggi' ? 60 : f.id === 'cold_coffee' ? 90 : null,
+            }));
+            pricingRulesPayload.foodItems = foodItemsCatalog;
+            window.__qaDiagRealtime = {
+              listenerTables: listeners.map((l) => l.table),
+              pill: document.querySelector('.topbar-status-pill')?.textContent || '',
+            };
+            emitChange('pos_food_items', 'UPDATE', { id: 'maggi' });
+          };
+
           const pricingRulesPayload = {
             pricingVersion: POS_PRICING_VERSION,
             setups: POS_SETUPS.map((s) => ({ ...s, setupCode: s.code, displayName: s.name, isActive: true })),
@@ -218,6 +233,7 @@ async function buildBrowserTestHarness() {
                 isActive: true,
               }))
             ),
+            foodItems: foodItemsCatalog,
           };
 
           function emitChange(table, eventType, record) {
@@ -250,14 +266,21 @@ async function buildBrowserTestHarness() {
                 const p = params.p_payload;
                 const billId = '00000000-0000-4000-8000-' + String(seq).padStart(12, '0');
                 const billNumber = formatRdBillNumber(seq);
-                const snap = createPosBillSnapshot({
-                  billId,
-                  billNumber,
-                  customerName: p.customerName,
-                  customerPhone: p.customerPhone,
-                  lines: p.lines,
-                  payment: p.payment,
-                }, '2026-12-11T15:00:00+05:30').bill;
+                const snap = createPosBillSnapshot(
+                  {
+                    billId,
+                    billNumber,
+                    customerName: p.customerName,
+                    customerPhone: p.customerPhone,
+                    lines: p.lines || [],
+                    foodLines: p.foodLines || [],
+                    payment: p.payment,
+                  },
+                  '2026-12-11T15:00:00+05:30',
+                  POS_PRICING_RULES,
+                  POS_SETUPS,
+                  foodItemsCatalog,
+                ).bill;
                 const stored = { ...snap, createdBy: 'qa_staff', updatedBy: 'qa_staff', corrections: [] };
                 bills.set(billId, stored);
                 emitChange('pos_bills', 'INSERT', { id: billId });
@@ -275,10 +298,12 @@ async function buildBrowserTestHarness() {
                   existingTotalInr: cur.totalAmountInr,
                   existingCashInr: cur.cashAmountInr,
                   existingUpiInr: cur.upiAmountInr,
-                  correctedLines: p.lines,
+                  correctedLines: p.lines || [],
+                  correctedFoodLines: p.foodLines || [],
                   correctedCashInr: p.cashAmountInr,
                   correctedUpiInr: p.upiAmountInr,
                   correctionReason: p.correctionReason,
+                  foodCatalog: foodItemsCatalog,
                 });
                 const updated = {
                   ...cur,
@@ -420,15 +445,40 @@ async function buildBrowserTestHarness() {
                   }
                   return { setupId: s.id, setupCode: s.code, setupName: s.name, category: s.category, categoryLabel: s.categoryLabel, billCount, totalPlayers, totalHours, totalExtensions, initialRevenueInr, extensionRevenueInr, totalRevenueInr };
                 });
-                const cats = ['32_ps4','50_ps5','50_ps4','65_ps5','pro_pc','regular_pc'];
-                const categoryRevenue = cats.map((c) => {
+                const setupCats = ['32_ps4','50_ps5','50_ps4','65_ps5','pro_pc','regular_pc'];
+                const setupCategoryRevenue = setupCats.map((c) => {
                   const rows = setupRevenue.filter((r) => r.category === c);
                   const bIds = new Set(all.filter((b) => b.items.some((i) => i.categorySnapshot === c)).map((b) => b.id));
                   return { category: c, categoryLabel: rows[0]?.categoryLabel || c, billCount: bIds.size, totalRevenueInr: rows.reduce((sum, r) => sum + r.totalRevenueInr, 0) };
                 });
+                const foodRevenue = foodItemsCatalog.map((f) => {
+                  let billCount = 0, totalQuantity = 0, totalRevenueInr = 0;
+                  for (const b of all) {
+                    const m = (b.foodItems || []).find((fi) => fi.foodItemId === f.id);
+                    if (m) {
+                      billCount++;
+                      totalQuantity += m.quantity;
+                      totalRevenueInr += m.lineTotalInr;
+                    }
+                  }
+                  return { foodItemId: f.id, foodName: f.name, category: f.category, categoryLabel: f.categoryLabel, billCount, totalQuantity, totalRevenueInr };
+                });
+                const foodCats = [
+                  { category: 'quick_bites', label: 'Quick Bites' },
+                  { category: 'beverages', label: 'Beverages' },
+                  { category: 'desserts', label: 'Desserts' },
+                ];
+                const foodCategoryRevenue = foodCats.map((fc) => {
+                  const rows = foodRevenue.filter((r) => r.category === fc.category);
+                  const bIds = new Set(all.filter((b) => (b.foodItems || []).some((fi) => fi.categorySnapshot === fc.category)).map((b) => b.id));
+                  return { category: fc.category, categoryLabel: fc.label, billCount: bIds.size, totalRevenueInr: rows.reduce((sum, r) => sum + r.totalRevenueInr, 0) };
+                });
+                const categoryRevenue = [...setupCategoryRevenue, ...foodCategoryRevenue];
                 const totalCashInr = all.reduce((s, b) => s + b.cashAmountInr, 0);
                 const totalUpiInr = all.reduce((s, b) => s + b.upiAmountInr, 0);
                 const totalBilledSalesInr = all.reduce((s, b) => s + b.totalAmountInr, 0);
+                const totalFoodSalesInr = foodRevenue.reduce((s, f) => s + f.totalRevenueInr, 0);
+                const totalSetupSalesInr = totalBilledSalesInr - totalFoodSalesInr;
                 return {
                   data: {
                     timeZone: 'Asia/Kolkata',
@@ -437,6 +487,8 @@ async function buildBrowserTestHarness() {
                     endDate: '2026-12-11',
                     billCount: all.length,
                     totalBilledSalesInr,
+                    totalSetupSalesInr,
+                    totalFoodSalesInr,
                     totalCashInr,
                     totalUpiInr,
                     totalReceivedInr: totalBilledSalesInr,
@@ -453,8 +505,9 @@ async function buildBrowserTestHarness() {
                       ledgerUpiInr: totalUpiInr,
                     },
                     setupRevenue,
+                    foodRevenue,
                     categoryRevenue,
-                    dailyBreakdown: all.length > 0 ? [{ businessDate: '2026-12-11', billCount: all.length, totalBilledSalesInr, totalCashInr, totalUpiInr, totalReceivedInr: totalBilledSalesInr }] : [],
+                    dailyBreakdown: all.length > 0 ? [{ businessDate: '2026-12-11', billCount: all.length, totalBilledSalesInr, totalSetupSalesInr, totalFoodSalesInr, totalCashInr, totalUpiInr, totalReceivedInr: totalBilledSalesInr }] : [],
                   },
                   error: null,
                 };
@@ -672,9 +725,12 @@ try {
       const upiVal = document.getElementById('pos-builder-upi-input')?.value;
       const submitBtn = [...document.querySelectorAll('aside button')].find((b) => b.textContent.includes('Create Paid Bill'));
       submitBtn.click();
-      await new Promise((r) => setTimeout(r, 120));
-
-      const statusText = document.querySelector('[role="status"]')?.textContent || '';
+      let statusText = '';
+      for (let i = 0; i < 40; i++) {
+        statusText = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent || '').join(' | ');
+        if (statusText.includes('RD-00001')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
       return { upiVal, statusText };
     `);
     assert.equal(splitAndSave.upiVal, '460', 'Auto-calculated UPI input should equal 660 - 200 = 460');
@@ -725,18 +781,30 @@ try {
       // Test CSV, PDF, and Excel downloads execute cleanly in real browser without runtime errors
       const csvBtn = [...document.querySelectorAll('.pos-export-actions button')].find((b) => b.textContent.includes('Download CSV'));
       csvBtn.click();
-      await new Promise((r) => setTimeout(r, 150));
-      const csvBanner = document.getElementById('pos-export-status')?.textContent || '';
+      let csvBanner = '';
+      for (let i = 0; i < 40; i++) {
+        csvBanner = document.getElementById('pos-export-status')?.textContent || '';
+        if (csvBanner.includes('Downloaded CSV report:')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
 
       const pdfBtn = [...document.querySelectorAll('.pos-export-actions button')].find((b) => b.textContent.includes('Download PDF'));
       pdfBtn.click();
-      await new Promise((r) => setTimeout(r, 400));
-      const pdfBanner = document.getElementById('pos-export-status')?.textContent || '';
+      let pdfBanner = '';
+      for (let i = 0; i < 60; i++) {
+        pdfBanner = document.getElementById('pos-export-status')?.textContent || '';
+        if (pdfBanner.includes('Downloaded PDF report:')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
 
       const xlsBtn = [...document.querySelectorAll('.pos-export-actions button')].find((b) => b.textContent.includes('Download Excel'));
       xlsBtn.click();
-      await new Promise((r) => setTimeout(r, 500));
-      const xlsBanner = document.getElementById('pos-export-status')?.textContent || '';
+      let xlsBanner = '';
+      for (let i = 0; i < 60; i++) {
+        xlsBanner = document.getElementById('pos-export-status')?.textContent || '';
+        if (xlsBanner.includes('Downloaded 6-sheet Excel workbook:')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
 
       return { firstRowText, finKpis, reconBadge, csvBanner, pdfBanner, xlsBanner };
     `);
@@ -785,8 +853,12 @@ try {
       await new Promise((r) => setTimeout(r, 40));
       const createBtn = [...document.querySelectorAll('aside button')].find((b) => b.textContent.includes('Create Paid Bill'));
       createBtn.click();
-      await new Promise((r) => setTimeout(r, 120));
-      const secondBillStatus = document.querySelector('[role="status"]')?.textContent || '';
+      let secondBillStatus = '';
+      for (let i = 0; i < 40; i++) {
+        secondBillStatus = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent || '').join(' | ');
+        if (secondBillStatus.includes('RD-00002')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
 
       return { initiallyDisabled, stillDisabledWithoutCheck, enabledAfterCheck, emptyText, secondBillStatus };
     `);
@@ -927,6 +999,72 @@ try {
     assert.equal(searchCheck.page1Rows, 50);
     assert.equal(searchCheck.page2Rows, 15);
     assert.match(searchCheck.firstRowText, /PS5 Gamer/);
+  });
+
+  await runTest('POS Food Menu shows unconfigured disabled state, enables fixture food-only billing on price config, & keeps Setup-wise revenue isolated', async () => {
+    const foodCheck = await cdp.eval(`
+      const tabs = [...document.querySelectorAll('.pos-mode-tab')];
+      tabs.find((t) => t.textContent.includes('NEW BILL')).click();
+      await new Promise((r) => setTimeout(r, 80));
+
+      const foodCardsBefore = [...document.querySelectorAll('.pos-food-card')];
+      const allDisabledBefore = foodCardsBefore.length === 10 && foodCardsBefore.every((c) => {
+        const btn = c.querySelector('button');
+        return btn && btn.disabled && c.textContent.includes('Price not configured');
+      });
+
+      window.__qaEnableFixtureFoodPrices();
+      for (let i = 0; i < 40; i++) {
+        const addMaggi = document.querySelector('[aria-label="Add Maggi"]');
+        if (addMaggi && !addMaggi.disabled) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      const addMaggiEl = document.querySelector('[aria-label="Add Maggi"]');
+      if (!addMaggiEl) {
+        return {
+          debugMissingMaggi: true,
+          rpcLogTail: (window.__qaRpcLog || []).slice(-8),
+          diagRealtime: window.__qaDiagRealtime,
+          foodCardHtml: [...document.querySelectorAll('.pos-food-card')].map((c) => c.textContent),
+        };
+      }
+      addMaggiEl.click();
+      await new Promise((r) => setTimeout(r, 50));
+      document.querySelector('[aria-label="Increase quantity for Maggi"]').click();
+      document.querySelector('[aria-label="Add Cold Coffee"]').click();
+      await new Promise((r) => setTimeout(r, 60));
+
+      const totalHeading = document.querySelector('aside[aria-label="POS bill summary"] strong')?.textContent;
+      const createBtn = [...document.querySelectorAll('aside button')].find((b) => b.textContent.includes('Create Paid Bill'));
+      createBtn.click();
+      let savedText = '';
+      for (let i = 0; i < 40; i++) {
+        savedText = [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent || '').join(' | ');
+        if (savedText.includes('BILL SAVED') && savedText.includes('210')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      tabs.find((t) => t.textContent.includes('FINANCIALS')).click();
+      for (let i = 0; i < 30; i++) {
+        const recon = document.querySelector('[aria-label="Financial reconciliation summary"] .badge')?.textContent || '';
+        const foodCardTxt = document.querySelector('[aria-label="Food-wise revenue"]')?.textContent || '';
+        if (recon.includes('Balanced') && foodCardTxt.includes('Food Sales: ₹210')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const setupSectionTxt = document.querySelector('[aria-label="Setup-wise revenue"]')?.textContent || '';
+      const foodSectionTxt = document.querySelector('[aria-label="Food-wise revenue"]')?.textContent || '';
+      const reconText = document.querySelector('[aria-label="Financial reconciliation summary"] .badge')?.textContent || '';
+      return { allDisabledBefore, totalHeading, savedText, setupSectionTxt, foodSectionTxt, reconText };
+    `);
+
+    assert.equal(foodCheck.debugMissingMaggi, undefined, 'Debug missing Maggi: ' + JSON.stringify(foodCheck));
+    assert.equal(foodCheck.allDisabledBefore, true, 'All 10 unconfigured food cards must show Price not configured and be disabled');
+    assert.equal(foodCheck.totalHeading, '₹210', '2 Maggi (120) + 1 Cold Coffee (90) = 210');
+    assert.match(foodCheck.savedText, /BILL SAVED.*₹210/);
+    assert.ok(!foodCheck.setupSectionTxt.includes('Maggi'), 'Food must never appear in Setup-wise revenue');
+    assert.match(foodCheck.foodSectionTxt, /Food Sales:\s*₹210/);
+    assert.match(foodCheck.reconText, /Balanced/);
   });
 } finally {
   if (cdp) await cdp.close();

@@ -323,17 +323,17 @@ await runTest('Rejects unauthenticated calls with AUTH_REQUIRED and classifies c
   );
 });
 
-await runTest('subscribeToPosBillChanges subscribes to 4 independent POS tables and routes INSERT/DELETE events', () => {
+await runTest('subscribeToPosBillChanges subscribes to 6 independent POS tables and routes INSERT/DELETE + food catalog events', () => {
   assert.deepEqual(
     POS_REALTIME_TABLES,
-    ['pos_bills', 'pos_bill_items', 'pos_bill_payments', 'pos_bill_correction_audit'],
+    ['pos_bills', 'pos_bill_items', 'pos_bill_food_items', 'pos_bill_payments', 'pos_bill_correction_audit', 'pos_food_items'],
   );
 
-  const subscriptions = [];
+  const subscriptions = new Map();
   let cleanedUp = 0;
   const mockChannel = {
     on(_t, filter, cb) {
-      subscriptions.push({ table: filter.table, cb });
+      subscriptions.set(filter.table, cb);
       return mockChannel;
     },
     subscribe(cb) {
@@ -345,20 +345,26 @@ await runTest('subscribeToPosBillChanges subscribes to 4 independent POS tables 
     },
   };
   const events = [];
+  let foodRefreshes = 0;
   const { cleanup } = subscribeToPosBillChanges(
     { channel: () => mockChannel, removeChannel: () => { cleanedUp++; } },
     {
       onBillAffected: (billId, table, eventType) => events.push({ billId, table, eventType }),
+      onFoodCatalogChanged: () => { foodRefreshes += 1; },
       onConnectedOrReconnected: () => {},
     },
   );
 
-  subscriptions[0].cb({ eventType: 'DELETE', old: { id: 'bill_del_1' } });
-  subscriptions[2].cb({ eventType: 'INSERT', new: { bill_id: 'bill_pay_1' } });
+  subscriptions.get('pos_bills')({ eventType: 'DELETE', old: { id: 'bill_del_1' } });
+  subscriptions.get('pos_bill_payments')({ eventType: 'INSERT', new: { bill_id: 'bill_pay_1' } });
+  subscriptions.get('pos_bill_food_items')({ eventType: 'INSERT', new: { bill_id: 'bill_food_1' } });
+  subscriptions.get('pos_food_items')({ eventType: 'UPDATE', new: { id: 'maggi' } });
   assert.deepEqual(events, [
     { billId: 'bill_del_1', table: 'pos_bills', eventType: 'DELETE' },
     { billId: 'bill_pay_1', table: 'pos_bill_payments', eventType: 'INSERT' },
+    { billId: 'bill_food_1', table: 'pos_bill_food_items', eventType: 'INSERT' },
   ]);
+  assert.equal(foodRefreshes, 1);
   cleanup();
   cleanup();
   assert.equal(cleanedUp, 2);

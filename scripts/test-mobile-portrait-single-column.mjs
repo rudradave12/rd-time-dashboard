@@ -1,0 +1,898 @@
+/**
+ * TD-verified Chromium QA suite for Section 3 (Mobile Portrait Single-Column Card Grids).
+ *
+ * Tests all 6 mandatory portrait viewports (320, 360, 375, 390, 412, 430),
+ * plus mobile landscape, tablet, and desktop across:
+ *   1. Time Management -> Fixed Duration / Open Timer (NewSessionView)
+ *   2. Time Management -> Advanced Booking & Next Available (NewBookingView + Food Menu)
+ *   3. Time Management -> Live Setup Availability (LiveAvailabilityView)
+ *   4. Time Management -> Display Settings Setup Picker (DisplaySettingsView)
+ *   5. POS Bills -> New Bill Setups, Steppers, Payment & Financials (PosBillsView)
+ */
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import esbuild from 'esbuild';
+import WebSocket from 'ws';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
+
+const PORTRAIT_VIEWPORTS = [
+  { name: 'Portrait 320px (320x568)', width: 320, height: 568, mobile: true, portrait: true },
+  { name: 'Portrait 360px (360x800)', width: 360, height: 800, mobile: true, portrait: true },
+  { name: 'Portrait 375px (375x812)', width: 375, height: 812, mobile: true, portrait: true },
+  { name: 'Portrait 390px (390x844)', width: 390, height: 844, mobile: true, portrait: true },
+  { name: 'Portrait 412px (412x915)', width: 412, height: 915, mobile: true, portrait: true },
+  { name: 'Portrait 430px (430x932)', width: 430, height: 932, mobile: true, portrait: true },
+];
+
+const LANDSCAPE_VIEWPORTS = [
+  { name: 'Mobile Landscape (667x375)', width: 667, height: 375, mobile: true, portrait: false },
+  { name: 'Mobile Landscape (844x390)', width: 844, height: 390, mobile: true, portrait: false },
+];
+
+const TABLET_DESKTOP_VIEWPORTS = [
+  { name: 'Tablet (768x1024)', width: 768, height: 1024, mobile: false, portrait: true },
+  { name: 'Desktop (1440x900)', width: 1440, height: 900, mobile: false, portrait: false },
+];
+
+const captureArg = process.argv.find((arg) => arg.startsWith('--capture-dir='));
+const captureDir = captureArg ? captureArg.slice('--capture-dir='.length) : null;
+if (captureDir) {
+  fs.mkdirSync(captureDir, { recursive: true });
+}
+
+let passed = 0;
+let failed = 0;
+
+async function runTest(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  [PASS] ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  [FAIL] ${name}`);
+    console.error(`         ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function findBrowserExecutable() {
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  ];
+  for (const exe of candidates) {
+    if (fs.existsSync(exe)) return exe;
+  }
+  throw new Error('Neither Chrome nor Edge executable found on host.');
+}
+
+async function waitForDevToolsWs(userDataDir, proc, timeoutMs = 15000) {
+  const portFile = path.join(userDataDir, 'DevToolsActivePort');
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (proc.exitCode !== null) {
+      throw new Error(`Browser exited prematurely with code ${proc.exitCode}`);
+    }
+    if (fs.existsSync(portFile)) {
+      const content = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
+      if (content.length >= 2) {
+        const port = Number(content[0]);
+        const wsPath = content[1].trim();
+        if (Number.isFinite(port) && port > 0 && wsPath.startsWith('/')) {
+          return { port, browserWsUrl: `ws://127.0.0.1:${port}${wsPath}` };
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error('Timed out waiting for headless browser DevToolsActivePort.');
+}
+
+function fetchJson(url) {
+  return new Promise((resolve, reject) => {
+    http.get(url, (res) => {
+      let body = '';
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(body));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    }).on('error', reject);
+  });
+}
+
+class CdpSession {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.reqId = 1;
+    this.pending = new Map();
+  }
+
+  async open() {
+    await new Promise((resolve, reject) => {
+      this.ws.once('open', resolve);
+      this.ws.once('error', reject);
+    });
+    this.ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      }
+    });
+  }
+
+  send(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const id = this.reqId++;
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expr) {
+    const res = await this.send('Runtime.evaluate', {
+      expression: `(async () => { ${expr} })()`,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime eval error');
+    }
+    return res.result?.value;
+  }
+
+  async setViewport(vp) {
+    await this.send('Emulation.setDeviceMetricsOverride', {
+      width: vp.width,
+      height: vp.height,
+      deviceScaleFactor: 1,
+      mobile: vp.mobile,
+      screenOrientation: vp.portrait
+        ? { angle: 0, type: 'portraitPrimary' }
+        : { angle: 90, type: 'landscapePrimary' },
+    });
+    await this.eval(`window.dispatchEvent(new Event('resize'))`);
+    await new Promise((r) => setTimeout(r, 110));
+  }
+
+  async close() {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function buildHarness() {
+  const distAssetsDir = path.join(rootDir, 'client/dist/assets');
+  const cssFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith('.css'));
+  const indexCss = cssFiles.find((f) => f.startsWith('index-'));
+  const posCss = cssFiles.find((f) => f.startsWith('PosBillsView-'));
+  assert.ok(indexCss && posCss, 'Built production index-*.css and PosBillsView-*.css must exist');
+
+  const combinedCss = [
+    fs.readFileSync(path.join(distAssetsDir, indexCss), 'utf8'),
+    fs.readFileSync(path.join(distAssetsDir, posCss), 'utf8'),
+  ].join('\n');
+
+  const mockPlugin = {
+    name: 'mobile-portrait-qa-mocks',
+    setup(build) {
+      build.onResolve({ filter: /[\\/](firebase|supabase)\.ts$/ }, (args) => {
+        if (args.path.endsWith('firebase.ts')) return { path: args.path, namespace: 'mock-firebase' };
+        return { path: args.path, namespace: 'mock-supabase' };
+      });
+      build.onLoad({ filter: /.*/, namespace: 'mock-firebase' }, () => ({
+        contents: `
+          export const firebaseAuth = { onIdTokenChanged: () => () => {} };
+          export const getFirebaseIdToken = async () => 'qa_firebase_staff_token';
+          export default {};
+        `,
+        loader: 'js',
+      }));
+      build.onLoad({ filter: /.*/, namespace: 'mock-supabase' }, () => ({
+        resolveDir: rootDir,
+        contents: `
+          import { POS_SETUPS, POS_PRICING_RULES, POS_PRICING_VERSION, POS_FOOD_MENU } from '@rd-dashboard/shared';
+
+          const now = new Date();
+          const pad = (n) => String(n).padStart(2, '0');
+          const todayStr = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+
+          const STATIONS = [
+            { id: '32-ps4-a', setupTypeId: 'tv32_ps4', name: '32 A PS4', label: 'A', type: 'CONSOLE', category: '32_ps4', status: 'available', hourlyRate: 0, setupTitle: '32" TV • PS4', displaySize: '32"', platform: 'PS4', allowedPlayerCounts: [1] },
+            { id: '32-ps4-b', setupTypeId: 'tv32_ps4', name: '32 B PS4', label: 'B', type: 'CONSOLE', category: '32_ps4', status: 'available', hourlyRate: 0, setupTitle: '32" TV • PS4', displaySize: '32"', platform: 'PS4', allowedPlayerCounts: [1] },
+            { id: '32-ps4-c', setupTypeId: 'tv32_ps4', name: '32 C PS4', label: 'C', type: 'CONSOLE', category: '32_ps4', status: 'available', hourlyRate: 0, setupTitle: '32" TV • PS4', displaySize: '32"', platform: 'PS4', allowedPlayerCounts: [1] },
+            { id: '50-ps5-a', setupTypeId: 'tv50_ps5', name: '50 A PS5', label: 'A', type: 'CONSOLE', category: '50_ps5', status: 'available', hourlyRate: 0, setupTitle: '50" TV • PS5', displaySize: '50"', platform: 'PS5', allowedPlayerCounts: [1, 2] },
+            { id: '50-ps5-b', setupTypeId: 'tv50_ps5', name: '50 B PS5', label: 'B', type: 'CONSOLE', category: '50_ps5', status: 'available', hourlyRate: 0, setupTitle: '50" TV • PS5', displaySize: '50"', platform: 'PS5', allowedPlayerCounts: [1, 2] },
+            { id: '32-ps4-d', setupTypeId: 'tv50_ps5', name: '50 C PS5', label: 'C', type: 'CONSOLE', category: '50_ps5', status: 'available', hourlyRate: 0, setupTitle: '50" TV • PS5', displaySize: '50"', platform: 'PS5', allowedPlayerCounts: [1, 2] },
+            { id: '65-ps5-a', setupTypeId: 'tv65_ps5', name: '65 A PS5', label: 'A', type: 'CONSOLE', category: '65_ps5', status: 'available', hourlyRate: 0, setupTitle: '65" TV • PS5', displaySize: '65"', platform: 'PS5', allowedPlayerCounts: [1, 2, 3, 4] },
+            { id: '65-ps5-b', setupTypeId: 'tv65_ps5', name: '65 B PS5', label: 'B', type: 'CONSOLE', category: '65_ps5', status: 'available', hourlyRate: 0, setupTitle: '65" TV • PS5', displaySize: '65"', platform: 'PS5', allowedPlayerCounts: [1, 2, 3, 4] },
+            { id: 'pc-01', setupTypeId: 'pc_pro', name: 'PRO PC 01', label: '01', type: 'PC', category: 'pc', tier: 'PRO', status: 'available', hourlyRate: 0, setupTitle: 'PC Gaming', displaySize: '27"', platform: 'PC', allowedPlayerCounts: [1] },
+            { id: 'pc-02', setupTypeId: 'pc_pro', name: 'PRO PC 02', label: '02', type: 'PC', category: 'pc', tier: 'PRO', status: 'available', hourlyRate: 0, setupTitle: 'PC Gaming', displaySize: '27"', platform: 'PC', allowedPlayerCounts: [1] },
+            { id: 'pc-03', setupTypeId: 'pc_reg', name: 'PC 03', label: '03', type: 'PC', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 0, setupTitle: 'PC Gaming', displaySize: '24"', platform: 'PC', allowedPlayerCounts: [1] },
+            { id: 'pc-04', setupTypeId: 'pc_reg', name: 'PC 04', label: '04', type: 'PC', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 0, setupTitle: 'PC Gaming', displaySize: '24"', platform: 'PC', allowedPlayerCounts: [1] },
+            { id: 'pc-05', setupTypeId: 'pc_reg', name: 'PC 05', label: '05', type: 'PC', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 0, setupTitle: 'PC Gaming', displaySize: '24"', platform: 'PC', allowedPlayerCounts: [1] },
+            { id: 'pc-06', setupTypeId: 'pc_reg', name: 'PC 06', label: '06', type: 'PC', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 0, setupTitle: 'PC Gaming', displaySize: '24"', platform: 'PC', allowedPlayerCounts: [1] },
+            { id: 'pc-07', setupTypeId: 'pc_reg', name: 'PC 07', label: '07', type: 'PC', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 0, setupTitle: 'PC Gaming', displaySize: '24"', platform: 'PC', allowedPlayerCounts: [1] },
+            { id: 'pc-08', setupTypeId: 'pc_reg', name: 'PC 08', label: '08', type: 'PC', category: 'pc', tier: 'REG', status: 'available', hourlyRate: 0, setupTitle: 'PC Gaming', displaySize: '24"', platform: 'PC', allowedPlayerCounts: [1] },
+          ];
+
+          const pricingRulesPayload = {
+            pricingVersion: POS_PRICING_VERSION,
+            setups: POS_SETUPS.map((s) => ({ ...s, setupCode: s.code, displayName: s.name, isActive: true })),
+            rules: POS_SETUPS.flatMap((s) =>
+              POS_PRICING_RULES.filter((r) => r.category === s.category).map((r) => ({
+                id: 'pos-rule-' + s.id + '-' + r.playerCount + 'p',
+                setupId: s.id,
+                setupCode: s.code,
+                displayName: s.name,
+                category: s.category,
+                categoryLabel: s.categoryLabel,
+                platform: s.platform,
+                maxPlayers: s.maxPlayers,
+                playerCount: r.playerCount,
+                hourlyRateInr: r.hourlyRateInr,
+                extensionRateInr: r.extensionRate30mInr,
+                isActive: true,
+              }))
+            ),
+            foodItems: POS_FOOD_MENU.map((f) =>
+              f.id === 'maggi' ? { ...f, priceInr: 60 } : f
+            ),
+          };
+
+          export const supabase = {
+            realtime: { setAuth: async () => {} },
+            from(table) {
+              const builder = {
+                select() { return builder; },
+                eq() { return builder; },
+                in() { return builder; },
+                order() { return builder; },
+                limit() { return builder; },
+                maybeSingle: async () => {
+                  if (table === 'display_profiles') {
+                    return {
+                      data: { id: 'default', name: 'Main Reception Display', selected_station_ids: [], show_upcoming: false, layout_mode: 'board', updated_at: new Date().toISOString() },
+                      error: null,
+                    };
+                  }
+                  return { data: null, error: null };
+                },
+                then(resolve, reject) {
+                  return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+                },
+              };
+              return builder;
+            },
+            channel() {
+              const ch = { on() { return ch; }, subscribe(cb) { setTimeout(() => cb('SUBSCRIBED'), 5); return ch; }, unsubscribe: async () => {} };
+              return ch;
+            },
+            async removeChannel() {},
+            async rpc(name) {
+              if (name === 'rd_pos_get_pricing_rules') return { data: pricingRulesPayload, error: null };
+              if (name === 'rd_pos_list_bills') {
+                return {
+                  data: {
+                    items: [],
+                    totalCount: 0,
+                    page: 1,
+                    limit: 50,
+                    totalPages: 1,
+                    summary: { totalBills: 0, totalBilledInr: 0, totalCashInr: 0, totalUpiInr: 0, totalReceivedInr: 0, fullCashCount: 0, fullUpiCount: 0, partialSplitCount: 0 },
+                  },
+                  error: null,
+                };
+              }
+              if (name === 'rd_pos_get_financials') {
+                return {
+                  data: {
+                    timeZone: 'Asia/Kolkata',
+                    dateRange: 'today',
+                    startDate: todayStr,
+                    endDate: todayStr,
+                    billCount: 0,
+                    totalBilledSalesInr: 0,
+                    totalCashInr: 0,
+                    totalUpiInr: 0,
+                    totalReceivedInr: 0,
+                    paymentBreakdown: { fullCashCount: 0, fullCashTotalInr: 0, fullUpiCount: 0, fullUpiTotalInr: 0, partialSplitCount: 0, partialCashInr: 0, partialUpiInr: 0, partialTotalInr: 0, ledgerCashInr: 0, ledgerUpiInr: 0 },
+                    setupRevenue: [],
+                    categoryRevenue: [
+                      { category: '32_ps4', categoryLabel: '32-inch PS4', billCount: 0, totalRevenueInr: 0 },
+                      { category: '50_ps5', categoryLabel: '50-inch PS5', billCount: 0, totalRevenueInr: 0 },
+                      { category: '65_ps5', categoryLabel: '65-inch PS5', billCount: 0, totalRevenueInr: 0 },
+                    ],
+                    dailyBreakdown: [],
+                  },
+                  error: null,
+                };
+              }
+              if (name === 'rd_staff_dashboard_snapshot') {
+                return {
+                  data: {
+                    serverTime: new Date().toISOString(),
+                    sessions: [],
+                    bookings: [],
+                    stations: STATIONS,
+                    displayProfile: { id: 'default', name: 'Main Display', selectedStationIds: [], showUpcoming: false, layoutMode: 'board', updatedAt: new Date().toISOString() },
+                  },
+                  error: null,
+                };
+              }
+              return { data: [], error: null };
+            },
+          };
+        `,
+        loader: 'js',
+      }));
+    },
+  };
+
+  const entrySource = `
+    import React, { useState } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { MainLayout } from './src/components/layout/MainLayout.tsx';
+    import { NewSessionView } from './src/components/views/NewSessionView.tsx';
+    import { NewBookingView } from './src/components/views/NewBookingView.tsx';
+    import { LiveAvailabilityView } from './src/components/views/LiveAvailabilityView.tsx';
+    import { PosBillsView } from './src/components/views/PosBillsView.tsx';
+    import { DisplaySettingsView } from './src/components/views/DisplaySettingsView.tsx';
+    import { BookingModal } from './src/components/booking/BookingModal.tsx';
+    import { TransferModal } from './src/components/session/TransferModal.tsx';
+
+    const SAMPLE_SESSION = {
+      id: 'ses_qa_transfer_1',
+      stationId: '50-ps5-a',
+      stationName: '50 A PS5',
+      stationLabel: 'A',
+      setupTypeId: 'tv50_ps5',
+      setupTitle: '50" TV • PS5',
+      platform: 'PS5',
+      playerCount: 1,
+      initialPlayerCount: 1,
+      actualStartTime: new Date().toISOString(),
+      startTime: new Date().toISOString(),
+      endTime: new Date(Date.now() + 60 * 60000).toISOString(),
+      currentEndTime: new Date(Date.now() + 60 * 60000).toISOString(),
+      plannedDurationMinutes: 60,
+      durationMinutes: 60,
+      mode: 'FIXED',
+      isPaused: false,
+      totalPauseSeconds: 0,
+      status: 'active',
+      customerName: 'QA Player',
+      extensions: [],
+      playerChanges: [],
+      pauseIntervals: [],
+      transfers: [],
+    };
+
+    function QaShell() {
+      const [tab, setTab] = useState('new-session');
+      const [showBookingModal, setShowBookingModal] = useState(false);
+      const [showTransferModal, setShowTransferModal] = useState(false);
+      return React.createElement(
+        MainLayout,
+        {
+          currentView: tab,
+          onSelectView: setTab,
+          isOnline: true,
+          socketConnected: true,
+          activeSessionsCount: 0,
+          conflictsCount: 0,
+        },
+        React.createElement('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', padding: '0 0 10px' } },
+          React.createElement('button', { id: 'qa-tab-session', onClick: () => setTab('new-session') }, 'Session'),
+          React.createElement('button', { id: 'qa-tab-booking', onClick: () => setTab('new-booking') }, 'Booking'),
+          React.createElement('button', { id: 'qa-tab-availability', onClick: () => setTab('availability') }, 'Availability'),
+          React.createElement('button', { id: 'qa-tab-pos', onClick: () => setTab('pos-bills') }, 'POS'),
+          React.createElement('button', { id: 'qa-tab-display', onClick: () => setTab('display') }, 'Display'),
+          React.createElement('button', { id: 'qa-open-booking-modal', onClick: () => setShowBookingModal(true) }, 'QuickBookModal'),
+          React.createElement('button', { id: 'qa-open-transfer-modal', onClick: () => setShowTransferModal(true) }, 'TransferModal')
+        ),
+        tab === 'new-session' && React.createElement(NewSessionView, { onNavigate: setTab }),
+        tab === 'new-booking' && React.createElement(NewBookingView, { onNavigate: setTab }),
+        tab === 'availability' && React.createElement(LiveAvailabilityView, { onNavigate: setTab }),
+        tab === 'pos-bills' && React.createElement(PosBillsView, { onNavigate: setTab }),
+        tab === 'display' && React.createElement(DisplaySettingsView, { onNavigate: setTab }),
+        showBookingModal && React.createElement(BookingModal, {
+          isOpen: true,
+          onClose: () => setShowBookingModal(false),
+          onSessionStarted: () => setShowBookingModal(false),
+        }),
+        showTransferModal && React.createElement(TransferModal, {
+          isOpen: true,
+          session: SAMPLE_SESSION,
+          stations: [],
+          activeSessions: [SAMPLE_SESSION],
+          bookings: [],
+          onClose: () => setShowTransferModal(false),
+          onTransferred: () => setShowTransferModal(false),
+        })
+      );
+    }
+
+    createRoot(document.getElementById('root')).render(React.createElement(QaShell));
+  `;
+
+  const result = await esbuild.build({
+    stdin: {
+      contents: entrySource,
+      resolveDir: path.join(rootDir, 'client'),
+      sourcefile: 'mobile-portrait-qa.tsx',
+      loader: 'tsx',
+    },
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },
+    loader: { '.css': 'empty' },
+    plugins: [mockPlugin],
+    write: false,
+  });
+
+  const bundleJs = result.outputFiles[0].text;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RD Mobile Portrait QA</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div id="root"></div>
+  <script src="/app.js"></script>
+</body>
+</html>`;
+  return { html, bundleJs, combinedCss };
+}
+
+console.log('\n====================================================================');
+console.log('  RD TIME DASHBOARD — MOBILE PORTRAIT SINGLE-COLUMN CHROMIUM QA');
+console.log('====================================================================\n');
+
+const exePath = findBrowserExecutable();
+const { html, bundleJs, combinedCss } = await buildHarness();
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/app.js') {
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+    res.end(bundleJs);
+    return;
+  }
+  if (req.url === '/app.css') {
+    res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+    res.end(combinedCss);
+    return;
+  }
+  if (req.url === '/logo-256.png') {
+    res.writeHead(200, { 'Content-Type': 'image/png' });
+    fs.createReadStream(path.join(rootDir, 'client/public/logo-256.png')).pipe(res);
+    return;
+  }
+  if (req.url === '/icon.svg') {
+    res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+    fs.createReadStream(path.join(rootDir, 'client/public/icon.svg')).pipe(res);
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(html);
+});
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const { port } = server.address();
+const url = `http://127.0.0.1:${port}/`;
+
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-mobile-portrait-qa-'));
+const proc = spawn(
+  exePath,
+  [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-sandbox',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+
+let cdp;
+try {
+  const { port: cdpPort } = await waitForDevToolsWs(userDataDir, proc);
+  const targets = await fetchJson(`http://127.0.0.1:${cdpPort}/json/list`);
+  const pageTarget = targets.find((t) => t.type === 'page') ?? targets[0];
+  assert.ok(pageTarget?.webSocketDebuggerUrl, 'Expected page CDP websocket URL');
+
+  cdp = new CdpSession(pageTarget.webSocketDebuggerUrl);
+  await cdp.open();
+  cdp.ws.on('message', (raw) => {
+    const msg = JSON.parse(raw.toString());
+    if (msg.method === 'Runtime.exceptionThrown') {
+      console.error('  [BROWSER EXCEPTION]', JSON.stringify(msg.params?.exceptionDetails));
+    }
+    if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+      console.error('  [BROWSER CONSOLE]', JSON.stringify(msg.params?.args?.map((a) => a.value ?? a.description)));
+    }
+  });
+  await cdp.send('Page.enable');
+  await cdp.send('Runtime.enable');
+  await cdp.setViewport(PORTRAIT_VIEWPORTS[1]);
+  await cdp.send('Page.navigate', { url });
+
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 120));
+    const ready = await cdp.eval(`return Boolean(document.getElementById('qa-tab-session')) && document.querySelectorAll('.setup-selection-card').length === 16;`);
+    if (ready) break;
+  }
+
+  // Verify QaShell booted cleanly
+  const bootInfo = await cdp.eval(`return { rootHtmlLen: document.getElementById('root')?.innerHTML?.length || 0, hasTabBtn: Boolean(document.getElementById('qa-tab-session')) };`);
+  if (!bootInfo.hasTabBtn) {
+    throw new Error('QaShell failed to render root navigation buttons: ' + JSON.stringify(bootInfo));
+  }
+
+  // Helper injected inside browser to measure grid row stacking, bounds & touch targets
+  await cdp.eval(`
+    window.__inspectCardGrid = (gridSelector, cardSelector) => {
+      const grids = Array.from(document.querySelectorAll(gridSelector));
+      if (grids.length === 0) return { found: false, gridSelector };
+      const grid = grids[0];
+      const cs = getComputedStyle(grid);
+      const colTracks = cs.gridTemplateColumns.trim() ? cs.gridTemplateColumns.trim().split(/\\s+/).length : 0;
+      const cards = Array.from(grid.querySelectorAll(cardSelector));
+      const rowBuckets = [];
+      for (const el of cards) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        const matchRow = rowBuckets.find((row) => Math.abs(row.top - r.top) <= 6);
+        if (matchRow) matchRow.items.push(r);
+        else rowBuckets.push({ top: r.top, items: [r] });
+      }
+      const maxCardsPerRow = rowBuckets.reduce((m, row) => Math.max(m, row.items.length), 0);
+      const cardsClippedRight = cards.some((el) => el.getBoundingClientRect().right > window.innerWidth + 1);
+      const docOverflowPx = document.documentElement.scrollWidth - window.innerWidth;
+      return {
+        found: true,
+        cardCount: cards.length,
+        colTracks,
+        maxCardsPerRow,
+        cardsClippedRight,
+        docOverflowPx,
+      };
+    };
+
+    window.__measureMinTouch = (selector) => {
+      const els = Array.from(document.querySelectorAll(selector));
+      if (els.length === 0) return { count: 0, minW: 0, minH: 0, clipped: false };
+      let minW = Infinity, minH = Infinity, clipped = false;
+      for (const el of els) {
+        const r = el.getBoundingClientRect();
+        minW = Math.min(minW, Math.round(r.width));
+        minH = Math.min(minH, Math.round(r.height));
+        if (r.left < -1 || r.right > window.innerWidth + 1) clipped = true;
+      }
+      return { count: els.length, minW, minH, clipped };
+    };
+  `);
+
+  for (const vp of PORTRAIT_VIEWPORTS) {
+    await runTest(`${vp.name}: Single-column (1 card/row), >=44px controls & 0 overflow on New Session, New Booking, Availability, Display, POS & Modals`, async () => {
+      await cdp.setViewport(vp);
+
+      // 1. NewSessionView (Fixed Duration + Open Timer) — select 50 A PS5 to also inspect player stepper touch targets
+      await cdp.eval(`
+        document.getElementById('qa-tab-session').click();
+        await new Promise((r) => setTimeout(r, 90));
+        const btn = document.querySelector('#setup-card-50-ps5-a .setup-card-select');
+        if (btn && !document.querySelector('#setup-card-50-ps5-a.is-selected')) btn.click();
+        await new Promise((r) => setTimeout(r, 60));
+      `);
+      if (captureDir && vp.width === 390) {
+        await cdp.eval(`document.querySelector('.new-session-view-container .physical-setups-cards-grid')?.scrollIntoView({ block: 'center' });`);
+        await new Promise((r) => setTimeout(r, 60));
+        const snap = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(path.join(captureDir, 'session-portrait-390.png'), Buffer.from(snap.data, 'base64'));
+      }
+      const sessionRes = await cdp.eval(`
+        const grid = window.__inspectCardGrid('.new-session-view-container .physical-setups-cards-grid', '.setup-selection-card');
+        const stepperBtns = window.__measureMinTouch('#setup-card-50-ps5-a .setup-card-player-button');
+        const has50cPs5 = [...document.querySelectorAll('.setup-selection-card')].some((c) => c.textContent.includes('50 C PS5'));
+        const has32dPs4 = [...document.querySelectorAll('.setup-selection-card')].some((c) => c.textContent.includes('32 D PS4'));
+        const openBtn = [...document.querySelectorAll('.new-session-mode-option')].find((b) => b.textContent.includes('Open'));
+        openBtn?.click();
+        await new Promise((r) => setTimeout(r, 70));
+        const openGrid = window.__inspectCardGrid('.new-session-view-container .physical-setups-cards-grid', '.setup-selection-card');
+        const fixedBtn = [...document.querySelectorAll('.new-session-mode-option')].find((b) => b.textContent.includes('Fixed'));
+        fixedBtn?.click();
+        await new Promise((r) => setTimeout(r, 60));
+        return { grid, openGrid, stepperBtns, has50cPs5, has32dPs4 };
+      `);
+      assert.equal(sessionRes.has50cPs5, true, 'NewSessionView must show reconfigured 50 C PS5 setup');
+      assert.equal(sessionRes.has32dPs4, false, 'NewSessionView must not show old 32 D PS4 setup');
+      assert.equal(sessionRes.grid.found, true, 'NewSessionView card grid must render');
+      assert.equal(sessionRes.grid.maxCardsPerRow, 1, `NewSessionView Fixed expected 1 card/row on ${vp.name}, got ${sessionRes.grid.maxCardsPerRow} (tracks=${sessionRes.grid.colTracks})`);
+      assert.equal(sessionRes.openGrid.maxCardsPerRow, 1, `NewSessionView Open Timer expected 1 card/row on ${vp.name}, got ${sessionRes.openGrid.maxCardsPerRow}`);
+      assert.ok(sessionRes.grid.docOverflowPx <= 1, `NewSessionView horizontal overflow ${sessionRes.grid.docOverflowPx}px on ${vp.name}`);
+      assert.equal(sessionRes.grid.cardsClippedRight, false, `NewSessionView cards clipped on ${vp.name}`);
+      assert.ok(sessionRes.stepperBtns.minW >= 44 && sessionRes.stepperBtns.minH >= 44, `NewSessionView player stepper ${sessionRes.stepperBtns.minW}x${sessionRes.stepperBtns.minH} < 44x44`);
+
+      // 2. NewBookingView (Advanced Booking setups + Food Menu + Next Available setups)
+      await cdp.eval(`
+        document.getElementById('qa-tab-booking').click();
+        await new Promise((r) => setTimeout(r, 110));
+        const cards = [...document.querySelectorAll('.booking-setup-card--advanced')];
+        const card50 = cards.find((c) => c.textContent.includes('50 A PS5'));
+        if (card50 && !card50.classList.contains('is-selected')) card50.click();
+        const maggi = document.querySelector('[data-food-item-id="maggi"] .booking-food-item-toggle');
+        if (maggi && !document.querySelector('[data-food-item-id="maggi"].is-selected')) maggi.click();
+        await new Promise((r) => setTimeout(r, 70));
+      `);
+      if (captureDir && vp.width === 390) {
+        await cdp.eval(`document.querySelector('.booking-setup-grid--advanced')?.scrollIntoView({ block: 'center' });`);
+        await new Promise((r) => setTimeout(r, 60));
+        const snap1 = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(path.join(captureDir, 'booking-setups-portrait-390.png'), Buffer.from(snap1.data, 'base64'));
+        await cdp.eval(`document.querySelector('.booking-food-menu-grid')?.scrollIntoView({ block: 'center' });`);
+        await new Promise((r) => setTimeout(r, 60));
+        const snap2 = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(path.join(captureDir, 'booking-food-portrait-390.png'), Buffer.from(snap2.data, 'base64'));
+      }
+      const bookingRes = await cdp.eval(`
+        const setupGrid = window.__inspectCardGrid('.booking-setup-grid--advanced', '.booking-setup-card');
+        const foodGrid = window.__inspectCardGrid('.booking-food-menu-grid', '.booking-food-item-card');
+        const playerBtns = window.__measureMinTouch('.booking-player-button');
+        const foodQtyBtns = window.__measureMinTouch('[data-food-item-id="maggi"] .booking-food-qty-btn');
+
+        // Switch to Next Available tab inside NewBookingView
+        const availBtn = [...document.querySelectorAll('.booking-mode-card')].find((b) => b.textContent.includes('Next Available') || b.textContent.includes('AVAILABILITY'));
+        availBtn?.click();
+        await new Promise((r) => setTimeout(r, 90));
+        const nextAvailGrid = window.__inspectCardGrid('.booking-setup-grid--availability', '.booking-setup-card');
+
+        // Switch back to Advanced for clean subsequent iterations
+        const advBtn = [...document.querySelectorAll('.booking-mode-card')].find((b) => b.textContent.includes('Advance') || b.textContent.includes('ADVANCED'));
+        advBtn?.click();
+        await new Promise((r) => setTimeout(r, 60));
+
+        return { setupGrid, foodGrid, playerBtns, foodQtyBtns, nextAvailGrid };
+      `);
+      assert.equal(bookingRes.setupGrid.maxCardsPerRow, 1, `Advanced Booking setups expected 1 card/row on ${vp.name}, got ${bookingRes.setupGrid.maxCardsPerRow}`);
+      assert.ok(bookingRes.setupGrid.docOverflowPx <= 1, `Advanced Booking horizontal overflow ${bookingRes.setupGrid.docOverflowPx}px on ${vp.name}`);
+      assert.equal(bookingRes.foodGrid.maxCardsPerRow, 1, `Booking Food grid expected 1 card/row on ${vp.name}, got ${bookingRes.foodGrid.maxCardsPerRow}`);
+      assert.ok(bookingRes.playerBtns.minW >= 44 && bookingRes.playerBtns.minH >= 44, `Booking player stepper ${bookingRes.playerBtns.minW}x${bookingRes.playerBtns.minH} < 44x44`);
+      assert.ok(bookingRes.foodQtyBtns.minW >= 44 && bookingRes.foodQtyBtns.minH >= 44, `Booking food qty btn ${bookingRes.foodQtyBtns.minW}x${bookingRes.foodQtyBtns.minH} < 44x44`);
+      if (bookingRes.nextAvailGrid.found) {
+        assert.equal(bookingRes.nextAvailGrid.maxCardsPerRow, 1, `Next Available setups expected 1 card/row on ${vp.name}, got ${bookingRes.nextAvailGrid.maxCardsPerRow}`);
+      }
+
+      // 3. LiveAvailabilityView
+      await cdp.eval(`
+        document.getElementById('qa-tab-availability').click();
+        await new Promise((r) => setTimeout(r, 100));
+      `);
+      const availRes = await cdp.eval(`
+        return window.__inspectCardGrid('.avail-card-grid', '.live-setup-card');
+      `);
+      assert.equal(availRes.found, true, 'LiveAvailability grid must render');
+      assert.equal(availRes.maxCardsPerRow, 1, `LiveAvailability expected 1 card/row on ${vp.name}, got ${availRes.maxCardsPerRow}`);
+      assert.ok(availRes.docOverflowPx <= 1, `LiveAvailability horizontal overflow ${availRes.docOverflowPx}px on ${vp.name}`);
+
+      // 4. DisplaySettingsView setup cards
+      await cdp.eval(`
+        document.getElementById('qa-tab-display').click();
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelectorAll('.display-station-options .display-station-option').length > 0) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      `);
+      const dispRes = await cdp.eval(`
+        return window.__inspectCardGrid('.display-station-options', '.display-station-option');
+      `);
+      assert.equal(dispRes.found, true, 'DisplaySettings setup options grid must render');
+      assert.equal(dispRes.maxCardsPerRow, 1, `DisplaySettings options expected 1 card/row on ${vp.name}, got ${dispRes.maxCardsPerRow}`);
+      assert.ok(dispRes.docOverflowPx <= 1, `DisplaySettings horizontal overflow ${dispRes.docOverflowPx}px on ${vp.name}`);
+
+      // 5. PosBillsView — select 50-A so players + stepper buttons become visible and check every grid & touch control
+      await cdp.eval(`
+        document.getElementById('qa-tab-pos').click();
+        for (let i = 0; i < 20; i++) {
+          if (document.querySelectorAll('.pos-setup-tile').length > 0 && !document.querySelector('.pos-setup-tile button').disabled) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const tile50 = [...document.querySelectorAll('.pos-setup-tile')].find((t) => t.querySelector('.pos-setup-code')?.textContent === '50-A');
+        if (tile50 && !tile50.classList.contains('is-selected')) tile50.querySelector('button').click();
+        const addMaggi = document.querySelector('[aria-label="Add Maggi"]');
+        if (addMaggi) addMaggi.click();
+        await new Promise((r) => setTimeout(r, 70));
+      `);
+      if (captureDir && vp.width === 390) {
+        await cdp.eval(`document.querySelector('.pos-setup-grid')?.scrollIntoView({ block: 'center' });`);
+        await new Promise((r) => setTimeout(r, 60));
+        const snapPos = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(path.join(captureDir, 'pos-setups-portrait-390.png'), Buffer.from(snapPos.data, 'base64'));
+      }
+      const posRes = await cdp.eval(`
+        const grid50 = [...document.querySelectorAll('.pos-setup-grid')].find((g) => g.querySelectorAll('.pos-setup-tile').length >= 2);
+        let setupGrid = { found: false };
+        if (grid50) {
+          const cs = getComputedStyle(grid50);
+          const colTracks = cs.gridTemplateColumns.trim().split(/\\s+/).length;
+          const cards = [...grid50.querySelectorAll('.pos-setup-tile')];
+          const rowBuckets = [];
+          for (const el of cards) {
+            const r = el.getBoundingClientRect();
+            const match = rowBuckets.find((row) => Math.abs(row.top - r.top) <= 6);
+            if (match) match.items.push(r);
+            else rowBuckets.push({ top: r.top, items: [r] });
+          }
+          setupGrid = {
+            found: true,
+            colTracks,
+            maxCardsPerRow: rowBuckets.reduce((m, row) => Math.max(m, row.items.length), 0),
+            cardsClippedRight: cards.some((el) => el.getBoundingClientRect().right > window.innerWidth + 1),
+            docOverflowPx: document.documentElement.scrollWidth - window.innerWidth,
+          };
+        }
+        const posFoodGrid = window.__inspectCardGrid('.pos-food-grid', '.pos-food-card');
+        const foodBtns = window.__measureMinTouch('.pos-food-card button');
+        const stepperBtns = window.__measureMinTouch('.pos-stepper-btn');
+        const miniPills = window.__measureMinTouch('.pos-mini-pill');
+        const tileBtns = window.__measureMinTouch('.pos-setup-tile > button');
+
+        const tabs = [...document.querySelectorAll('.pos-mode-tab')];
+        tabs.find((t) => t.textContent.includes('ALL BILLS'))?.click();
+        await new Promise((r) => setTimeout(r, 80));
+        const kpiGrid = window.__inspectCardGrid('.pos-kpi-row', '.pos-kpi-card');
+
+        tabs.find((t) => t.textContent.includes('FINANCIALS'))?.click();
+        await new Promise((r) => setTimeout(r, 80));
+        const finCatGrid = window.__inspectCardGrid('.pos-cat-revenue-grid', '.pos-cat-revenue-card');
+
+        tabs.find((t) => t.textContent.includes('NEW BILL'))?.click();
+        await new Promise((r) => setTimeout(r, 60));
+
+        return { setupGrid, posFoodGrid, foodBtns, stepperBtns, miniPills, tileBtns, kpiGrid, finCatGrid };
+      `);
+      assert.equal(posRes.setupGrid.found, true, 'POS multi-setup category grid must render');
+      assert.equal(posRes.setupGrid.maxCardsPerRow, 1, `POS setup grid expected 1 card/row on ${vp.name}, got ${posRes.setupGrid.maxCardsPerRow} (tracks=${posRes.setupGrid.colTracks})`);
+      assert.equal(posRes.posFoodGrid.found, true, 'POS Food Menu grid must render');
+      assert.equal(posRes.posFoodGrid.maxCardsPerRow, 1, `POS food grid expected 1 card/row on ${vp.name}, got ${posRes.posFoodGrid.maxCardsPerRow}`);
+      assert.ok(posRes.foodBtns.minH >= 44, `POS food card button height ${posRes.foodBtns.minH} < 44`);
+      assert.ok(posRes.setupGrid.docOverflowPx <= 1, `POS New Bill horizontal overflow ${posRes.setupGrid.docOverflowPx}px on ${vp.name}`);
+      assert.equal(posRes.setupGrid.cardsClippedRight, false, `POS setup cards clipped on ${vp.name}`);
+      assert.ok(posRes.stepperBtns.minW >= 44 && posRes.stepperBtns.minH >= 44, `POS stepper btn ${posRes.stepperBtns.minW}x${posRes.stepperBtns.minH} < 44x44`);
+      assert.ok(posRes.miniPills.minW >= 44 && posRes.miniPills.minH >= 44, `POS player pill ${posRes.miniPills.minW}x${posRes.miniPills.minH} < 44x44`);
+      assert.ok(posRes.tileBtns.minH >= 44, `POS tile select btn height ${posRes.tileBtns.minH} < 44`);
+      if (posRes.kpiGrid.found) {
+        assert.equal(posRes.kpiGrid.maxCardsPerRow, 1, `POS KPI cards expected 1 card/row on ${vp.name}, got ${posRes.kpiGrid.maxCardsPerRow}`);
+      }
+      if (posRes.finCatGrid.found) {
+        assert.equal(posRes.finCatGrid.maxCardsPerRow, 1, `POS Financials category cards expected 1 card/row on ${vp.name}, got ${posRes.finCatGrid.maxCardsPerRow}`);
+      }
+
+      // 6. TransferModal & BookingModal station grids
+      const modalsRes = await cdp.eval(`
+        document.getElementById('qa-open-transfer-modal').click();
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelectorAll('.transfer-setup-grid .transfer-setup-card').length > 0) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const transferGrid = window.__inspectCardGrid('.transfer-setup-grid', '.transfer-setup-card');
+        document.querySelector('[aria-label="Close transfer modal"]')?.click();
+        for (let i = 0; i < 20; i++) {
+          if (document.querySelectorAll('.transfer-setup-grid').length === 0) break;
+          await new Promise((r) => setTimeout(r, 30));
+        }
+
+        document.getElementById('qa-open-booking-modal').click();
+        for (let i = 0; i < 30; i++) {
+          if (document.querySelectorAll('.booking-modal-station-grid button').length > 0) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const bookingModalGrid = window.__inspectCardGrid('.booking-modal-station-grid', 'button');
+        document.querySelector('[aria-label="Close modal"]')?.click();
+        for (let i = 0; i < 20; i++) {
+          if (document.querySelectorAll('.booking-modal-station-grid').length === 0) break;
+          await new Promise((r) => setTimeout(r, 30));
+        }
+
+        return { transferGrid, bookingModalGrid };
+      `);
+      assert.equal(modalsRes.transferGrid.found, true, 'TransferModal setup grid must render');
+      assert.equal(modalsRes.transferGrid.maxCardsPerRow, 1, `TransferModal setup grid expected 1 card/row on ${vp.name}, got ${modalsRes.transferGrid.maxCardsPerRow}`);
+      assert.equal(modalsRes.bookingModalGrid.found, true, 'BookingModal station grid must render');
+      assert.equal(modalsRes.bookingModalGrid.maxCardsPerRow, 1, `BookingModal station grid expected 1 card/row on ${vp.name}, got ${modalsRes.bookingModalGrid.maxCardsPerRow}`);
+    });
+  }
+
+  for (const vp of [...LANDSCAPE_VIEWPORTS, ...TABLET_DESKTOP_VIEWPORTS]) {
+    await runTest(`${vp.name}: Preserves multi-column desktop/tablet/landscape card grids (>= 2 cards/row) & 0 overflow`, async () => {
+      await cdp.setViewport(vp);
+
+      await cdp.eval(`
+        document.getElementById('qa-tab-session').click();
+        await new Promise((r) => setTimeout(r, 90));
+      `);
+      const sessionGrid = await cdp.eval(`return window.__inspectCardGrid('.new-session-view-container .physical-setups-cards-grid', '.setup-selection-card');`);
+      assert.ok(sessionGrid.maxCardsPerRow >= 2, `NewSessionView expected multi-column (>= 2/row) on ${vp.name}, got ${sessionGrid.maxCardsPerRow}`);
+      assert.ok(sessionGrid.docOverflowPx <= 1, `NewSessionView horizontal overflow on ${vp.name}: ${sessionGrid.docOverflowPx}px`);
+
+      await cdp.eval(`
+        document.getElementById('qa-tab-booking').click();
+        await new Promise((r) => setTimeout(r, 90));
+      `);
+      const bookingGrid = await cdp.eval(`return window.__inspectCardGrid('.booking-setup-grid--advanced', '.booking-setup-card');`);
+      const foodGrid = await cdp.eval(`return window.__inspectCardGrid('.booking-food-menu-grid', '.booking-food-item-card');`);
+      assert.ok(bookingGrid.maxCardsPerRow >= 2, `NewBookingView expected multi-column (>= 2/row) on ${vp.name}, got ${bookingGrid.maxCardsPerRow}`);
+      assert.ok(foodGrid.maxCardsPerRow >= 2, `Food menu expected multi-column (>= 2/row) on ${vp.name}, got ${foodGrid.maxCardsPerRow}`);
+      assert.ok(bookingGrid.docOverflowPx <= 1, `NewBookingView horizontal overflow on ${vp.name}: ${bookingGrid.docOverflowPx}px`);
+
+      await cdp.eval(`
+        document.getElementById('qa-tab-pos').click();
+        await new Promise((r) => setTimeout(r, 110));
+      `);
+      const posGrid = await cdp.eval(`
+        const grid = [...document.querySelectorAll('.pos-setup-grid')].find((g) => g.querySelectorAll('.pos-setup-tile').length >= 3);
+        const cards = grid ? [...grid.querySelectorAll('.pos-setup-tile')] : [];
+        const rows = [];
+        for (const el of cards) {
+          const r = el.getBoundingClientRect();
+          const m = rows.find((x) => Math.abs(x.top - r.top) <= 6);
+          if (m) m.count++;
+          else rows.push({ top: r.top, count: 1 });
+        }
+        const posFoodGrid = window.__inspectCardGrid('.pos-food-grid', '.pos-food-card');
+        return {
+          maxCardsPerRow: rows.reduce((m, r) => Math.max(m, r.count), 0),
+          posFoodMaxPerRow: posFoodGrid.maxCardsPerRow,
+          docOverflowPx: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      `);
+      assert.ok(posGrid.maxCardsPerRow >= 2, `POS setup grid expected multi-column (>= 2/row) on ${vp.name}, got ${posGrid.maxCardsPerRow}`);
+      assert.ok(posGrid.posFoodMaxPerRow >= 2, `POS food grid expected multi-column (>= 2/row) on ${vp.name}, got ${posGrid.posFoodMaxPerRow}`);
+      assert.ok(posGrid.docOverflowPx <= 1, `POS horizontal overflow on ${vp.name}: ${posGrid.docOverflowPx}px`);
+    });
+  }
+} finally {
+  if (cdp) await cdp.close();
+  try {
+    proc.kill('SIGKILL');
+  } catch {
+    // ignore
+  }
+  server.close();
+  try {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  } catch {
+    // ignore
+  }
+}
+
+console.log('\n--------------------------------------------------------------------');
+console.log(`Mobile Portrait Single-Column QA: ${passed} passed, ${failed} failed`);
+console.log('--------------------------------------------------------------------\n');
+
+if (failed > 0) {
+  process.exit(1);
+}

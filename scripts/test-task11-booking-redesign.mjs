@@ -143,14 +143,14 @@ runTest('Authoritative registry has exactly 16 setups with no 50" PS4', () => {
   assert.equal(setups.length, 16, 'Must have exactly 16 physical setups');
   
   const ps4Setups = setups.filter((s) => s.platform === 'PS4');
-  assert.equal(ps4Setups.length, 4, 'Must have 4 PS4 setups');
+  assert.equal(ps4Setups.length, 3, 'Must have 3 PS4 setups');
   ps4Setups.forEach((s) => {
     assert.equal(s.category, '32_ps4', 'PS4 category must be 32_ps4');
     assert.equal(s.maxPlayers, 1, '32" PS4 must have max 1 player');
   });
 
   const ps5_50 = setups.filter((s) => s.platform === 'PS5' && s.category === '50_ps5');
-  assert.equal(ps5_50.length, 2, 'Must have 2 50" PS5 setups');
+  assert.equal(ps5_50.length, 3, 'Must have 3 50" PS5 setups');
   ps5_50.forEach((s) => assert.equal(s.maxPlayers, 2, '50" PS5 must have max 2 players'));
 
   const ps5_65 = setups.filter((s) => s.platform === 'PS5' && s.category === '65_ps5');

@@ -14,7 +14,7 @@ import type {
   PosFinancialsFilter,
   PosFinancialsReport,
   PosHistoryDateRange,
-  PosSetupCategory,
+  PosRevenueCategory,
 } from '@rd-dashboard/shared';
 import {
   fetchAllPosBillsForExport,
@@ -46,6 +46,7 @@ export interface FinancialReconciliationSummary {
   readonly cashVsLedgerDiffInr: number;
   readonly upiVsLedgerDiffInr: number;
   readonly setupSumDiffInr: number;
+  readonly foodSumDiffInr: number;
   readonly isBalanced: boolean;
   readonly warningReasons: readonly string[];
 }
@@ -59,13 +60,16 @@ const DATE_TABS: readonly { id: PosHistoryDateRange; label: string }[] = [
   { id: 'custom', label: 'Custom' },
 ];
 
-const CATEGORY_ORDER: readonly PosSetupCategory[] = [
+const CATEGORY_ORDER: readonly PosRevenueCategory[] = [
   '32_ps4',
   '50_ps5',
   '50_ps4',
   '65_ps5',
   'pro_pc',
   'regular_pc',
+  'quick_bites',
+  'beverages',
+  'desserts',
 ];
 
 const CSV_DATASET_LABELS: readonly { id: PosCsvExportType; label: string }[] = [
@@ -82,7 +86,13 @@ export function computeFinancialReconciliationSummary(
   const cashVsLedgerDiffInr = financials.totalCashInr - financials.paymentBreakdown.ledgerCashInr;
   const upiVsLedgerDiffInr = financials.totalUpiInr - financials.paymentBreakdown.ledgerUpiInr;
   const setupTotal = financials.setupRevenue.reduce((sum, s) => sum + s.totalRevenueInr, 0);
-  const setupSumDiffInr = financials.totalBilledSalesInr - setupTotal;
+  const foodTotal = (financials.foodRevenue ?? []).reduce((sum, f) => sum + f.totalRevenueInr, 0);
+  const expectedFoodSales = financials.totalFoodSalesInr ?? foodTotal;
+  const expectedSetupSales = financials.totalSetupSalesInr ?? (financials.totalBilledSalesInr - expectedFoodSales);
+  const setupSumDiffInr = expectedSetupSales - setupTotal;
+  const foodSumDiffInr = financials.foodRevenue && financials.foodRevenue.length > 0
+    ? expectedFoodSales - foodTotal
+    : 0;
 
   const warningReasons: string[] = [];
   if (financials.totalCashInr + financials.totalUpiInr !== financials.totalReceivedInr) {
@@ -100,7 +110,10 @@ export function computeFinancialReconciliationSummary(
     warningReasons.push(`Header UPI differs from UPI Ledger sum by ₹${upiVsLedgerDiffInr}.`);
   }
   if (financials.setupRevenue.length > 0 && setupSumDiffInr !== 0) {
-    warningReasons.push(`Setup-wise sum differs from Total Sales by ₹${setupSumDiffInr}.`);
+    warningReasons.push(`Setup-wise sum differs from Setup Sales by ₹${setupSumDiffInr}.`);
+  }
+  if (foodSumDiffInr !== 0) {
+    warningReasons.push(`Food-wise sum differs from Food Sales by ₹${foodSumDiffInr}.`);
   }
 
   return {
@@ -108,6 +121,7 @@ export function computeFinancialReconciliationSummary(
     cashVsLedgerDiffInr,
     upiVsLedgerDiffInr,
     setupSumDiffInr,
+    foodSumDiffInr,
     isBalanced: warningReasons.length === 0,
     warningReasons,
   };
@@ -498,6 +512,16 @@ export function PosFinancialsView({
                   <span className="summary-card-value">₹{financials.totalReceivedInr.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="summary-card-row">
+                  <span className="summary-card-label">Setup Sales / Food Sales</span>
+                  <span className="summary-card-value">
+                    ₹{(financials.totalSetupSalesInr ?? (financials.totalBilledSalesInr - (financials.totalFoodSalesInr ?? 0))).toLocaleString('en-IN')}
+                    {' / '}
+                    <span style={{ color: 'var(--accent-cyan)' }}>
+                      ₹{(financials.totalFoodSalesInr ?? 0).toLocaleString('en-IN')}
+                    </span>
+                  </span>
+                </div>
+                <div className="summary-card-row">
                   <span className="summary-card-label">Difference (Total Sales - Total Received)</span>
                   <span
                     className="summary-card-value"
@@ -522,7 +546,7 @@ export function PosFinancialsView({
                 <span>Category-wise Revenue</span>
               </h2>
               <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                6 Approved Categories
+                {orderedCategories.length} Revenue Categories
               </span>
             </div>
 
@@ -561,7 +585,7 @@ export function PosFinancialsView({
             <div className="pos-section-heading">
               <h2>Setup-wise Revenue (All 16 Setups)</h2>
               <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
-                Period Total: ₹{financials.totalBilledSalesInr.toLocaleString('en-IN')}
+                Setup Sales: ₹{(financials.totalSetupSalesInr ?? financials.setupRevenue.reduce((s, r) => s + r.totalRevenueInr, 0)).toLocaleString('en-IN')}
               </span>
             </div>
 
@@ -608,6 +632,45 @@ export function PosFinancialsView({
               </table>
             </div>
           </section>
+
+          {/* Setup-wise Revenue footer followed by Independent Food-wise Revenue */}
+          {(financials.foodRevenue?.length ?? 0) > 0 && (
+            <section className="pos-section-card" aria-label="Food-wise revenue">
+              <div className="pos-section-heading">
+                <h2>Food &amp; Beverages Revenue (10 Menu Items)</h2>
+                <span style={{ fontSize: '0.76rem', color: 'var(--accent-cyan)', fontFamily: 'var(--font-mono)' }}>
+                  Food Sales: ₹{(financials.totalFoodSalesInr ?? financials.foodRevenue!.reduce((s, f) => s + f.totalRevenueInr, 0)).toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              <div className="compact-table-wrapper">
+                <table className="compact-table">
+                  <thead>
+                    <tr>
+                      <th>Category</th>
+                      <th>Food Item</th>
+                      <th style={{ textAlign: 'right' }}>Bills</th>
+                      <th style={{ textAlign: 'right' }}>Qty Sold</th>
+                      <th style={{ textAlign: 'right' }}>Total Revenue</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {financials.foodRevenue!.map((food) => (
+                      <tr key={food.foodItemId}>
+                        <td style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{food.categoryLabel}</td>
+                        <td style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{food.foodName}</td>
+                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{food.billCount}</td>
+                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{food.totalQuantity}×</td>
+                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 800, color: food.totalRevenueInr > 0 ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                          ₹{food.totalRevenueInr.toLocaleString('en-IN')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           {/* Daily Breakdown with Drilldown into All Bills */}
           <section className="pos-section-card" aria-label="Daily breakdown">

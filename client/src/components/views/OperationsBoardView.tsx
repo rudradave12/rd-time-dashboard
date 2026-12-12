@@ -70,9 +70,9 @@ const ALL_16_STATIONS: BoardStation[] = [
   { id: '32-ps4-a', name: '32 A PS4', category: '32_ps4', displayCategory: '32" PS4' },
   { id: '32-ps4-b', name: '32 B PS4', category: '32_ps4', displayCategory: '32" PS4' },
   { id: '32-ps4-c', name: '32 C PS4', category: '32_ps4', displayCategory: '32" PS4' },
-  { id: '32-ps4-d', name: '32 D PS4', category: '32_ps4', displayCategory: '32" PS4' },
   { id: '50-ps5-a', name: '50 A PS5', category: '50_ps5', displayCategory: '50" PS5' },
   { id: '50-ps5-b', name: '50 B PS5', category: '50_ps5', displayCategory: '50" PS5' },
+  { id: '32-ps4-d', name: '50 C PS5', category: '50_ps5', displayCategory: '50" PS5' },
   { id: '65-ps5-a', name: '65 A PS5', category: '65_ps5', displayCategory: '65" PS5' },
   { id: '65-ps5-b', name: '65 B PS5', category: '65_ps5', displayCategory: '65" PS5' },
   { id: 'pc-01', name: 'PRO PC 01', category: 'pc', displayCategory: 'PC Arena' },
@@ -501,8 +501,8 @@ export function OperationsBoardView({ onNavigate }: OperationsBoardViewProps = {
       <div className="operations-filter-scroll" role="tablist" aria-label="Setup category">
         {[
           { id: 'ALL', label: 'All · 16' },
-          { id: '32_ps4', label: '32" PS4 · 4' },
-          { id: '50_ps5', label: '50" PS5 · 2' },
+          { id: '32_ps4', label: '32" PS4 · 3' },
+          { id: '50_ps5', label: '50" PS5 · 3' },
           { id: '65_ps5', label: '65" PS5 · 2' },
           { id: 'pc', label: 'PC Arena · 8' },
         ].map((category) => (

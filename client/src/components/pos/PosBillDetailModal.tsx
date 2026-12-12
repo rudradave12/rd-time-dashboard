@@ -195,9 +195,11 @@ export function PosBillDetailModal({
               </span>
             </div>
             <div className="summary-card-row">
-              <span className="summary-card-label">Initial / Extension Subtotal</span>
+              <span className="summary-card-label">Setup / Food Breakdown</span>
               <span className="summary-card-value">
-                ₹{detailBill.initialSubtotalInr} + ₹{detailBill.extensionSubtotalInr}
+                Setup ₹{detailBill.setupSubtotalInr ?? (detailBill.initialSubtotalInr + detailBill.extensionSubtotalInr)}
+                {' · '}
+                Food ₹{detailBill.foodSubtotalInr ?? 0}
               </span>
             </div>
             <div className="summary-card-row">
@@ -214,25 +216,45 @@ export function PosBillDetailModal({
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-            <span className="booking-field-label">Line Item Pricing Snapshots</span>
-            {detailBill.items.map((item) => (
-              <div key={item.id} className="pos-breakdown-group">
-                <div className="pos-breakdown-cat-row">
-                  <span>{item.setupNameSnapshot} · {item.categoryLabelSnapshot} ({item.playerCount}P)</span>
-                  <span style={{ fontFamily: 'var(--font-mono)' }}>₹{item.lineTotalInr}</span>
+          {detailBill.items.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              <span className="booking-field-label">Setup Line Pricing Snapshots</span>
+              {detailBill.items.map((item) => (
+                <div key={item.id} className="pos-breakdown-group">
+                  <div className="pos-breakdown-cat-row">
+                    <span>{item.setupNameSnapshot} · {item.categoryLabelSnapshot} ({item.playerCount}P)</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>₹{item.lineTotalInr}</span>
+                  </div>
+                  <div className="pos-breakdown-item-sub">
+                    <span>
+                      Base: {item.initialHours}h ({formatDurationHumanFriendly(item.initialDurationMinutes)}) @ ₹{item.hourlyRateSnapshotInr}/hr = ₹{item.initialAmountInr}
+                    </span>
+                    <span>
+                      Ext: {item.extensionCount}×30m (@ ₹{item.extensionRate30mSnapshotInr}/30m) = ₹{item.extensionAmountInr}
+                    </span>
+                  </div>
                 </div>
-                <div className="pos-breakdown-item-sub">
-                  <span>
-                    Base: {item.initialHours}h ({formatDurationHumanFriendly(item.initialDurationMinutes)}) @ ₹{item.hourlyRateSnapshotInr}/hr = ₹{item.initialAmountInr}
-                  </span>
-                  <span>
-                    Ext: {item.extensionCount}×30m (@ ₹{item.extensionRate30mSnapshotInr}/30m) = ₹{item.extensionAmountInr}
-                  </span>
+              ))}
+            </div>
+          )}
+
+          {(detailBill.foodItems?.length ?? 0) > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              <span className="booking-field-label">Food &amp; Beverages Snapshots</span>
+              {detailBill.foodItems!.map((food) => (
+                <div key={food.id} className="pos-breakdown-group">
+                  <div className="pos-breakdown-cat-row">
+                    <span>{food.foodNameSnapshot} · {food.categoryLabelSnapshot}</span>
+                    <span style={{ fontFamily: 'var(--font-mono)' }}>₹{food.lineTotalInr}</span>
+                  </div>
+                  <div className="pos-breakdown-item-sub">
+                    <span>{food.quantity}× @ ₹{food.unitPriceSnapshotInr} each</span>
+                    <span>Line Total: ₹{food.lineTotalInr}</span>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
             <span className="booking-field-label">

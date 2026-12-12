@@ -50,6 +50,20 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
 
   const [financialFilter, setFinancialFilter] = useState<PosFinancialsFilter>({ dateRange: 'today' });
 
+  const loadPricing = useCallback(async (forceRefresh = false) => {
+    setPricingLoading(true);
+    setPricingError(null);
+    try {
+      const matrix = await fetchPosPricingRules({ forceRefresh });
+      setPricingMatrix(matrix);
+    } catch (err) {
+      setPricingMatrix(null);
+      setPricingError(err instanceof Error ? err.message : 'Unable to fetch authoritative POS pricing matrix.');
+    } finally {
+      setPricingLoading(false);
+    }
+  }, []);
+
   const {
     bills,
     summary,
@@ -74,21 +88,10 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
     initialFilter: { dateRange: 'today', page: 1, limit: 50 },
     financialFilter,
     loadFinancialsOnMount: true,
+    onFoodCatalogChanged: () => {
+      void loadPricing(true);
+    },
   });
-
-  const loadPricing = useCallback(async (forceRefresh = false) => {
-    setPricingLoading(true);
-    setPricingError(null);
-    try {
-      const matrix = await fetchPosPricingRules({ forceRefresh });
-      setPricingMatrix(matrix);
-    } catch (err) {
-      setPricingMatrix(null);
-      setPricingError(err instanceof Error ? err.message : 'Unable to fetch authoritative POS pricing matrix.');
-    } finally {
-      setPricingLoading(false);
-    }
-  }, []);
 
   useEffect(() => {
     void loadPricing(false);

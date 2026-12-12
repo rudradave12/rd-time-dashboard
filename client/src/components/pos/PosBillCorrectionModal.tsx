@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Edit3, Minus, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import {
+  POS_FOOD_MENU,
   POS_SETUPS,
   type PosBill,
   type PosBillCreateLineInput,
+  type PosBillFoodLineInput,
   type PosPaymentMode,
   type PosPricingMatrixResponse,
   type PosPricingRule,
@@ -62,7 +64,9 @@ export function PosBillCorrectionModal({
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [lines, setLines] = useState<EditableLineDraft[]>([]);
+  const [foodLines, setFoodLines] = useState<PosBillFoodLineInput[]>([]);
   const [addSetupId, setAddSetupId] = useState<string>('');
+  const [addFoodId, setAddFoodId] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<PosPaymentMode>('FULL_UPI');
   const [cashAmountStr, setCashAmountStr] = useState<string>('0');
   const [upiAmountStr, setUpiAmountStr] = useState<string>('0');
@@ -87,6 +91,12 @@ export function PosBillCorrectionModal({
         playerCount: item.playerCount,
         initialHours: item.initialHours,
         extensionCount: item.extensionCount,
+      })),
+    );
+    setFoodLines(
+      (target.foodItems ?? []).map((food) => ({
+        foodItemId: food.foodItemId,
+        quantity: food.quantity,
       })),
     );
     setPaymentMode(target.paymentMode);
@@ -118,15 +128,28 @@ export function PosBillCorrectionModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [bill, isSubmitting, onClose]);
 
-  const { setups, rulesBySetupAndPlayers } = useMemo(
+  const { setups, rulesBySetupAndPlayers, foodItems } = useMemo(
     () => buildAuthoritativePricingMaps(pricingMatrix),
     [pricingMatrix],
   );
   const catalog = setups.length > 0 ? setups : POS_SETUPS;
+  const foodCatalog = foodItems.length > 0 ? foodItems : [...POS_FOOD_MENU];
 
   const availableToAdd = useMemo(
     () => catalog.filter((s) => !lines.some((line) => line.setupId === s.id)),
     [catalog, lines],
+  );
+
+  const availableFoodToAdd = useMemo(
+    () =>
+      foodCatalog.filter(
+        (f) =>
+          typeof f.priceInr === 'number'
+          && Number.isSafeInteger(f.priceInr)
+          && f.priceInr > 0
+          && !foodLines.some((fl) => fl.foodItemId === f.id),
+      ),
+    [foodCatalog, foodLines],
   );
 
   useEffect(() => {
@@ -137,9 +160,17 @@ export function PosBillCorrectionModal({
     }
   }, [availableToAdd, addSetupId]);
 
+  useEffect(() => {
+    if (availableFoodToAdd.length > 0 && !availableFoodToAdd.some((f) => f.id === addFoodId)) {
+      setAddFoodId(availableFoodToAdd[0].id);
+    } else if (availableFoodToAdd.length === 0) {
+      setAddFoodId('');
+    }
+  }, [availableFoodToAdd, addFoodId]);
+
   const correctedCalculation = useMemo(() => {
-    if (lines.length === 0) {
-      return { error: 'At least one gaming setup must remain on the bill.', result: null };
+    if (lines.length === 0 && foodLines.length === 0) {
+      return { error: 'At least one gaming setup or food item must remain on the bill.', result: null };
     }
     if (rulesBySetupAndPlayers.size === 0) {
       return { error: 'Authoritative POS pricing rules are not loaded. Reload pricing before correcting.', result: null };
@@ -168,12 +199,12 @@ export function PosBillCorrectionModal({
     }
 
     try {
-      const result = calculatePosBillPricing(inputs, rules, catalog);
+      const result = calculatePosBillPricing(inputs, rules, catalog, foodLines, foodCatalog);
       return { error: null, result };
     } catch (err) {
       return { error: err instanceof Error ? err.message : 'Unable to recalculate bill totals.', result: null };
     }
-  }, [lines, rulesBySetupAndPlayers, catalog]);
+  }, [lines, foodLines, rulesBySetupAndPlayers, catalog, foodCatalog]);
 
   const correctedPricing = correctedCalculation.result;
   const correctedTotalInr = correctedPricing?.totalAmountInr ?? 0;
@@ -207,7 +238,7 @@ export function PosBillCorrectionModal({
   };
 
   const removeLine = (setupId: string) => {
-    if (lines.length <= 1) return;
+    if (lines.length + foodLines.length <= 1) return;
     setSubmitError(null);
     mutationIdRef.current = makeCorrectionMutationId();
     setLines((prev) => prev.filter((l) => l.setupId !== setupId));
@@ -222,6 +253,27 @@ export function PosBillCorrectionModal({
       ...prev,
       { setupId: addSetupId, playerCount: 1, initialHours: 1, extensionCount: 0 },
     ]);
+  };
+
+  const addSelectedFood = () => {
+    if (!addFoodId) return;
+    if (foodLines.some((f) => f.foodItemId === addFoodId)) return;
+    setSubmitError(null);
+    mutationIdRef.current = makeCorrectionMutationId();
+    setFoodLines((prev) => [...prev, { foodItemId: addFoodId, quantity: 1 }]);
+  };
+
+  const updateFoodQuantity = (foodItemId: string, nextQty: number) => {
+    setSubmitError(null);
+    mutationIdRef.current = makeCorrectionMutationId();
+    if (nextQty <= 0) {
+      if (lines.length + foodLines.length <= 1) return;
+      setFoodLines((prev) => prev.filter((f) => f.foodItemId !== foodItemId));
+      return;
+    }
+    setFoodLines((prev) =>
+      prev.map((f) => (f.foodItemId === foodItemId ? { ...f, quantity: Math.min(100, nextQty) } : f)),
+    );
   };
 
   const handleModeChange = (nextMode: PosPaymentMode) => {
@@ -289,6 +341,10 @@ export function PosBillCorrectionModal({
           playerCount: l.playerCount,
           initialHours: l.initialHours,
           extensionCount: l.extensionCount,
+        })),
+        foodLines: foodLines.map((f) => ({
+          foodItemId: f.foodItemId,
+          quantity: f.quantity,
         })),
         cashAmountInr: parsedPayment.cashAmountInr,
         upiAmountInr: parsedPayment.upiAmountInr,
@@ -456,7 +512,7 @@ export function PosBillCorrectionModal({
                       <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
                         ₹{lineTotal}
                       </span>
-                      {lines.length > 1 && (
+                      {lines.length + foodLines.length > 1 && (
                         <button
                           type="button"
                           className="btn btn-danger compact"
@@ -535,6 +591,85 @@ export function PosBillCorrectionModal({
                           <Plus size={12} />
                         </button>
                       </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <span className="booking-field-label">Food &amp; Beverages ({foodLines.length})</span>
+              {availableFoodToAdd.length > 0 && (
+                <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select
+                    className="filter-select"
+                    aria-label="Add food item to correction"
+                    value={addFoodId}
+                    onChange={(e) => setAddFoodId(e.target.value)}
+                    style={{ padding: '0.35rem 0.65rem', fontSize: '0.78rem' }}
+                  >
+                    {availableFoodToAdd.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name} ({f.categoryLabel} · ₹{f.priceInr})
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" className="btn btn-secondary compact" onClick={addSelectedFood}>
+                    <Plus size={13} />
+                    <span>Add Food</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {foodLines.map((fl) => {
+              const info = foodCatalog.find((f) => f.id === fl.foodItemId);
+              const snap = sourceBill.foodItems?.find((sf) => sf.foodItemId === fl.foodItemId);
+              const unitPrice = info?.priceInr ?? snap?.unitPriceSnapshotInr ?? 0;
+              const foodName = info?.name ?? snap?.foodNameSnapshot ?? fl.foodItemId;
+              const catLabel = info?.categoryLabel ?? snap?.categoryLabelSnapshot ?? 'Food';
+              return (
+                <div key={fl.foodItemId} className="pos-breakdown-group">
+                  <div className="pos-breakdown-cat-row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <span>{foodName} · {catLabel} (@ ₹{unitPrice})</span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <div className="pos-stepper">
+                        <button
+                          type="button"
+                          className="pos-stepper-btn"
+                          disabled={fl.quantity <= 1}
+                          onClick={() => updateFoodQuantity(fl.foodItemId, fl.quantity - 1)}
+                        >
+                          <Minus size={12} />
+                        </button>
+                        <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '24px', textAlign: 'center' }}>
+                          {fl.quantity}
+                        </strong>
+                        <button
+                          type="button"
+                          className="pos-stepper-btn"
+                          disabled={fl.quantity >= 100}
+                          onClick={() => updateFoodQuantity(fl.foodItemId, fl.quantity + 1)}
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                      <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
+                        ₹{unitPrice * fl.quantity}
+                      </span>
+                      {lines.length + foodLines.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn btn-danger compact"
+                          onClick={() => updateFoodQuantity(fl.foodItemId, 0)}
+                          aria-label={`Remove ${foodName} from correction`}
+                          style={{ padding: '0.2rem 0.45rem' }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

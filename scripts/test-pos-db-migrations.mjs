@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { POS_PRICING_RULES, POS_SETUPS } from '@rd-dashboard/shared';
+import { POS_FOOD_MENU, POS_PRICING_RULES, POS_SETUPS } from '@rd-dashboard/shared';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,6 +14,10 @@ const schemaSql = fs.readFileSync(
 );
 const rpcsSql = fs.readFileSync(
   path.join(projectRoot, 'supabase', 'migrations', '20261211162000_rd_pos_billing_rpcs.sql'),
+  'utf8',
+);
+const foodSql = fs.readFileSync(
+  path.join(projectRoot, 'supabase', 'migrations', '20261212120000_rd_pos_food_menu_and_billing.sql'),
   'utf8',
 );
 const verifySql = fs.readFileSync(
@@ -52,6 +56,7 @@ function assertBalancedSql(sql, label) {
 runTest('SQL syntax structure: balanced transactions and PL/pgSQL $$ delimiters across POS migrations', () => {
   assertBalancedSql(schemaSql, 'schema migration');
   assertBalancedSql(rpcsSql, 'rpcs migration');
+  assertBalancedSql(foodSql, 'food menu migration');
   const verifyBegins = (verifySql.match(/^\s*begin\s*;/gim) || []).length;
   const verifyRollbacks = (verifySql.match(/^\s*rollback\s*;/gim) || []).length;
   assert.equal(verifyBegins, 1);
@@ -181,7 +186,13 @@ runTest('Isolation: POS migrations never touch sessions, bookings, stations, pri
   for (const pattern of forbiddenTargets) {
     assert.doesNotMatch(schemaSql, pattern, `schema migration touches protected object: ${pattern}`);
     assert.doesNotMatch(rpcsSql, pattern, `rpcs migration touches protected object: ${pattern}`);
+    assert.doesNotMatch(foodSql, pattern, `food migration touches protected object: ${pattern}`);
   }
+  for (const food of POS_FOOD_MENU) {
+    assert.ok(foodSql.includes(`'${food.id}'`), `food migration missing seed id ${food.id}`);
+    assert.ok(foodSql.includes(`'${food.name}'`), `food migration missing seed name ${food.name}`);
+  }
+  assert.doesNotMatch(foodSql, /grant[\s\S]*to anon\b/i);
 });
 
 console.log('\n--------------------------------------------------------------------');
