@@ -1,5 +1,4 @@
 import {
-  SESSION_FOOD_MENU,
   getOperatingMidnightMs,
   type BookingFoodSelection,
   type ConsolidatedSessionFoodLine,
@@ -8,18 +7,13 @@ import {
   type HistoryRecord,
   type SessionFoodCatalogItem,
   type SessionFoodCategory,
+  type SessionFoodItemType,
   type SessionFoodOrder,
   type SessionFoodOrderLineInput,
 } from '@rd-dashboard/shared';
 
 const MAX_FOOD_QUANTITY = 999;
 const MAX_GAMEPLAY_INR = 10_000_000;
-
-const CATEGORY_SORT_ORDER: Readonly<Record<SessionFoodCategory, number>> = {
-  quick_bites: 1,
-  beverages: 2,
-  desserts: 3,
-};
 
 export class SessionBillingValidationError extends Error {
   constructor(message: string) {
@@ -137,12 +131,15 @@ export function parseSessionGameplayAmountInput(
 
 export function validateSessionFoodSaveItems(
   rawItems: readonly SessionFoodOrderLineInput[],
-  catalog: readonly SessionFoodCatalogItem[] = SESSION_FOOD_MENU,
+  catalog?: readonly SessionFoodCatalogItem[],
 ): readonly SessionFoodOrderLineInput[] {
   if (!Array.isArray(rawItems)) {
     throw new SessionBillingValidationError('Session food items must be an array.');
   }
-  const byId = new Map(catalog.map((item) => [item.id, item]));
+  if (catalog !== undefined && catalog.length === 0 && rawItems.length > 0) {
+    throw new SessionBillingValidationError('Live session food catalogue is unavailable. Refresh menu and retry.');
+  }
+  const byId = catalog ? new Map(catalog.map((item) => [item.id.trim().toLowerCase(), item])) : null;
   const deduped = new Map<string, number>();
 
   for (const raw of rawItems) {
@@ -153,20 +150,22 @@ export function validateSessionFoodSaveItems(
     if (!foodItemId) {
       throw new SessionBillingValidationError('Food item ID is required.');
     }
-    const entry = byId.get(foodItemId);
-    if (!entry) {
+    const entry = byId ? byId.get(foodItemId) : undefined;
+    if (byId && !entry) {
       throw new SessionBillingValidationError(`Unknown food catalog item: ${foodItemId}.`);
     }
-    if (!entry.isActive) {
+    if (entry && !entry.isActive) {
       throw new SessionBillingValidationError(`Food item "${entry.name}" is currently inactive.`);
     }
+    const itemLabel = entry?.name ?? foodItemId;
     const qty = Number(raw.quantity);
     if (!Number.isInteger(qty) || qty < 1 || qty > MAX_FOOD_QUANTITY) {
       throw new SessionBillingValidationError(
-        `Quantity for ${entry.name} must be a whole integer between 1 and ${MAX_FOOD_QUANTITY}.`,
+        `Quantity for ${itemLabel} must be a whole integer between 1 and ${MAX_FOOD_QUANTITY}.`,
       );
     }
-    deduped.set(entry.id, (deduped.get(entry.id) ?? 0) + qty);
+    const canonicalId = entry?.id ?? foodItemId;
+    deduped.set(canonicalId, (deduped.get(canonicalId) ?? 0) + qty);
   }
 
   return Array.from(deduped.entries()).map(([foodItemId, quantity]) => ({
@@ -194,7 +193,7 @@ export interface ConsolidateSessionFoodInput {
 export function consolidateSessionFoodItems(
   input: ConsolidateSessionFoodInput,
 ): ConsolidatedSessionFoodSummary {
-  const catalog = input.catalog ?? SESSION_FOOD_MENU;
+  const catalog = input.catalog ?? [];
   const catalogById = new Map<string, SessionFoodCatalogItem>(
     catalog.map((entry) => [entry.id.trim().toLowerCase(), entry]),
   );
@@ -204,6 +203,8 @@ export function consolidateSessionFoodItems(
     fallbackName: string;
     fallbackCategory: SessionFoodCategory;
     fallbackCategoryLabel: string;
+    fallbackCategorySortOrder: number;
+    fallbackItemType: SessionFoodItemType;
     bookingQuantity: number;
     sessionQuantity: number;
     sourceBookingId: string | null;
@@ -215,8 +216,10 @@ export function consolidateSessionFoodItems(
   const ensureBucket = (
     foodItemId: string,
     fallbackName: string,
-    fallbackCategory: SessionFoodCategory = 'quick_bites',
-    fallbackCategoryLabel = 'Quick Bites',
+    fallbackCategory: SessionFoodCategory = 'uncategorized',
+    fallbackCategoryLabel = 'Menu',
+    fallbackCategorySortOrder = 999,
+    fallbackItemType: SessionFoodItemType = 'FOOD',
   ): Bucket => {
     const existing = buckets.get(foodItemId);
     if (existing) return existing;
@@ -225,6 +228,8 @@ export function consolidateSessionFoodItems(
       fallbackName,
       fallbackCategory,
       fallbackCategoryLabel,
+      fallbackCategorySortOrder,
+      fallbackItemType,
       bookingQuantity: 0,
       sessionQuantity: 0,
       sourceBookingId: null,
@@ -249,7 +254,14 @@ export function consolidateSessionFoodItems(
       if (!rawId) continue;
 
       const qty = Number(rec.quantity);
-      const bucket = ensureBucket(rawId, rawName);
+      const bucket = ensureBucket(
+        rawId,
+        rawName,
+        typeof rec.categoryId === 'string' && rec.categoryId.trim() ? rec.categoryId.trim() : 'uncategorized',
+        typeof rec.categoryName === 'string' && rec.categoryName.trim() ? rec.categoryName.trim() : 'Menu',
+        999,
+        rec.itemType === 'ADD_ON' ? 'ADD_ON' : 'FOOD',
+      );
       if (!Number.isInteger(qty) || qty < 1 || qty > MAX_FOOD_QUANTITY) {
         bucket.invalidQtyError = `Invalid booking food quantity for "${rawName}".`;
         continue;
@@ -267,8 +279,10 @@ export function consolidateSessionFoodItems(
       const bucket = ensureBucket(
         foodId,
         order.foodName || foodId,
-        order.category || 'quick_bites',
-        order.categoryLabel || 'Quick Bites',
+        order.categoryIdSnapshot || order.category || 'uncategorized',
+        order.categoryLabel || order.categoryIdSnapshot || 'Menu',
+        999,
+        order.itemTypeSnapshot ?? 'FOOD',
       );
       if (!Number.isInteger(order.quantity) || order.quantity < 1 || order.quantity > MAX_FOOD_QUANTITY) {
         bucket.invalidQtyError = `Invalid session food quantity for "${order.foodName || foodId}".`;
@@ -288,11 +302,12 @@ export function consolidateSessionFoodItems(
   const sortedBuckets = Array.from(buckets.values()).sort((a, b) => {
     const catA = catalogById.get(a.foodItemId);
     const catB = catalogById.get(b.foodItemId);
+    const catSortA = catA?.categorySortOrder ?? a.fallbackCategorySortOrder ?? 999;
+    const catSortB = catB?.categorySortOrder ?? b.fallbackCategorySortOrder ?? 999;
+    if (catSortA !== catSortB) return catSortA - catSortB;
     if (catA && catB) return catA.sortOrder - catB.sortOrder;
     if (catA) return -1;
     if (catB) return 1;
-    const grpDiff = (CATEGORY_SORT_ORDER[a.fallbackCategory] ?? 99) - (CATEGORY_SORT_ORDER[b.fallbackCategory] ?? 99);
-    if (grpDiff !== 0) return grpDiff;
     return a.fallbackName.localeCompare(b.fallbackName);
   });
 
@@ -300,8 +315,10 @@ export function consolidateSessionFoodItems(
     const catalogEntry = catalogById.get(bucket.foodItemId);
     const totalQuantity = bucket.bookingQuantity + bucket.sessionQuantity;
     const foodName = catalogEntry?.name || bucket.fallbackName;
-    const category = catalogEntry?.category || bucket.fallbackCategory;
-    const categoryLabel = catalogEntry?.categoryLabel || bucket.fallbackCategoryLabel;
+    const categoryId = catalogEntry?.categoryId || catalogEntry?.category || bucket.fallbackCategory;
+    const categoryName = catalogEntry?.categoryName || catalogEntry?.categoryLabel || bucket.fallbackCategoryLabel;
+    const categorySortOrder = catalogEntry?.categorySortOrder ?? bucket.fallbackCategorySortOrder;
+    const itemType: SessionFoodItemType = catalogEntry?.itemType ?? bucket.fallbackItemType;
     const isActive = Boolean(catalogEntry?.isActive);
     const rawPrice = catalogEntry?.priceInr ?? null;
     const isPriceConfigured =
@@ -332,8 +349,12 @@ export function consolidateSessionFoodItems(
     lines.push({
       foodItemId: bucket.foodItemId,
       foodName,
-      category,
-      categoryLabel,
+      category: categoryId,
+      categoryLabel: categoryName,
+      categoryId,
+      categoryName,
+      categorySortOrder,
+      itemType,
       bookingQuantity: bucket.bookingQuantity,
       sessionQuantity: bucket.sessionQuantity,
       quantity: totalQuantity,

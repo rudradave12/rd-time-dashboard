@@ -1,6 +1,7 @@
-import type { PosFoodCategory } from './posBilling.js';
+import type { PosFoodCategory, PosFoodItemType } from './posBilling.js';
 
 export type SessionFoodCategory = PosFoodCategory;
+export type SessionFoodItemType = PosFoodItemType;
 
 export type SessionBillPrintStatus = 'PRINTED' | 'NOT_PRINTED' | 'PRINT_FAILED';
 
@@ -16,30 +17,15 @@ export interface SessionFoodCatalogItem {
   readonly name: string;
   readonly category: SessionFoodCategory;
   readonly categoryLabel: string;
+  readonly categoryId: string;
+  readonly categoryName: string;
+  readonly categorySortOrder?: number;
+  readonly itemType: SessionFoodItemType;
   /** Authoritative integer INR unit price, or null until configured by the owner. */
   readonly priceInr: number | null;
   readonly sortOrder: number;
   readonly isActive: boolean;
 }
-
-export const SESSION_FOOD_CATEGORY_LABELS: Readonly<Record<SessionFoodCategory, string>> = {
-  quick_bites: 'Quick Bites',
-  beverages: 'Beverages',
-  desserts: 'Desserts',
-} as const;
-
-export const SESSION_FOOD_MENU: readonly SessionFoodCatalogItem[] = [
-  { id: 'maggi', code: 'MAGGI', name: 'Maggi', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 1, isActive: true },
-  { id: 'chinese_bhel', code: 'CHINESE-BHEL', name: 'Chinese Bhel', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 2, isActive: true },
-  { id: 'sweet_corn', code: 'SWEET-CORN', name: 'Sweet Corn', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 3, isActive: true },
-  { id: 'kulhad_pizza', code: 'KULHAD-PIZZA', name: 'Kulhad Pizza', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 4, isActive: true },
-  { id: 'pasta', code: 'PASTA', name: 'Pasta', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 5, isActive: true },
-  { id: 'masala_khakhra', code: 'MASALA-KHAKHRA', name: 'Masala Khakhra', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 6, isActive: true },
-  { id: 'cold_coffee', code: 'COLD-COFFEE', name: 'Cold Coffee', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 7, isActive: true },
-  { id: 'hot_coffee', code: 'HOT-COFFEE', name: 'Hot Coffee', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 8, isActive: true },
-  { id: 'milkshakes', code: 'MILKSHAKES', name: 'Milkshakes', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 9, isActive: true },
-  { id: 'cupcake', code: 'CUPCAKE', name: 'Cupcake', category: 'desserts', categoryLabel: 'Desserts', priceInr: null, sortOrder: 10, isActive: true },
-] as const;
 
 export interface SessionFoodOrder {
   readonly id: string;
@@ -48,6 +34,8 @@ export interface SessionFoodOrder {
   readonly foodName: string;
   readonly category: SessionFoodCategory;
   readonly categoryLabel: string;
+  readonly categoryIdSnapshot: string;
+  readonly itemTypeSnapshot: SessionFoodItemType;
   readonly quantity: number;
   readonly source: 'SESSION';
   readonly createdAt: string;
@@ -71,6 +59,10 @@ export interface ConsolidatedSessionFoodLine {
   readonly foodName: string;
   readonly category: SessionFoodCategory;
   readonly categoryLabel: string;
+  readonly categoryId: string;
+  readonly categoryName: string;
+  readonly categorySortOrder?: number;
+  readonly itemType: SessionFoodItemType;
   readonly bookingQuantity: number;
   readonly sessionQuantity: number;
   readonly quantity: number;
@@ -102,6 +94,8 @@ export interface SessionBillLineItem {
   readonly foodNameSnapshot: string;
   readonly categorySnapshot: SessionFoodCategory;
   readonly categoryLabelSnapshot: string;
+  readonly categoryIdSnapshot: string;
+  readonly itemTypeSnapshot: SessionFoodItemType;
   readonly unitPriceSnapshotInr: number;
   readonly bookingQuantity: number;
   readonly sessionQuantity: number;

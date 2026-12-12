@@ -1,5 +1,6 @@
 import type {
   BookingConflictRecord,
+  BookingFoodMenuItem,
   BookingFoodSelection,
   BookingPaymentStatus,
   BookingRecord,
@@ -58,6 +59,7 @@ import {
   parseAndValidateBookingAmountInput,
   validateBookingFoodSelections,
 } from '../utils/bookingEnhancements.ts';
+import { subscribeFoodCatalogChanged } from '../utils/foodCatalogEvents.ts';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -1355,6 +1357,85 @@ export async function checkStationAvailabilityApi(stationId: string, startTime: 
   if (active) return { available: false, conflictReason: `Station is active until ${new Date(active.currentEndTime).toLocaleTimeString()}.` };
   const booking = snapshot.bookings.find((item) => item.stationId === stationId && ['SCHEDULED', 'READY', 'ACTIVE'].includes(item.status) && start < new Date(item.scheduledEndTime).getTime() && end > new Date(item.scheduledStartTime).getTime());
   return booking ? { available: false, conflictReason: `Overlaps an existing booking for ${booking.stationName}.` } : { available: true };
+}
+
+export interface BookingFoodCatalogCategory {
+  readonly id: string;
+  readonly name: string;
+  readonly sortOrder: number;
+  readonly isActive: boolean;
+}
+
+export interface BookingFoodCatalogResult {
+  readonly catalogVersion: string;
+  readonly categories: BookingFoodCatalogCategory[];
+  readonly items: Array<BookingFoodMenuItem & { priceConfigured: boolean }>;
+}
+
+/**
+ * Loads the live price-free Advanced Booking food catalog (categories, items, and add-ons)
+ * via Supabase without importing POS pricing or revenue modules.
+ */
+export async function fetchBookingFoodCatalog(): Promise<BookingFoodCatalogResult> {
+  if (isBrowserOffline()) {
+    throw new CloudOperationError('Connect to the internet to load the food menu.');
+  }
+  const response = await supabase.rpc('rd_get_booking_food_catalog');
+  if (response.error) {
+    throw new CloudOperationError(response.error.message || 'Failed to load food menu.');
+  }
+  const rec = (response.data && typeof response.data === 'object' ? response.data : {}) as JsonRecord;
+  const rawCategories = asRecords(rec.categories);
+  const rawItems = asRecords(rec.items);
+
+  return {
+    catalogVersion: stringValue(rec.catalogVersion, 'booking-food-catalog'),
+    categories: rawCategories.map((c) => ({
+      id: stringValue(c.id).trim(),
+      name: stringValue(c.name),
+      sortOrder: Math.trunc(numberValue(c.sortOrder, 0)),
+      isActive: booleanValue(c.isActive, true),
+    })),
+    items: rawItems.map((item) => ({
+      id: stringValue(item.id).trim().toLowerCase(),
+      name: stringValue(item.name),
+      categoryId: stringValue(item.categoryId).trim(),
+      categoryName: stringValue(item.categoryName),
+      categorySortOrder: Math.trunc(numberValue(item.categorySortOrder, 0)),
+      itemType: stringValue(item.itemType, 'FOOD').toUpperCase() === 'ADD_ON' ? 'ADD_ON' : 'FOOD',
+      sortOrder: Math.trunc(numberValue(item.sortOrder, 0)),
+      priceConfigured: booleanValue(item.priceConfigured, false),
+    })),
+  };
+}
+
+export function subscribeBookingFoodCatalogChanges(
+  onChanged: () => void,
+): () => void {
+  let cleaned = false;
+  const unsubLocal = subscribeFoodCatalogChanged(onChanged);
+  let channel: ReturnType<typeof supabase.channel> | null = null;
+  try {
+    channel = supabase
+      .channel(`rd-booking-food-${Math.random().toString(36).slice(2, 8)}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pos_food_categories' }, () => {
+        if (!cleaned) onChanged();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pos_food_items' }, () => {
+        if (!cleaned) onChanged();
+      })
+      .subscribe();
+  } catch {
+    channel = null;
+  }
+
+  return () => {
+    cleaned = true;
+    unsubLocal();
+    if (channel) {
+      void supabase.removeChannel(channel).catch(() => {});
+    }
+  };
 }
 
 export async function fetchAvailableBookingFoodIds(): Promise<string[]> {

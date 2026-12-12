@@ -6,7 +6,11 @@ export type PosSetupCategory =
   | 'pro_pc'
   | 'regular_pc';
 
-export type PosFoodCategory = 'quick_bites' | 'beverages' | 'desserts';
+export type PosFoodCategory = string;
+
+export type PosFoodItemType = 'FOOD' | 'ADD_ON';
+
+export type FoodMenuRole = 'OWNER' | 'ADMIN' | 'STAFF';
 
 export type PosRevenueCategory = PosSetupCategory | PosFoodCategory;
 
@@ -125,16 +129,34 @@ export interface PosBillDeletionAudit {
   readonly deletedAtIso: string;
 }
 
+export interface PosFoodCategoryRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly sortOrder: number;
+  readonly isActive: boolean;
+  readonly activeItemCount?: number;
+  readonly totalItemCount?: number;
+  readonly createdAtIso?: string;
+  readonly updatedAtIso?: string;
+}
+
 export interface PosFoodItem {
   readonly id: string;
   readonly code: string;
   readonly name: string;
   readonly category: PosFoodCategory;
   readonly categoryLabel: string;
-  /** Integer INR unit price when configured, or null until configured by the owner. */
+  readonly categoryId: string;
+  readonly categoryName: string;
+  readonly categorySortOrder?: number;
+  readonly categoryIsActive?: boolean;
+  readonly itemType: PosFoodItemType;
+  /** Integer INR unit price when configured, or null when unconfigured/archived. */
   readonly priceInr: number | null;
   readonly sortOrder: number;
   readonly isActive?: boolean;
+  readonly createdAtIso?: string;
+  readonly updatedAtIso?: string;
 }
 
 export interface PosBillFoodItem {
@@ -144,6 +166,8 @@ export interface PosBillFoodItem {
   readonly foodNameSnapshot: string;
   readonly categorySnapshot: PosFoodCategory;
   readonly categoryLabelSnapshot: string;
+  readonly categoryIdSnapshot: string;
+  readonly itemTypeSnapshot: PosFoodItemType;
   readonly unitPriceSnapshotInr: number;
   readonly quantity: number;
   readonly lineTotalInr: number;
@@ -157,8 +181,10 @@ export interface PosBillFoodLineInput {
 }
 
 export interface PosFoodCategorySubtotal {
+  readonly categoryId: string;
   readonly category: PosFoodCategory;
   readonly categoryLabel: string;
+  readonly categorySortOrder?: number;
   readonly itemCount: number;
   readonly totalQuantity: number;
   readonly subtotalInr: number;
@@ -167,8 +193,10 @@ export interface PosFoodCategorySubtotal {
 export interface PosFoodRevenueRow {
   readonly foodItemId: string;
   readonly foodName: string;
+  readonly categoryId: string;
   readonly category: PosFoodCategory;
   readonly categoryLabel: string;
+  readonly itemType: PosFoodItemType;
   readonly billCount: number;
   readonly totalQuantity: number;
   readonly totalRevenueInr: number;
@@ -329,6 +357,7 @@ export interface PosSetupRevenueRow {
 export interface PosCategoryRevenueRow {
   readonly category: PosRevenueCategory;
   readonly categoryLabel: string;
+  readonly categorySortOrder?: number;
   readonly billCount: number;
   readonly totalRevenueInr: number;
 }
@@ -405,9 +434,72 @@ export interface PosSetupCatalogEntry {
 
 export interface PosPricingMatrixResponse {
   readonly pricingVersion: string;
+  readonly foodCatalogVersion?: string;
   readonly setups: readonly PosSetupCatalogEntry[];
   readonly rules: readonly PosPricingMatrixEntry[];
+  readonly foodCategories?: readonly PosFoodCategoryRecord[];
   readonly foodItems?: readonly PosFoodItem[];
+}
+
+export interface FoodMenuAdminRecord {
+  readonly firebaseUid: string;
+  readonly role: Exclude<FoodMenuRole, 'STAFF'>;
+  readonly isActive: boolean;
+  readonly createdAtIso: string;
+  readonly updatedAtIso: string;
+}
+
+export interface FoodMenuAccessContext {
+  readonly uid: string;
+  readonly role: FoodMenuRole;
+  readonly canManageMenu: boolean;
+  readonly canManageAdmins: boolean;
+  readonly provisionedAdminCount: number;
+  readonly ownerCount: number;
+  readonly admins: readonly FoodMenuAdminRecord[];
+}
+
+export interface FoodMenuCatalogResponse {
+  readonly catalogVersion: string;
+  readonly access: FoodMenuAccessContext;
+  readonly categories: readonly PosFoodCategoryRecord[];
+  readonly items: readonly PosFoodItem[];
+  readonly canEdit: boolean;
+}
+
+export interface SaveFoodCategoryInput {
+  readonly id?: string;
+  readonly name: string;
+  readonly sortOrder: number;
+  readonly isActive?: boolean;
+}
+
+export interface ArchiveFoodCategoryInput {
+  readonly id: string;
+  readonly restore?: boolean;
+  readonly reassignToCategoryId?: string;
+  readonly archiveItemsToo?: boolean;
+}
+
+export interface SaveFoodItemInput {
+  readonly id?: string;
+  readonly name: string;
+  readonly categoryId: string;
+  readonly itemType: PosFoodItemType;
+  readonly priceInr: number | null;
+  readonly sortOrder: number;
+  readonly isActive?: boolean;
+}
+
+export interface ArchiveFoodItemInput {
+  readonly id: string;
+  readonly restore?: boolean;
+}
+
+export interface ManageFoodMenuAdminInput {
+  readonly firebaseUid: string;
+  readonly role: Exclude<FoodMenuRole, 'STAFF'>;
+  readonly isActive: boolean;
 }
 
 export interface PosBillsListResponse {
@@ -485,28 +577,4 @@ export const POS_PRICING_RULES: readonly PosPricingRule[] = [
   { id: 'pos-rule-65-ps5-4p', category: '65_ps5', categoryLabel: '65-inch PS5', playerCount: 4, hourlyRateInr: 400, extensionRate30mInr: 200, currency: 'INR' },
   { id: 'pos-rule-pro-pc-1p', category: 'pro_pc', categoryLabel: 'Pro PC', playerCount: 1, hourlyRateInr: 130, extensionRate30mInr: 70, currency: 'INR' },
   { id: 'pos-rule-regular-pc-1p', category: 'regular_pc', categoryLabel: 'Regular PC', playerCount: 1, hourlyRateInr: 100, extensionRate30mInr: 50, currency: 'INR' },
-];
-
-export const POS_FOOD_CATEGORY_LABELS: Readonly<Record<PosFoodCategory, string>> = {
-  quick_bites: 'Quick Bites',
-  beverages: 'Beverages',
-  desserts: 'Desserts',
-};
-
-/**
- * Authoritative POS Food Menu catalog.
- * IMPORTANT: Unit prices remain explicitly null (unconfigured) until supplied by the owner
- * and configured in pos_food_items.price_inr / this catalog.
- */
-export const POS_FOOD_MENU: readonly PosFoodItem[] = [
-  { id: 'maggi', code: 'MAGGI', name: 'Maggi', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 1, isActive: true },
-  { id: 'chinese_bhel', code: 'CHINESE-BHEL', name: 'Chinese Bhel', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 2, isActive: true },
-  { id: 'sweet_corn', code: 'SWEET-CORN', name: 'Sweet Corn', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 3, isActive: true },
-  { id: 'kulhad_pizza', code: 'KULHAD-PIZZA', name: 'Kulhad Pizza', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 4, isActive: true },
-  { id: 'pasta', code: 'PASTA', name: 'Pasta', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 5, isActive: true },
-  { id: 'masala_khakhra', code: 'MASALA-KHAKHRA', name: 'Masala Khakhra', category: 'quick_bites', categoryLabel: 'Quick Bites', priceInr: null, sortOrder: 6, isActive: true },
-  { id: 'cold_coffee', code: 'COLD-COFFEE', name: 'Cold Coffee', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 7, isActive: true },
-  { id: 'hot_coffee', code: 'HOT-COFFEE', name: 'Hot Coffee', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 8, isActive: true },
-  { id: 'milkshakes', code: 'MILKSHAKES', name: 'Milkshakes', category: 'beverages', categoryLabel: 'Beverages', priceInr: null, sortOrder: 9, isActive: true },
-  { id: 'cupcake', code: 'CUPCAKE', name: 'Cupcake', category: 'desserts', categoryLabel: 'Desserts', priceInr: null, sortOrder: 10, isActive: true },
 ];

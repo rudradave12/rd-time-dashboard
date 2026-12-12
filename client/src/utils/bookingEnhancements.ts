@@ -1,41 +1,56 @@
-import {
-  ADVANCE_BOOKING_FOOD_MENU,
-  type BookingFoodItemId,
-  type BookingFoodMenuItem,
-  type BookingFoodSelection,
-  type BookingPaymentStatus,
+import type {
+  BookingFoodItemId,
+  BookingFoodMenuItem,
+  BookingFoodSelection,
+  BookingPaymentStatus,
 } from '@rd-dashboard/shared';
-
-const FOOD_MENU_BY_ID: ReadonlyMap<BookingFoodItemId, BookingFoodMenuItem> = new Map(
-  ADVANCE_BOOKING_FOOD_MENU.map((item) => [item.id, item]),
-);
 
 const MAX_FOOD_QUANTITY = 999;
 const MAX_PAYMENT_INR = 10_000_000;
 
-export function getFoodMenuItem(itemId: string): BookingFoodMenuItem | undefined {
-  return FOOD_MENU_BY_ID.get(itemId.trim().toLowerCase() as BookingFoodItemId);
+function formatFallbackFoodName(itemId: string): string {
+  return itemId
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+export function getFoodMenuItem(
+  itemId: string,
+  catalog: readonly BookingFoodMenuItem[] = [],
+): BookingFoodMenuItem | undefined {
+  const normalized = itemId.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return catalog.find((item) => item.id.trim().toLowerCase() === normalized);
 }
 
 /**
  * Normalizes a persisted/API array of booking food items defensively so legacy
- * records cleanly tolerate missing or partially shaped food data.
+ * and dynamically-added catalog records cleanly preserve item names and quantities
+ * without ever attaching food prices.
  */
-export function normalizeBookingFoodSelections(rawItems: unknown): BookingFoodSelection[] {
+export function normalizeBookingFoodSelections(
+  rawItems: unknown,
+  catalog?: readonly BookingFoodMenuItem[],
+): BookingFoodSelection[] {
   if (!Array.isArray(rawItems)) return [];
+  const catalogById = catalog
+    ? new Map(catalog.map((item) => [item.id.trim().toLowerCase(), item]))
+    : null;
   const deduped = new Map<BookingFoodItemId, BookingFoodSelection>();
 
   for (const raw of rawItems) {
     if (!raw || typeof raw !== 'object') continue;
     const record = raw as Record<string, unknown>;
     const rawId = typeof record.itemId === 'string'
-      ? record.itemId
+      ? record.itemId.trim().toLowerCase()
       : typeof record.item_id === 'string'
-        ? record.item_id
+        ? record.item_id.trim().toLowerCase()
         : '';
-    const menuEntry = getFoodMenuItem(rawId);
-    if (!menuEntry) continue;
+    if (!rawId) continue;
 
+    const menuEntry = catalogById?.get(rawId);
     const rawQty = record.quantity;
     const qty = typeof rawQty === 'number'
       ? rawQty
@@ -44,11 +59,22 @@ export function normalizeBookingFoodSelections(rawItems: unknown): BookingFoodSe
         : NaN;
 
     if (!Number.isInteger(qty) || qty <= 0 || qty > MAX_FOOD_QUANTITY) continue;
-    deduped.set(menuEntry.id, {
-      itemId: menuEntry.id,
-      name: menuEntry.name,
+
+    const rawName = typeof record.name === 'string' && record.name.trim()
+      ? record.name.trim()
+      : '';
+    const displayName = menuEntry?.name || rawName || formatFallbackFoodName(rawId);
+    const itemId = menuEntry?.id || rawId;
+
+    const selection: BookingFoodSelection = {
+      itemId,
+      name: displayName,
       quantity: qty,
-    });
+      ...(menuEntry?.categoryId ? { categoryId: menuEntry.categoryId } : {}),
+      ...(menuEntry?.categoryName ? { categoryName: menuEntry.categoryName } : {}),
+      ...(menuEntry?.itemType ? { itemType: menuEntry.itemType } : {}),
+    };
+    deduped.set(itemId, selection);
   }
 
   return Array.from(deduped.values());
@@ -57,12 +83,13 @@ export function normalizeBookingFoodSelections(rawItems: unknown): BookingFoodSe
 /**
  * Validates submitted food selections strictly before persisting:
  * - Rejects non-array payloads
- * - Rejects unknown menu items
+ * - Rejects unknown menu items when a live catalog is supplied
  * - Rejects duplicates
  * - Rejects zero, negative, decimal, or non-integer quantities
  */
 export function validateBookingFoodSelections(
   rawItems: unknown,
+  catalog?: readonly BookingFoodMenuItem[],
 ): { valid: true; items: BookingFoodSelection[] } | { valid: false; error: string } {
   if (rawItems === undefined || rawItems === null) {
     return { valid: true, items: [] };
@@ -71,6 +98,9 @@ export function validateBookingFoodSelections(
     return { valid: false, error: 'Food selection list must be an array.' };
   }
 
+  const catalogById = catalog && catalog.length > 0
+    ? new Map(catalog.map((item) => [item.id.trim().toLowerCase(), item]))
+    : null;
   const seen = new Set<BookingFoodItemId>();
   const validated: BookingFoodSelection[] = [];
 
@@ -82,38 +112,49 @@ export function validateBookingFoodSelections(
     const rawId = typeof record.itemId === 'string'
       ? record.itemId.trim().toLowerCase()
       : '';
-    const menuEntry = getFoodMenuItem(rawId);
-    if (!menuEntry) {
+    if (!rawId) {
+      return { valid: false, error: 'Food item ID is required.' };
+    }
+
+    const menuEntry = catalogById?.get(rawId);
+    if (catalogById && !menuEntry) {
       return {
         valid: false,
-        error: `Unknown food catalog item${rawId ? `: ${rawId}` : ''}.`,
+        error: `Unknown food catalog item: ${rawId}.`,
       };
     }
-    if (seen.has(menuEntry.id)) {
+
+    const resolvedId = menuEntry?.id ?? rawId;
+    const resolvedName =
+      menuEntry?.name
+      || (typeof record.name === 'string' && record.name.trim() ? record.name.trim() : '')
+      || formatFallbackFoodName(resolvedId);
+
+    if (seen.has(resolvedId)) {
       return {
         valid: false,
-        error: `Duplicate food item selected: ${menuEntry.name}.`,
+        error: `Duplicate food item selected: ${resolvedName}.`,
       };
     }
-    seen.add(menuEntry.id);
+    seen.add(resolvedId);
 
     const qty = record.quantity;
     if (typeof qty !== 'number' || !Number.isFinite(qty) || !Number.isInteger(qty)) {
       return {
         valid: false,
-        error: `Quantity for ${menuEntry.name} must be a whole positive integer.`,
+        error: `Quantity for ${resolvedName} must be a whole positive integer.`,
       };
     }
     if (qty <= 0 || qty > MAX_FOOD_QUANTITY) {
       return {
         valid: false,
-        error: `Quantity for ${menuEntry.name} must be between 1 and ${MAX_FOOD_QUANTITY}.`,
+        error: `Quantity for ${resolvedName} must be between 1 and ${MAX_FOOD_QUANTITY}.`,
       };
     }
 
     validated.push({
-      itemId: menuEntry.id,
-      name: menuEntry.name,
+      itemId: resolvedId,
+      name: resolvedName,
       quantity: qty,
     });
   }

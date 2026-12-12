@@ -6,6 +6,7 @@ import {
   PhysicalStationInfo,
   DURATION_OPTIONS,
   type BookingFoodItemId,
+  type BookingFoodMenuItem,
   type BookingFoodSelection,
   type BookingPaymentStatus,
 } from '@rd-dashboard/shared';
@@ -13,7 +14,9 @@ import {
   updateBookingApi,
   updateBookingGroupDetailsApi,
   fetchSetupsList,
-  fetchAvailableBookingFoodIds,
+  fetchBookingFoodCatalog,
+  subscribeBookingFoodCatalogChanges,
+  type BookingFoodCatalogCategory,
 } from '../../services/api.ts';
 import { BookingFoodSelector } from './BookingFoodSelector.tsx';
 import { BookingPaymentFields } from './BookingPaymentFields.tsx';
@@ -44,6 +47,10 @@ export function EditBookingModal({
   const [startTimeStr, setStartTimeStr] = useState<string>('');
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
   const [foodItems, setFoodItems] = useState<BookingFoodSelection[]>([]);
+  const [bookingFoodMenu, setBookingFoodMenu] = useState<Array<BookingFoodMenuItem & { priceConfigured: boolean }>>([]);
+  const [bookingFoodCategories, setBookingFoodCategories] = useState<BookingFoodCatalogCategory[]>([]);
+  const [loadingFoodCatalog, setLoadingFoodCatalog] = useState<boolean>(true);
+  const [foodCatalogError, setFoodCatalogError] = useState<string | null>(null);
   const [configuredFoodIds, setConfiguredFoodIds] = useState<ReadonlySet<BookingFoodItemId>>(
     () => new Set<BookingFoodItemId>(),
   );
@@ -77,15 +84,35 @@ export function EditBookingModal({
     const localIso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
     setStartTimeStr(localIso);
 
-    Promise.all([
-      fetchSetupsList(),
-      fetchAvailableBookingFoodIds().catch(() => [] as string[]),
-    ])
-      .then(([data, foodIds]) => {
-        setStations(data);
-        setConfiguredFoodIds(new Set(foodIds as BookingFoodItemId[]));
-      })
-      .catch(console.error);
+    const loadCatalog = async () => {
+      setLoadingFoodCatalog(true);
+      setFoodCatalogError(null);
+      try {
+        const catalog = await fetchBookingFoodCatalog();
+        setBookingFoodCategories(catalog.categories);
+        setBookingFoodMenu(catalog.items);
+        setConfiguredFoodIds(
+          new Set(
+            catalog.items
+              .filter((item) => item.priceConfigured)
+              .map((item) => item.id),
+          ),
+        );
+      } catch (err: any) {
+        setFoodCatalogError(err?.message || 'Unable to load food menu.');
+      } finally {
+        setLoadingFoodCatalog(false);
+      }
+    };
+
+    void Promise.all([
+      fetchSetupsList().then((data) => setStations(data)).catch(console.error),
+      loadCatalog(),
+    ]);
+
+    return subscribeBookingFoodCatalogChanges(() => {
+      void loadCatalog();
+    });
   }, [booking]);
 
   const initialLockedFoodQuantities = useMemo(() => {
@@ -95,6 +122,20 @@ export function EditBookingModal({
     }
     return map;
   }, [booking?.foodItems]);
+
+  const allowedValidationCatalog = useMemo(() => {
+    const merged = new Map<string, BookingFoodMenuItem>();
+    for (const item of bookingFoodMenu) {
+      merged.set(item.id.trim().toLowerCase(), item);
+    }
+    for (const existing of normalizeBookingFoodSelections(booking?.foodItems)) {
+      const id = existing.itemId.trim().toLowerCase();
+      if (!merged.has(id)) {
+        merged.set(id, { id: existing.itemId, name: existing.name });
+      }
+    }
+    return Array.from(merged.values());
+  }, [bookingFoodMenu, booking?.foodItems]);
 
   if (!booking) return null;
 
@@ -113,7 +154,7 @@ export function EditBookingModal({
   };
 
   const handleUpdate = async () => {
-    const foodValidation = validateBookingFoodSelections(foodItems);
+    const foodValidation = validateBookingFoodSelections(foodItems, allowedValidationCatalog);
     if (!foodValidation.valid) {
       setError(foodValidation.error);
       return;
@@ -311,6 +352,10 @@ export function EditBookingModal({
               value={foodItems}
               onChange={setFoodItems}
               disabled={isSubmitting}
+              menuItems={bookingFoodMenu}
+              categories={bookingFoodCategories}
+              loading={loadingFoodCatalog}
+              catalogError={foodCatalogError}
               enabledItemIds={configuredFoodIds}
               initialLockedQuantities={initialLockedFoodQuantities}
               compact

@@ -60,16 +60,13 @@ const DATE_TABS: readonly { id: PosHistoryDateRange; label: string }[] = [
   { id: 'custom', label: 'Custom' },
 ];
 
-const CATEGORY_ORDER: readonly PosRevenueCategory[] = [
+const SETUP_CATEGORY_ORDER: readonly PosRevenueCategory[] = [
   '32_ps4',
   '50_ps5',
   '50_ps4',
   '65_ps5',
   'pro_pc',
   'regular_pc',
-  'quick_bites',
-  'beverages',
-  'desserts',
 ];
 
 const CSV_DATASET_LABELS: readonly { id: PosCsvExportType; label: string }[] = [
@@ -167,15 +164,23 @@ export function PosFinancialsView({
 
   const orderedCategories = useMemo(() => {
     if (!financials) return [];
-    const byCat = new Map(financials.categoryRevenue.map((c) => [c.category, c]));
-    return CATEGORY_ORDER
-      .map((cat) => byCat.get(cat))
-      .filter((row): row is NonNullable<typeof row> => Boolean(row));
+    const setupRank = new Map(SETUP_CATEGORY_ORDER.map((cat, idx) => [cat, idx]));
+    return [...financials.categoryRevenue].sort((a, b) => {
+      const aSetupIdx = setupRank.get(a.category);
+      const bSetupIdx = setupRank.get(b.category);
+      if (aSetupIdx !== undefined && bSetupIdx !== undefined) return aSetupIdx - bSetupIdx;
+      if (aSetupIdx !== undefined) return -1;
+      if (bSetupIdx !== undefined) return 1;
+      const sortA = a.categorySortOrder ?? 9999;
+      const sortB = b.categorySortOrder ?? 9999;
+      if (sortA !== sortB) return sortA - sortB;
+      return a.categoryLabel.localeCompare(b.categoryLabel);
+    });
   }, [financials]);
 
   const orderedSetupsByCategory = useMemo(() => {
     if (!financials) return [];
-    return CATEGORY_ORDER
+    return SETUP_CATEGORY_ORDER
       .map((category) => {
         const rows = financials.setupRevenue.filter((s) => s.category === category);
         const catTotal = rows.reduce((sum, r) => sum + r.totalRevenueInr, 0);
@@ -637,7 +642,7 @@ export function PosFinancialsView({
           {(financials.foodRevenue?.length ?? 0) > 0 && (
             <section className="pos-section-card" aria-label="Food-wise revenue">
               <div className="pos-section-heading">
-                <h2>Food &amp; Beverages Revenue (10 Menu Items)</h2>
+                <h2>Food &amp; Add-ons Revenue ({financials.foodRevenue!.length} {financials.foodRevenue!.length === 1 ? 'Item' : 'Items'})</h2>
                 <span style={{ fontSize: '0.76rem', color: 'var(--accent-cyan)', fontFamily: 'var(--font-mono)' }}>
                   Food Sales: ₹{(financials.totalFoodSalesInr ?? financials.foodRevenue!.reduce((s, f) => s + f.totalRevenueInr, 0)).toLocaleString('en-IN')}
                 </span>
@@ -648,7 +653,7 @@ export function PosFinancialsView({
                   <thead>
                     <tr>
                       <th>Category</th>
-                      <th>Food Item</th>
+                      <th>Item</th>
                       <th style={{ textAlign: 'right' }}>Bills</th>
                       <th style={{ textAlign: 'right' }}>Qty Sold</th>
                       <th style={{ textAlign: 'right' }}>Total Revenue</th>
@@ -658,7 +663,12 @@ export function PosFinancialsView({
                     {financials.foodRevenue!.map((food) => (
                       <tr key={food.foodItemId}>
                         <td style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{food.categoryLabel}</td>
-                        <td style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{food.foodName}</td>
+                        <td style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {food.foodName}
+                          {food.itemType === 'ADD_ON' && (
+                            <span className="pos-addon-badge" style={{ marginLeft: '0.45rem' }}>Add-on</span>
+                          )}
+                        </td>
                         <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{food.billCount}</td>
                         <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{food.totalQuantity}×</td>
                         <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 800, color: food.totalRevenueInr > 0 ? 'var(--text-primary)' : 'var(--text-muted)' }}>

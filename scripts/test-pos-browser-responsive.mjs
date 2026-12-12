@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 import WebSocket from 'ws';
 import {
-  POS_FOOD_MENU,
   POS_PRICING_RULES,
   POS_PRICING_VERSION,
   POS_SETUPS,
@@ -61,13 +60,17 @@ async function waitForDevToolsWs(userDataDir, proc, timeoutMs = 15000) {
       throw new Error(`Browser exited prematurely with code ${proc.exitCode}`);
     }
     if (fs.existsSync(portFile)) {
-      const content = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
-      if (content.length >= 2) {
-        const port = Number(content[0]);
-        const wsPath = content[1].trim();
-        if (Number.isFinite(port) && port > 0 && wsPath.startsWith('/')) {
-          return { port, browserWsUrl: `ws://127.0.0.1:${port}${wsPath}` };
+      try {
+        const content = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
+        if (content.length >= 2) {
+          const port = Number(content[0]);
+          const wsPath = content[1].trim();
+          if (Number.isFinite(port) && port > 0 && wsPath.startsWith('/')) {
+            return { port, browserWsUrl: `ws://127.0.0.1:${port}${wsPath}` };
+          }
         }
+      } catch {
+        // Chrome briefly holds an exclusive lock on DevToolsActivePort while writing it on Windows
       }
     }
     await new Promise((r) => setTimeout(r, 120));
@@ -174,7 +177,8 @@ async function buildBrowserTestHarness() {
       }));
       build.onLoad({ filter: /.*/, namespace: 'mock-supabase' }, () => ({
         contents: `
-          import { POS_FOOD_MENU, POS_SETUPS, POS_PRICING_RULES, POS_PRICING_VERSION } from '@rd-dashboard/shared';
+          import { POS_SETUPS, POS_PRICING_RULES, POS_PRICING_VERSION } from '@rd-dashboard/shared';
+          import { TEST_DYNAMIC_FOOD_CATEGORIES, makeUnpricedFoodCatalog } from '../scripts/fixtures/dynamicFoodCatalogFixture.mjs';
           import { calculatePosBillPricing, derivePosPaymentMode, createPosBillSnapshot, calculatePosCorrectionReconciliation, getPosIstBusinessDate, formatRdBillNumber } from '../client/src/utils/posPricing.ts';
 
           let seq = 0;
@@ -200,9 +204,9 @@ async function buildBrowserTestHarness() {
           };
           const listeners = [];
 
-          let foodItemsCatalog = POS_FOOD_MENU.map((f) => ({ ...f }));
+          let foodItemsCatalog = makeUnpricedFoodCatalog();
           window.__qaEnableFixtureFoodPrices = () => {
-            foodItemsCatalog = POS_FOOD_MENU.map((f) => ({
+            foodItemsCatalog = makeUnpricedFoodCatalog().map((f) => ({
               ...f,
               priceInr: f.id === 'maggi' ? 60 : f.id === 'cold_coffee' ? 90 : null,
             }));
@@ -216,6 +220,7 @@ async function buildBrowserTestHarness() {
 
           const pricingRulesPayload = {
             pricingVersion: POS_PRICING_VERSION,
+            foodCategories: TEST_DYNAMIC_FOOD_CATEGORIES,
             setups: POS_SETUPS.map((s) => ({ ...s, setupCode: s.code, displayName: s.name, isActive: true })),
             rules: POS_SETUPS.flatMap((s) =>
               POS_PRICING_RULES.filter((r) => r.category === s.category).map((r) => ({
@@ -461,17 +466,24 @@ async function buildBrowserTestHarness() {
                       totalRevenueInr += m.lineTotalInr;
                     }
                   }
-                  return { foodItemId: f.id, foodName: f.name, category: f.category, categoryLabel: f.categoryLabel, billCount, totalQuantity, totalRevenueInr };
+                  return {
+                    foodItemId: f.id,
+                    foodName: f.name,
+                    category: f.category,
+                    categoryLabel: f.categoryLabel,
+                    categoryId: f.categoryId,
+                    categoryName: f.categoryName,
+                    categorySortOrder: f.categorySortOrder,
+                    itemType: f.itemType,
+                    billCount,
+                    totalQuantity,
+                    totalRevenueInr,
+                  };
                 });
-                const foodCats = [
-                  { category: 'quick_bites', label: 'Quick Bites' },
-                  { category: 'beverages', label: 'Beverages' },
-                  { category: 'desserts', label: 'Desserts' },
-                ];
-                const foodCategoryRevenue = foodCats.map((fc) => {
-                  const rows = foodRevenue.filter((r) => r.category === fc.category);
-                  const bIds = new Set(all.filter((b) => (b.foodItems || []).some((fi) => fi.categorySnapshot === fc.category)).map((b) => b.id));
-                  return { category: fc.category, categoryLabel: fc.label, billCount: bIds.size, totalRevenueInr: rows.reduce((sum, r) => sum + r.totalRevenueInr, 0) };
+                const foodCategoryRevenue = TEST_DYNAMIC_FOOD_CATEGORIES.map((fc) => {
+                  const rows = foodRevenue.filter((r) => (r.categoryId || r.category) === fc.id);
+                  const bIds = new Set(all.filter((b) => (b.foodItems || []).some((fi) => (fi.categoryIdSnapshot || fi.categorySnapshot) === fc.id)).map((b) => b.id));
+                  return { category: fc.id, categoryLabel: fc.name, categorySortOrder: fc.sortOrder, billCount: bIds.size, totalRevenueInr: rows.reduce((sum, r) => sum + r.totalRevenueInr, 0) };
                 });
                 const categoryRevenue = [...setupCategoryRevenue, ...foodCategoryRevenue];
                 const totalCashInr = all.reduce((s, b) => s + b.cashAmountInr, 0);
@@ -1008,7 +1020,7 @@ try {
       await new Promise((r) => setTimeout(r, 80));
 
       const foodCardsBefore = [...document.querySelectorAll('.pos-food-card')];
-      const allDisabledBefore = foodCardsBefore.length === 10 && foodCardsBefore.every((c) => {
+      const allDisabledBefore = foodCardsBefore.length === 19 && foodCardsBefore.every((c) => {
         const btn = c.querySelector('button');
         return btn && btn.disabled && c.textContent.includes('Price not configured');
       });
@@ -1059,7 +1071,7 @@ try {
     `);
 
     assert.equal(foodCheck.debugMissingMaggi, undefined, 'Debug missing Maggi: ' + JSON.stringify(foodCheck));
-    assert.equal(foodCheck.allDisabledBefore, true, 'All 10 unconfigured food cards must show Price not configured and be disabled');
+    assert.equal(foodCheck.allDisabledBefore, true, 'All 19 unconfigured food cards must show Price not configured and be disabled');
     assert.equal(foodCheck.totalHeading, '₹210', '2 Maggi (120) + 1 Cold Coffee (90) = 210');
     assert.match(foodCheck.savedText, /BILL SAVED.*₹210/);
     assert.ok(!foodCheck.setupSectionTxt.includes('Maggi'), 'Food must never appear in Setup-wise revenue');

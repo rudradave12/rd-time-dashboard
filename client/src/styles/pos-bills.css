@@ -252,6 +252,51 @@
   gap: 0.6rem;
 }
 
+.pos-food-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.pos-food-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pos-food-search-icon {
+  position: absolute;
+  left: 0.75rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.pos-food-search-input {
+  padding-left: 2.15rem !important;
+  min-height: 38px;
+}
+
+.pos-addons-group {
+  margin-top: 0.25rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+}
+
+.pos-addon-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.42rem;
+  border-radius: var(--radius-xs, 4px);
+  background: rgba(159, 181, 201, 0.14);
+  border: 1px solid rgba(159, 181, 201, 0.34);
+  color: var(--accent-cyan);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
 .pos-food-card {
   display: flex;
   flex-direction: column;

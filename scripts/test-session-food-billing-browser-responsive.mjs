@@ -212,7 +212,7 @@ async function buildHarness() {
       build.onLoad({ filter: /.*/, namespace: 'mock-supabase' }, () => ({
         resolveDir: rootDir,
         contents: `
-          import { SESSION_FOOD_MENU } from '@rd-dashboard/shared';
+          import { TEST_LIVE_DYNAMIC_FOOD_CATALOG, makeUnpricedFoodCatalog } from './scripts/fixtures/dynamicFoodCatalogFixture.mjs';
           import { consolidateSessionFoodItems } from './client/src/utils/sessionBilling.ts';
 
           const now = new Date();
@@ -224,17 +224,9 @@ async function buildHarness() {
           const start2 = new Date(now.getTime() - 35 * 60000);
           const end2 = new Date(start2.getTime() + 60 * 60000);
 
-          const TEST_PRICES = {
-            maggi: 60, chinese_bhel: 90, sweet_corn: 70, kulhad_pizza: 140, pasta: 120,
-            masala_khakhra: 50, cold_coffee: 80, hot_coffee: 50, milkshakes: 110, cupcake: 40,
-          };
-
           let catalogPricesEnabled = false;
           const getCatalog = () =>
-            SESSION_FOOD_MENU.map((f) => ({
-              ...f,
-              priceInr: catalogPricesEnabled ? (TEST_PRICES[f.id] ?? null) : null,
-            }));
+            catalogPricesEnabled ? TEST_LIVE_DYNAMIC_FOOD_CATALOG : makeUnpricedFoodCatalog();
 
           const STATIONS = [
             { id: '32-ps4-a', setupTypeId: 'tv32_ps4', name: '32 A PS4', label: 'A', type: 'CONSOLE', category: '32_ps4', status: 'available', hourlyRate: 0, setupTitle: '32" TV • PS4', displaySize: '32"', platform: 'PS4', allowedPlayerCounts: [1] },
@@ -430,7 +422,7 @@ async function buildHarness() {
           export const supabase = {
             realtime: { setAuth: async () => {} },
             channel() {
-              const ch = { on() { return ch; }, subscribe(cb) { setTimeout(() => cb('SUBSCRIBED'), 5); return ch; }, unsubscribe: async () => {} };
+              const ch = { on() { return ch; }, subscribe(cb) { if (typeof cb === 'function') setTimeout(() => cb('SUBSCRIBED'), 5); return ch; }, unsubscribe: async () => {} };
               return ch;
             },
             async removeChannel() {},
@@ -489,6 +481,8 @@ async function buildHarness() {
                     foodName: found.name,
                     category: found.category,
                     categoryLabel: found.categoryLabel,
+                    categoryIdSnapshot: found.categoryId,
+                    itemTypeSnapshot: found.itemType,
                     quantity: it.quantity,
                     source: 'SESSION',
                     createdAt: new Date().toISOString(),
@@ -641,6 +635,8 @@ async function buildHarness() {
                     foodNameSnapshot: line.foodName,
                     categorySnapshot: line.category,
                     categoryLabelSnapshot: line.categoryLabel,
+                    categoryIdSnapshot: line.categoryId || line.category,
+                    itemTypeSnapshot: line.itemType || 'FOOD',
                     unitPriceSnapshotInr: line.unitPriceInr,
                     bookingQuantity: line.bookingQuantity,
                     sessionQuantity: line.sessionQuantity,
@@ -963,11 +959,11 @@ async function main() {
     await runTest('Unconfigured food blocks new Session Food orders, allows safe Pending Price Approval closure for booking food, & enables controls once prices are configured', async () => {
       const outcome = await cdp.eval(`
         const maggiCard = document.querySelector('[data-session-food-id="maggi"]');
-        const pastaCard = document.querySelector('[data-session-food-id="pasta"]');
+        const butterCard = document.querySelector('[data-session-food-id="butter"]');
         const maggiAddBtn = maggiCard?.querySelector('button');
-        const pastaAddBtn = pastaCard?.querySelector('button');
+        const butterAddBtn = butterCard?.querySelector('button');
         const unpricedLabelsOk = (document.body.textContent || '').includes('Ordering Disabled (Unpriced)');
-        const newAddDisabled = Boolean(maggiAddBtn?.disabled && pastaAddBtn?.disabled);
+        const newAddDisabled = Boolean(maggiAddBtn?.disabled && butterAddBtn?.disabled);
 
         // Back to sessions -> pre-existing booking food on ses_booked can show non-stranding Pending Price Approval option
         document.getElementById('btn-back-to-session').click();
@@ -1019,7 +1015,7 @@ async function main() {
     });
 
     await runTest('Responsive viewports: Portrait mobile (390x844 & 360x800) shows strictly 1 food card per row, >=44px controls & 0 overflow while Desktop/Tablet/Landscape stay multi-column', async () => {
-      // Navigate back to /sessions/ses_booked/food with prices enabled, then add Maggi (1) & Pasta (1) cleanly
+      // Navigate back to /sessions/ses_booked/food with prices enabled, then add Maggi (1) & Butter Add-on (1) cleanly
       await cdp.eval(`
         window.__qaEnableFoodPrices(true);
         document.getElementById('btn-food-items-ses_booked').click();
@@ -1031,8 +1027,8 @@ async function main() {
         const maggiBtn = document.querySelector('[data-session-food-id="maggi"] button');
         if (maggiBtn && !maggiBtn.disabled) maggiBtn.click();
         await new Promise((r) => setTimeout(r, 40));
-        const pastaBtn = document.querySelector('[data-session-food-id="pasta"] button');
-        if (pastaBtn && !pastaBtn.disabled) pastaBtn.click();
+        const butterBtn = document.querySelector('[data-session-food-id="butter"] button');
+        if (butterBtn && !butterBtn.disabled) butterBtn.click();
         await new Promise((r) => setTimeout(r, 40));
         document.getElementById('btn-save-session-food').click();
         for (let i = 0; i < 40; i++) {
@@ -1077,7 +1073,7 @@ async function main() {
       await cdp.setViewport(VIEWPORTS[0]);
     });
 
-    await runTest('Booking + Session Food consolidates ({Maggi:2, Cold Coffee:1, Pasta:1}), rejects blank gameplay, atomically closes session + creates SB-00001 + auto-prints', async () => {
+    await runTest('Booking + Session Food consolidates ({Maggi:2, Cold Coffee:1, Butter Add-on:1}), rejects blank gameplay, atomically closes session + creates SB-00001 + auto-prints', async () => {
       const outcome = await cdp.eval(`
         document.getElementById('btn-back-to-session').click();
         for (let i = 0; i < 40; i++) {
@@ -1132,10 +1128,10 @@ async function main() {
         const state = window.__qaGetSessionState('ses_booked');
         return {
           showsActualDuration: reviewText.includes('1h 18m'),
-          showsFoodConsolidation: reviewText.includes('Booking: 1 + Session: 1') && reviewText.includes('₹320'),
+          showsFoodConsolidation: reviewText.includes('Booking: 1 + Session: 1') && reviewText.includes('₹270'),
           confirmInitiallyDisabled,
-          showsCombinedTotal: updatedTotalText.includes('₹620'),
-          receiptShowsBillAndPrinted: receiptModalText.includes('SB-00001') && receiptModalText.includes('PRINTED') && receiptModalText.includes('₹620'),
+          showsCombinedTotal: updatedTotalText.includes('₹570'),
+          receiptShowsBillAndPrinted: receiptModalText.includes('SB-00001') && receiptModalText.includes('PRINTED') && receiptModalText.includes('₹570'),
           escPosPrintCount: window.__qaEscPosWrites.length,
           sessionStatusAfter: state.session.status,
           billNumberSaved: state.bills[0]?.billNumber,
@@ -1200,9 +1196,9 @@ async function main() {
             billCardText.includes('#005') &&
             billCardText.includes('50 A PS5') &&
             billCardText.includes('1h 18m') &&
-            billCardText.includes('₹320') &&
+            billCardText.includes('₹270') &&
             billCardText.includes('₹300') &&
-            billCardText.includes('₹620') &&
+            billCardText.includes('₹570') &&
             billCardText.includes('PRINTED') &&
             billCardText.includes('REPRINT BILL'),
           viewModalShowsPreview: viewModalText.includes('SB-00001') && viewModalText.includes('Printed At:'),

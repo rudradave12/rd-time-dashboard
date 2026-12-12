@@ -8,17 +8,18 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  Search,
   Trash2,
   User,
   UtensilsCrossed,
 } from 'lucide-react';
 import {
-  POS_FOOD_MENU,
   POS_SETUPS,
   type PosBill,
   type PosBillCreateLineInput,
   type PosBillFoodLineInput,
   type PosFoodCategory,
+  type PosFoodCategoryRecord,
   type PosFoodItem,
   type PosPaymentMode,
   type PosPricingMatrixResponse,
@@ -58,12 +59,6 @@ const POS_CATEGORY_SECTIONS: readonly PosCategorySection[] = [
   { category: 'regular_pc', label: 'Regular PC' },
 ];
 
-const POS_FOOD_CATEGORY_SECTIONS: readonly { category: PosFoodCategory; label: string }[] = [
-  { category: 'quick_bites', label: 'Quick Bites' },
-  { category: 'beverages', label: 'Beverages' },
-  { category: 'desserts', label: 'Desserts' },
-];
-
 function isConfiguredFoodPrice(priceInr: number | null | undefined): priceInr is number {
   return typeof priceInr === 'number' && Number.isSafeInteger(priceInr) && priceInr > 0;
 }
@@ -95,13 +90,44 @@ function generateDraftMutationId(): string {
 export function buildAuthoritativePricingMaps(matrix: PosPricingMatrixResponse | null): {
   setups: PosSetup[];
   rulesBySetupAndPlayers: Map<string, PosPricingRule>;
+  foodCategories: PosFoodCategoryRecord[];
   foodItems: PosFoodItem[];
 } {
+  const resolveCategories = (
+    rawCats: readonly PosFoodCategoryRecord[] | undefined,
+    items: readonly PosFoodItem[],
+  ): PosFoodCategoryRecord[] => {
+    if (rawCats && rawCats.length > 0) {
+      return [...rawCats]
+        .filter((c) => c.isActive !== false)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+    }
+    const map = new Map<string, PosFoodCategoryRecord>();
+    for (const item of items) {
+      if (item.isActive === false || item.categoryIsActive === false) continue;
+      const cid = item.categoryId || item.category;
+      if (!cid || map.has(cid)) continue;
+      map.set(cid, {
+        id: cid,
+        name: item.categoryName || item.categoryLabel || cid,
+        sortOrder: item.categorySortOrder ?? 0,
+        isActive: true,
+      });
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name),
+    );
+  };
+
   if (!matrix || matrix.rules.length === 0) {
+    const fallbackFood = (matrix?.foodItems ?? []).filter(
+      (f) => f.isActive !== false && f.categoryIsActive !== false,
+    );
     return {
       setups: [],
       rulesBySetupAndPlayers: new Map(),
-      foodItems: matrix?.foodItems && matrix.foodItems.length > 0 ? [...matrix.foodItems] : [...POS_FOOD_MENU],
+      foodCategories: resolveCategories(matrix?.foodCategories, fallbackFood),
+      foodItems: fallbackFood,
     };
   }
 
@@ -134,12 +160,16 @@ export function buildAuthoritativePricingMaps(matrix: PosPricingMatrixResponse |
     });
   }
 
-  const foodItems: PosFoodItem[] =
-    matrix.foodItems && matrix.foodItems.length > 0
-      ? matrix.foodItems.filter((f) => f.isActive !== false)
-      : [...POS_FOOD_MENU];
+  const foodItems: PosFoodItem[] = (matrix.foodItems ?? []).filter(
+    (f) => f.isActive !== false && f.categoryIsActive !== false,
+  );
 
-  return { setups, rulesBySetupAndPlayers, foodItems };
+  return {
+    setups,
+    rulesBySetupAndPlayers,
+    foodCategories: resolveCategories(matrix.foodCategories, foodItems),
+    foodItems,
+  };
 }
 
 export function PosBillBuilder({
@@ -157,6 +187,7 @@ export function PosBillBuilder({
   const [selectedLines, setSelectedLines] = useState<Record<string, SelectedLineDraft>>({});
   const [selectedFoods, setSelectedFoods] = useState<Record<string, number>>({});
   const [foodCategoryFilter, setFoodCategoryFilter] = useState<'ALL' | PosFoodCategory>('ALL');
+  const [foodSearchQuery, setFoodSearchQuery] = useState<string>('');
 
   const [paymentMode, setPaymentMode] = useState<PosPaymentMode>('FULL_UPI');
   const [cashAmountStr, setCashAmountStr] = useState<string>('0');
@@ -174,10 +205,48 @@ export function PosBillBuilder({
   const draftMutationIdRef = useRef<string>(generateDraftMutationId());
   const submitLockRef = useRef<boolean>(false);
 
-  const { setups, rulesBySetupAndPlayers, foodItems: foodCatalog } = useMemo(
-    () => buildAuthoritativePricingMaps(pricingMatrix),
-    [pricingMatrix],
+  const {
+    setups,
+    rulesBySetupAndPlayers,
+    foodCategories,
+    foodItems: foodCatalog,
+  } = useMemo(() => buildAuthoritativePricingMaps(pricingMatrix), [pricingMatrix]);
+
+  const regularFoodCatalog = useMemo(
+    () => foodCatalog.filter((f) => f.itemType !== 'ADD_ON'),
+    [foodCatalog],
   );
+  const addOnFoodCatalog = useMemo(
+    () => foodCatalog.filter((f) => f.itemType === 'ADD_ON'),
+    [foodCatalog],
+  );
+  const visibleFoodCategories = useMemo(
+    () =>
+      foodCategories.filter((cat) =>
+        foodCatalog.some((f) => (f.categoryId || f.category) === cat.id),
+      ),
+    [foodCategories, foodCatalog],
+  );
+
+  useEffect(() => {
+    if (
+      foodCategoryFilter !== 'ALL'
+      && !visibleFoodCategories.some((cat) => cat.id === foodCategoryFilter)
+    ) {
+      setFoodCategoryFilter('ALL');
+    }
+  }, [foodCategoryFilter, visibleFoodCategories]);
+
+  const normalizedFoodQuery = foodSearchQuery.trim().toLowerCase();
+  const matchesFoodFilter = (food: PosFoodItem): boolean => {
+    const catKey = food.categoryId || food.category;
+    if (foodCategoryFilter !== 'ALL' && catKey !== foodCategoryFilter) return false;
+    if (!normalizedFoodQuery) return true;
+    const hay = `${food.name} ${food.categoryName || food.categoryLabel} ${food.itemType === 'ADD_ON' ? 'add-on addon extra' : 'food'}`.toLowerCase();
+    return hay.includes(normalizedFoodQuery);
+  };
+  const filteredRegularFoods = regularFoodCatalog.filter(matchesFoodFilter);
+  const filteredAddOnFoods = addOnFoodCatalog.filter(matchesFoodFilter);
 
   const hasAuthoritativePricing =
     !pricingLoading && !pricingError && setups.length > 0 && rulesBySetupAndPlayers.size > 0;
@@ -729,145 +798,301 @@ export function PosBillBuilder({
           <div className="pos-section-heading">
             <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
               <UtensilsCrossed size={16} color="var(--accent-cyan)" />
-              <span>3. Food Menu (Optional)</span>
+              <span>3. Food &amp; Add-ons Menu (Optional)</span>
             </h2>
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Food-only or combined billing · Independent from gaming sessions
+              {pricingLoading
+                ? 'Loading live Supabase menu...'
+                : `${foodCatalog.length} active item${foodCatalog.length === 1 ? '' : 's'} · Independent from gaming sessions`}
             </span>
           </div>
 
-          <div className="filter-pill-group" role="tablist" aria-label="Filter food categories">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={foodCategoryFilter === 'ALL'}
-              className={`filter-tab-pill ${foodCategoryFilter === 'ALL' ? 'active' : ''}`}
-              onClick={() => setFoodCategoryFilter('ALL')}
-            >
-              All Food ({foodCatalog.length})
-            </button>
-            {POS_FOOD_CATEGORY_SECTIONS.map((cat) => (
-              <button
-                key={cat.category}
-                type="button"
-                role="tab"
-                aria-selected={foodCategoryFilter === cat.category}
-                className={`filter-tab-pill ${foodCategoryFilter === cat.category ? 'active' : ''}`}
-                onClick={() => setFoodCategoryFilter(cat.category)}
-              >
-                {cat.label}
+          {pricingLoading && foodCatalog.length === 0 ? (
+            <div className="pos-info-banner" role="status" style={{ marginBottom: 0 }}>
+              <span>Loading live food categories, items, and add-ons from Supabase...</span>
+            </div>
+          ) : pricingError && foodCatalog.length === 0 ? (
+            <div className="apple-error-banner" role="alert" style={{ justifyContent: 'space-between', marginBottom: 0 }}>
+              <span>{pricingError}</span>
+              <button type="button" className="btn btn-secondary compact" onClick={onRetryPricing}>
+                <RefreshCw size={13} />
+                <span>Retry Menu</span>
               </button>
-            ))}
-          </div>
+            </div>
+          ) : foodCatalog.length === 0 ? (
+            <div className="empty-state-box" style={{ padding: '1.2rem' }}>
+              <p className="empty-state-description" style={{ marginBottom: 0 }}>
+                No active food or add-on items are currently configured in the menu catalogue.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="pos-food-toolbar">
+                <div className="pos-food-search-wrap">
+                  <Search size={14} className="pos-food-search-icon" />
+                  <input
+                    type="search"
+                    className="apple-input pos-food-search-input"
+                    value={foodSearchQuery}
+                    onChange={(e) => setFoodSearchQuery(e.target.value)}
+                    placeholder="Search food items, categories, or add-ons..."
+                    aria-label="Search food items"
+                  />
+                </div>
+                <div className="filter-pill-group" role="tablist" aria-label="Filter food categories">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={foodCategoryFilter === 'ALL'}
+                    className={`filter-tab-pill ${foodCategoryFilter === 'ALL' ? 'active' : ''}`}
+                    onClick={() => setFoodCategoryFilter('ALL')}
+                  >
+                    All ({foodCatalog.length})
+                  </button>
+                  {visibleFoodCategories.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={foodCategoryFilter === cat.id}
+                      className={`filter-tab-pill ${foodCategoryFilter === cat.id ? 'active' : ''}`}
+                      onClick={() => setFoodCategoryFilter(cat.id)}
+                    >
+                      {cat.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-          {POS_FOOD_CATEGORY_SECTIONS
-            .filter((sec) => foodCategoryFilter === 'ALL' || foodCategoryFilter === sec.category)
-            .map((sec) => {
-              const secFoods = foodCatalog.filter((f) => f.category === sec.category);
-              if (secFoods.length === 0) return null;
-
-              return (
-                <div key={sec.category} className="pos-category-group">
-                  <div className="pos-category-group-header">
-                    <span>{sec.label}</span>
-                    <span>{secFoods.length} items</span>
-                  </div>
-
-                  <div className="pos-food-grid">
-                    {secFoods.map((food) => {
-                      const hasPrice = isConfiguredFoodPrice(food.priceInr);
-                      const qty = selectedFoods[food.id] ?? 0;
-                      const isSelected = hasPrice && qty > 0;
-                      const lineTotal = hasPrice && qty > 0 ? food.priceInr! * qty : 0;
+              {filteredRegularFoods.length === 0 && filteredAddOnFoods.length === 0 ? (
+                <div className="empty-state-box" style={{ padding: '1.25rem' }}>
+                  <p className="empty-state-description" style={{ marginBottom: 0 }}>
+                    No food items or add-ons match your current filter.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {visibleFoodCategories
+                    .filter((cat) => foodCategoryFilter === 'ALL' || foodCategoryFilter === cat.id)
+                    .map((cat) => {
+                      const secFoods = filteredRegularFoods.filter(
+                        (f) => (f.categoryId || f.category) === cat.id,
+                      );
+                      if (secFoods.length === 0) return null;
 
                       return (
-                        <div
-                          key={food.id}
-                          className={`pos-food-card ${isSelected ? 'is-selected' : ''} ${!hasPrice ? 'is-unconfigured' : ''}`}
-                        >
-                          <div className="pos-food-card-head">
-                            <div>
-                              <div className="pos-food-name">{food.name}</div>
-                              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                                {food.categoryLabel}
-                              </div>
-                            </div>
-                            {hasPrice ? (
-                              <span className="pos-food-price">₹{food.priceInr}</span>
-                            ) : (
-                              <span className="pos-food-unconfigured-badge">Price not configured</span>
-                            )}
+                        <div key={cat.id} className="pos-category-group">
+                          <div className="pos-category-group-header">
+                            <span>{cat.name}</span>
+                            <span>{secFoods.length} {secFoods.length === 1 ? 'item' : 'items'}</span>
                           </div>
 
-                          {!hasPrice ? (
-                            <button
-                              type="button"
-                              className="btn btn-secondary compact"
-                              disabled
-                              aria-disabled="true"
-                              style={{ width: '100%', fontSize: '0.74rem' }}
-                            >
-                              <span>Price not configured</span>
-                            </button>
-                          ) : !isSelected ? (
-                            <button
-                              type="button"
-                              className="btn btn-secondary compact"
-                              disabled={!hasAuthoritativePricing}
-                              onClick={() => setFoodQuantity(food, 1)}
-                              style={{ width: '100%', fontSize: '0.76rem' }}
-                              aria-label={`Add ${food.name}`}
-                            >
-                              <Plus size={13} />
-                              <span>Add Item · ₹{food.priceInr}</span>
-                            </button>
-                          ) : (
-                            <div className="pos-food-card-actions">
-                              <div className="pos-stepper">
-                                <button
-                                  type="button"
-                                  className="pos-stepper-btn"
-                                  aria-label={`Decrease quantity for ${food.name}`}
-                                  onClick={() => setFoodQuantity(food, qty - 1)}
+                          <div className="pos-food-grid">
+                            {secFoods.map((food) => {
+                              const hasPrice = isConfiguredFoodPrice(food.priceInr);
+                              const qty = selectedFoods[food.id] ?? 0;
+                              const isSelected = hasPrice && qty > 0;
+                              const lineTotal = hasPrice && qty > 0 ? food.priceInr! * qty : 0;
+
+                              return (
+                                <div
+                                  key={food.id}
+                                  data-pos-food-id={food.id}
+                                  className={`pos-food-card ${isSelected ? 'is-selected' : ''} ${!hasPrice ? 'is-unconfigured' : ''}`}
                                 >
-                                  <Minus size={12} />
-                                </button>
-                                <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '24px', textAlign: 'center' }}>
-                                  {qty}
-                                </strong>
-                                <button
-                                  type="button"
-                                  className="pos-stepper-btn"
-                                  aria-label={`Increase quantity for ${food.name}`}
-                                  disabled={qty >= 100}
-                                  onClick={() => setFoodQuantity(food, qty + 1)}
-                                >
-                                  <Plus size={12} />
-                                </button>
-                              </div>
-                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                                <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-primary)' }}>
-                                  ₹{lineTotal}
-                                </strong>
-                                <button
-                                  type="button"
-                                  className="btn btn-danger compact"
-                                  aria-label={`Remove ${food.name}`}
-                                  onClick={() => setFoodQuantity(food, 0)}
-                                  style={{ padding: '0.25rem 0.45rem' }}
-                                >
-                                  <Trash2 size={12} />
-                                </button>
-                              </div>
-                            </div>
-                          )}
+                                  <div className="pos-food-card-head">
+                                    <div>
+                                      <div className="pos-food-name">{food.name}</div>
+                                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                        {food.categoryName || food.categoryLabel}
+                                      </div>
+                                    </div>
+                                    {hasPrice ? (
+                                      <span className="pos-food-price">₹{food.priceInr}</span>
+                                    ) : (
+                                      <span className="pos-food-unconfigured-badge">Price not configured</span>
+                                    )}
+                                  </div>
+
+                                  {!hasPrice ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary compact"
+                                      disabled
+                                      aria-disabled="true"
+                                      style={{ width: '100%', fontSize: '0.74rem' }}
+                                    >
+                                      <span>Price not configured</span>
+                                    </button>
+                                  ) : !isSelected ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary compact"
+                                      disabled={!hasAuthoritativePricing}
+                                      onClick={() => setFoodQuantity(food, 1)}
+                                      style={{ width: '100%', fontSize: '0.76rem' }}
+                                      aria-label={`Add ${food.name}`}
+                                    >
+                                      <Plus size={13} />
+                                      <span>Add Item · ₹{food.priceInr}</span>
+                                    </button>
+                                  ) : (
+                                    <div className="pos-food-card-actions">
+                                      <div className="pos-stepper">
+                                        <button
+                                          type="button"
+                                          className="pos-stepper-btn"
+                                          aria-label={`Decrease quantity for ${food.name}`}
+                                          onClick={() => setFoodQuantity(food, qty - 1)}
+                                        >
+                                          <Minus size={12} />
+                                        </button>
+                                        <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '24px', textAlign: 'center' }}>
+                                          {qty}
+                                        </strong>
+                                        <button
+                                          type="button"
+                                          className="pos-stepper-btn"
+                                          aria-label={`Increase quantity for ${food.name}`}
+                                          disabled={qty >= 100}
+                                          onClick={() => setFoodQuantity(food, qty + 1)}
+                                        >
+                                          <Plus size={12} />
+                                        </button>
+                                      </div>
+                                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                                        <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-primary)' }}>
+                                          ₹{lineTotal}
+                                        </strong>
+                                        <button
+                                          type="button"
+                                          className="btn btn-danger compact"
+                                          aria-label={`Remove ${food.name}`}
+                                          onClick={() => setFoodQuantity(food, 0)}
+                                          style={{ padding: '0.25rem 0.45rem' }}
+                                        >
+                                          <Trash2 size={12} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       );
                     })}
-                  </div>
-                </div>
-              );
-            })}
+
+                  {filteredAddOnFoods.length > 0 && (
+                    <div className="pos-category-group pos-addons-group" aria-label="Extra Add-ons">
+                      <div className="pos-category-group-header">
+                        <span>Optional Extra Add-ons</span>
+                        <span>{filteredAddOnFoods.length} add-on{filteredAddOnFoods.length === 1 ? '' : 's'}</span>
+                      </div>
+
+                      <div className="pos-food-grid">
+                        {filteredAddOnFoods.map((food) => {
+                          const hasPrice = isConfiguredFoodPrice(food.priceInr);
+                          const qty = selectedFoods[food.id] ?? 0;
+                          const isSelected = hasPrice && qty > 0;
+                          const lineTotal = hasPrice && qty > 0 ? food.priceInr! * qty : 0;
+
+                          return (
+                            <div
+                              key={food.id}
+                              data-pos-food-id={food.id}
+                              className={`pos-food-card is-addon ${isSelected ? 'is-selected' : ''} ${!hasPrice ? 'is-unconfigured' : ''}`}
+                            >
+                              <div className="pos-food-card-head">
+                                <div>
+                                  <div className="pos-food-name">
+                                    {food.name}{' '}
+                                    <span className="pos-addon-badge">Add-on</span>
+                                  </div>
+                                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                    {food.categoryName || food.categoryLabel}
+                                  </div>
+                                </div>
+                                {hasPrice ? (
+                                  <span className="pos-food-price">₹{food.priceInr}</span>
+                                ) : (
+                                  <span className="pos-food-unconfigured-badge">Price not configured</span>
+                                )}
+                              </div>
+
+                              {!hasPrice ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary compact"
+                                  disabled
+                                  aria-disabled="true"
+                                  style={{ width: '100%', fontSize: '0.74rem' }}
+                                >
+                                  <span>Price not configured</span>
+                                </button>
+                              ) : !isSelected ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary compact"
+                                  disabled={!hasAuthoritativePricing}
+                                  onClick={() => setFoodQuantity(food, 1)}
+                                  style={{ width: '100%', fontSize: '0.76rem' }}
+                                  aria-label={`Add ${food.name}`}
+                                >
+                                  <Plus size={13} />
+                                  <span>Add Extra · ₹{food.priceInr}</span>
+                                </button>
+                              ) : (
+                                <div className="pos-food-card-actions">
+                                  <div className="pos-stepper">
+                                    <button
+                                      type="button"
+                                      className="pos-stepper-btn"
+                                      aria-label={`Decrease quantity for ${food.name}`}
+                                      onClick={() => setFoodQuantity(food, qty - 1)}
+                                    >
+                                      <Minus size={12} />
+                                    </button>
+                                    <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '24px', textAlign: 'center' }}>
+                                      {qty}
+                                    </strong>
+                                    <button
+                                      type="button"
+                                      className="pos-stepper-btn"
+                                      aria-label={`Increase quantity for ${food.name}`}
+                                      disabled={qty >= 100}
+                                      onClick={() => setFoodQuantity(food, qty + 1)}
+                                    >
+                                      <Plus size={12} />
+                                    </button>
+                                  </div>
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-primary)' }}>
+                                      ₹{lineTotal}
+                                    </strong>
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger compact"
+                                      aria-label={`Remove ${food.name}`}
+                                      onClick={() => setFoodQuantity(food, 0)}
+                                      style={{ padding: '0.25rem 0.45rem' }}
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
         </section>
       </div>
 
@@ -1017,8 +1242,11 @@ export function PosBillBuilder({
                     {calculatedPricing.foodLines.map((line) => (
                       <tr key={line.foodItem.id}>
                         <td>
-                          <strong>{line.foodItem.name}</strong>
-                          <span className="pos-itemized-cat-sub">{line.foodItem.categoryLabel}</span>
+                          <strong>
+                            {line.foodItem.name}
+                            {line.foodItem.itemType === 'ADD_ON' ? ' [Add-on]' : ''}
+                          </strong>
+                          <span className="pos-itemized-cat-sub">{line.foodItem.categoryName || line.foodItem.categoryLabel}</span>
                         </td>
                         <td>{line.quantity}×</td>
                         <td>₹{line.unitPriceInr}</td>

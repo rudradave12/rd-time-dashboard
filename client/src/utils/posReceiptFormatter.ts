@@ -260,11 +260,11 @@ export function formatPosBillHtml(
     ` : ''}
 
     ${foodItems.length > 0 ? `
-    <div class="bold" style="font-size: 10px; margin-bottom: 2px;">FOOD &amp; BEVERAGES</div>
+    <div class="bold" style="font-size: 10px; margin-bottom: 2px;">FOOD &amp; ADD-ONS</div>
     ${foodItems.map((food) => `
       <div style="margin-bottom: 4px; border-bottom: 1px dotted #999; padding-bottom: 3px;">
         <div class="row bold">
-          <span>${escapeHtml(food.foodNameSnapshot)} (${escapeHtml(food.categoryLabelSnapshot)})</span>
+          <span>${escapeHtml(food.foodNameSnapshot)}${food.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} (${escapeHtml(food.categoryLabelSnapshot)})</span>
           <span>&#8377;${food.lineTotalInr}</span>
         </div>
         <div class="row subtext">
@@ -378,11 +378,11 @@ export function formatPosBillEscPos(
 
   if (foodItems.length > 0) {
     rawLines.push({ text: POS_DIVIDER });
-    rawLines.push({ text: asciiRow('FOOD / ITEM', 'AMT'), bold: true });
+    rawLines.push({ text: asciiRow('FOOD & ADD-ONS', 'AMT'), bold: true });
 
     for (const food of foodItems) {
       rawLines.push({
-        text: `${food.foodNameSnapshot}`,
+        text: `${food.foodNameSnapshot}${food.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''}`,
         bold: true,
       });
       rawLines.push({

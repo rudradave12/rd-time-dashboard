@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Edit3, Minus, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import {
-  POS_FOOD_MENU,
   POS_SETUPS,
   type PosBill,
   type PosBillCreateLineInput,
@@ -133,7 +132,7 @@ export function PosBillCorrectionModal({
     [pricingMatrix],
   );
   const catalog = setups.length > 0 ? setups : POS_SETUPS;
-  const foodCatalog = foodItems.length > 0 ? foodItems : [...POS_FOOD_MENU];
+  const foodCatalog = foodItems;
 
   const availableToAdd = useMemo(
     () => catalog.filter((s) => !lines.some((line) => line.setupId === s.id)),
@@ -600,7 +599,7 @@ export function PosBillCorrectionModal({
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <span className="booking-field-label">Food &amp; Beverages ({foodLines.length})</span>
+              <span className="booking-field-label">Food &amp; Add-ons ({foodLines.length})</span>
               {availableFoodToAdd.length > 0 && (
                 <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
                   <select
@@ -612,7 +611,7 @@ export function PosBillCorrectionModal({
                   >
                     {availableFoodToAdd.map((f) => (
                       <option key={f.id} value={f.id}>
-                        {f.name} ({f.categoryLabel} · ₹{f.priceInr})
+                        {f.name}{f.itemType === 'ADD_ON' ? ' [Add-on]' : ''} ({f.categoryName || f.categoryLabel} · ₹{f.priceInr})
                       </option>
                     ))}
                   </select>
@@ -629,11 +628,14 @@ export function PosBillCorrectionModal({
               const snap = sourceBill.foodItems?.find((sf) => sf.foodItemId === fl.foodItemId);
               const unitPrice = info?.priceInr ?? snap?.unitPriceSnapshotInr ?? 0;
               const foodName = info?.name ?? snap?.foodNameSnapshot ?? fl.foodItemId;
-              const catLabel = info?.categoryLabel ?? snap?.categoryLabelSnapshot ?? 'Food';
+              const catLabel = info?.categoryName ?? info?.categoryLabel ?? snap?.categoryLabelSnapshot ?? 'Menu';
+              const isAddOn = (info?.itemType ?? snap?.itemTypeSnapshot) === 'ADD_ON';
               return (
                 <div key={fl.foodItemId} className="pos-breakdown-group">
                   <div className="pos-breakdown-cat-row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <span>{foodName} · {catLabel} (@ ₹{unitPrice})</span>
+                    <span>
+                      {foodName}{isAddOn ? ' [Add-on]' : ''} · {catLabel} (@ ₹{unitPrice})
+                    </span>
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
                       <div className="pos-stepper">
                         <button

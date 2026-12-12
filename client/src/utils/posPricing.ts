@@ -1,7 +1,5 @@
 import {
   POS_EXTENSION_INCREMENT_MINUTES,
-  POS_FOOD_CATEGORY_LABELS,
-  POS_FOOD_MENU,
   POS_PRICING_RULES,
   POS_PRICING_VERSION,
   POS_SETUPS,
@@ -16,7 +14,6 @@ import {
   type PosBillPayment,
   type PosBillPaymentInput,
   type PosCategorySubtotal,
-  type PosFoodCategory,
   type PosFoodCategorySubtotal,
   type PosFoodItem,
   type PosPaymentCalculation,
@@ -33,12 +30,6 @@ const CATEGORY_ORDER: readonly PosSetupCategory[] = [
   '65_ps5',
   'pro_pc',
   'regular_pc',
-];
-
-const FOOD_CATEGORY_ORDER: readonly PosFoodCategory[] = [
-  'quick_bites',
-  'beverages',
-  'desserts',
 ];
 
 const IST_TIME_ZONE = 'Asia/Kolkata';
@@ -268,13 +259,21 @@ export interface CalculatedPosFoodLine {
 
 export function getPosFoodItem(
   foodItemId: string,
-  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+  foodCatalog: readonly PosFoodItem[] = [],
 ): PosFoodItem {
-  const item = foodCatalog.find((f) => f.id === foodItemId || f.code === foodItemId);
+  if (!foodCatalog || foodCatalog.length === 0) {
+    throw new PosPricingValidationError(
+      'Live POS food catalogue is unavailable or still loading. Wait for the menu to load before billing food items.',
+    );
+  }
+  const normalized = foodItemId.trim().toLowerCase();
+  const item = foodCatalog.find(
+    (f) => f.id.toLowerCase() === normalized || f.code.toLowerCase() === normalized,
+  );
   if (!item) {
     throw new PosPricingValidationError(`Unknown POS food item: "${foodItemId}".`);
   }
-  if (item.isActive === false) {
+  if (item.isActive === false || item.categoryIsActive === false) {
     throw new PosPricingValidationError(`POS food item "${item.name}" is inactive.`);
   }
   return item;
@@ -282,7 +281,7 @@ export function getPosFoodItem(
 
 export function calculatePosFoodLineCharge(
   input: PosBillFoodLineInput,
-  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+  foodCatalog: readonly PosFoodItem[] = [],
 ): CalculatedPosFoodLine {
   const foodItem = getPosFoodItem(input.foodItemId, foodCatalog);
   if (foodItem.priceInr === null || !Number.isSafeInteger(foodItem.priceInr) || foodItem.priceInr <= 0) {
@@ -305,23 +304,32 @@ export function calculatePosFoodLineCharge(
 export function calculateFoodCategorySubtotals(
   lines: readonly CalculatedPosFoodLine[],
 ): PosFoodCategorySubtotal[] {
-  const grouped = new Map<PosFoodCategory, PosFoodCategorySubtotal>();
+  const grouped = new Map<string, PosFoodCategorySubtotal>();
 
   for (const line of lines) {
-    const existing = grouped.get(line.foodItem.category);
-    const categoryLabel = line.foodItem.categoryLabel || POS_FOOD_CATEGORY_LABELS[line.foodItem.category];
+    const categoryId = line.foodItem.categoryId || line.foodItem.category;
+    const categoryLabel =
+      line.foodItem.categoryName
+      || line.foodItem.categoryLabel
+      || categoryId;
+    const categorySortOrder = line.foodItem.categorySortOrder ?? 999;
+    const existing = grouped.get(categoryId);
     if (!existing) {
-      grouped.set(line.foodItem.category, {
-        category: line.foodItem.category,
+      grouped.set(categoryId, {
+        categoryId,
+        category: categoryId,
         categoryLabel,
+        categorySortOrder,
         itemCount: 1,
         totalQuantity: line.quantity,
         subtotalInr: line.lineTotalInr,
       });
     } else {
-      grouped.set(line.foodItem.category, {
-        category: line.foodItem.category,
+      grouped.set(categoryId, {
+        categoryId,
+        category: categoryId,
         categoryLabel,
+        categorySortOrder: Math.min(existing.categorySortOrder ?? 999, categorySortOrder),
         itemCount: existing.itemCount + 1,
         totalQuantity: existing.totalQuantity + line.quantity,
         subtotalInr: existing.subtotalInr + line.lineTotalInr,
@@ -329,9 +337,11 @@ export function calculateFoodCategorySubtotals(
     }
   }
 
-  return FOOD_CATEGORY_ORDER
-    .map((category) => grouped.get(category))
-    .filter((entry): entry is PosFoodCategorySubtotal => entry !== undefined);
+  return Array.from(grouped.values()).sort(
+    (a, b) =>
+      (a.categorySortOrder ?? 999) - (b.categorySortOrder ?? 999)
+      || a.categoryLabel.localeCompare(b.categoryLabel),
+  );
 }
 
 export interface CalculatedPosBillPricing {
@@ -351,7 +361,7 @@ export function calculatePosBillPricing(
   rules: readonly PosPricingRule[] = POS_PRICING_RULES,
   setups: readonly PosSetup[] = POS_SETUPS,
   foodInputs: readonly PosBillFoodLineInput[] = [],
-  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+  foodCatalog: readonly PosFoodItem[] = [],
 ): CalculatedPosBillPricing {
   const safeSetupInputs = Array.isArray(inputs) ? inputs : [];
   const safeFoodInputs = Array.isArray(foodInputs) ? foodInputs : [];
@@ -692,7 +702,7 @@ export function calculatePosCorrectionReconciliation(params: {
     createdAtIso = new Date().toISOString(),
     rules = POS_PRICING_RULES,
     setups = POS_SETUPS,
-    foodCatalog = POS_FOOD_MENU,
+    foodCatalog = [],
   } = params;
 
   const correctedPricing = calculatePosBillPricing(
@@ -762,7 +772,7 @@ export function createPosBillSnapshot(
   nowIsoOrMs: string | number = Date.now(),
   rules: readonly PosPricingRule[] = POS_PRICING_RULES,
   setups: readonly PosSetup[] = POS_SETUPS,
-  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+  foodCatalog: readonly PosFoodItem[] = [],
 ): PosBillCreateResult {
   const nowMs = typeof nowIsoOrMs === 'number'
     ? (Number.isFinite(nowIsoOrMs) ? nowIsoOrMs : Date.now())
@@ -815,8 +825,10 @@ export function createPosBillSnapshot(
     billId,
     foodItemId: line.foodItem.id,
     foodNameSnapshot: line.foodItem.name,
-    categorySnapshot: line.foodItem.category,
-    categoryLabelSnapshot: line.foodItem.categoryLabel,
+    categorySnapshot: line.foodItem.categoryId || line.foodItem.category,
+    categoryLabelSnapshot: line.foodItem.categoryName || line.foodItem.categoryLabel,
+    categoryIdSnapshot: line.foodItem.categoryId || line.foodItem.category,
+    itemTypeSnapshot: line.foodItem.itemType ?? 'FOOD',
     unitPriceSnapshotInr: line.unitPriceInr,
     quantity: line.quantity,
     lineTotalInr: line.lineTotalInr,

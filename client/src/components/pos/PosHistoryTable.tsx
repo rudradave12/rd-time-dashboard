@@ -58,18 +58,6 @@ const SETUP_CATEGORY_SEARCH_TERMS = [
   '65-',
   'pc-',
   'pro-',
-  'quick bites',
-  'beverages',
-  'desserts',
-  'maggi',
-  'bhel',
-  'corn',
-  'kulhad',
-  'pasta',
-  'khakhra',
-  'coffee',
-  'cupcake',
-  'milkshake',
 ];
 
 export interface ResolvedPosSearchPatch {

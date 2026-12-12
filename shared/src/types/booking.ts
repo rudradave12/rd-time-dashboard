@@ -2,40 +2,27 @@ export type BookingStatus = 'SCHEDULED' | 'READY' | 'ACTIVE' | 'COMPLETED' | 'CA
 
 export type BookingPaymentStatus = 'PAID' | 'UNPAID';
 
-export type BookingFoodItemId =
-  | 'maggi'
-  | 'chinese_bhel'
-  | 'sweet_corn'
-  | 'kulhad_pizza'
-  | 'pasta'
-  | 'masala_khakhra'
-  | 'cold_coffee'
-  | 'hot_coffee'
-  | 'cupcake'
-  | 'milkshakes';
+export type BookingFoodItemId = string;
+
+export type BookingFoodItemType = 'FOOD' | 'ADD_ON';
 
 export interface BookingFoodMenuItem {
   readonly id: BookingFoodItemId;
   readonly name: string;
+  readonly categoryId?: string;
+  readonly categoryName?: string;
+  readonly categorySortOrder?: number;
+  readonly itemType?: BookingFoodItemType;
+  readonly sortOrder?: number;
 }
-
-export const ADVANCE_BOOKING_FOOD_MENU: readonly BookingFoodMenuItem[] = [
-  { id: 'maggi', name: 'Maggi' },
-  { id: 'chinese_bhel', name: 'Chinese Bhel' },
-  { id: 'sweet_corn', name: 'Sweet Corn' },
-  { id: 'kulhad_pizza', name: 'Kulhad Pizza' },
-  { id: 'pasta', name: 'Pasta' },
-  { id: 'masala_khakhra', name: 'Masala Khakhra' },
-  { id: 'cold_coffee', name: 'Cold Coffee' },
-  { id: 'hot_coffee', name: 'Hot Coffee' },
-  { id: 'cupcake', name: 'Cupcake' },
-  { id: 'milkshakes', name: 'Milkshakes' },
-] as const;
 
 export interface BookingFoodSelection {
   itemId: BookingFoodItemId;
   name: string;
   quantity: number;
+  categoryId?: string;
+  categoryName?: string;
+  itemType?: BookingFoodItemType;
 }
 
 export interface BookingStationItem {

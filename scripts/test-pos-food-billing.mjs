@@ -45,32 +45,26 @@ function loadTsModule(relPath) {
   return mod.exports;
 }
 
+import {
+  TEST_DYNAMIC_FOOD_CATEGORIES,
+  TEST_LIVE_DYNAMIC_FOOD_CATALOG,
+  makeUnpricedFoodCatalog,
+} from './fixtures/dynamicFoodCatalogFixture.mjs';
+
 const posBilling = loadTsModule('shared/src/types/posBilling.ts');
 const posPricing = loadTsModule('client/src/utils/posPricing.ts');
 const posApiMod = loadTsModule('client/src/services/posApi.ts');
 
-console.log('Running TDD verification: POS Food Menu catalog, billing math, unconfigured price rejection & SQL migration...');
+console.log('Running TDD verification: Dynamic POS Food & Add-ons catalog, billing math, unconfigured price rejection & SQL migration...');
 
-// 1. Catalog verification: 10 exact items, exact 3 categories, and unconfigured priceInr: null in production catalog
-assert.ok(Array.isArray(posBilling.POS_FOOD_MENU), 'POS_FOOD_MENU must be exported');
-assert.equal(posBilling.POS_FOOD_MENU.length, 10, 'Exactly 10 POS food menu items required');
-
-const expectedByCategory = {
-  quick_bites: ['Maggi', 'Chinese Bhel', 'Sweet Corn', 'Kulhad Pizza', 'Pasta', 'Masala Khakhra'],
-  beverages: ['Cold Coffee', 'Hot Coffee', 'Milkshakes'],
-  desserts: ['Cupcake'],
-};
-
-for (const [cat, expectedNames] of Object.entries(expectedByCategory)) {
-  const actualNames = posBilling.POS_FOOD_MENU.filter((i) => i.category === cat).map((i) => i.name);
-  assert.deepEqual(actualNames, expectedNames, `Food category ${cat} items mismatch`);
-}
-
-for (const item of posBilling.POS_FOOD_MENU) {
-  assert.equal(item.priceInr, null, `Production default priceInr for ${item.name} MUST be null (never invented)`);
-}
+// 1. Dynamic catalog verification: zero hardcoded POS_FOOD_MENU fallback + live 5 categories / 19 items (16 FOOD + 3 ADD_ON)
+assert.equal(posBilling.POS_FOOD_MENU, undefined, 'Production shared module must not ship hardcoded POS_FOOD_MENU');
+assert.equal(TEST_DYNAMIC_FOOD_CATEGORIES.length, 5);
+assert.equal(TEST_LIVE_DYNAMIC_FOOD_CATALOG.length, 19);
+assert.equal(TEST_LIVE_DYNAMIC_FOOD_CATALOG.filter((i) => i.itemType === 'ADD_ON').length, 3);
 
 // 2. Unconfigured items must fail pure billing calculation & API creation
+const UNCONFIGURED_CATALOG = makeUnpricedFoodCatalog();
 assert.throws(
   () => {
     posPricing.calculatePosBillPricing(
@@ -78,42 +72,41 @@ assert.throws(
       posBilling.POS_PRICING_RULES,
       posBilling.POS_SETUPS,
       [{ foodItemId: 'maggi', quantity: 2 }],
-      posBilling.POS_FOOD_MENU,
+      UNCONFIGURED_CATALOG,
     );
   },
   (err) => err instanceof Error && /not configured/i.test(err.message),
   'Submitting unconfigured price food item must throw explicit Price not configured error',
 );
 
-// 3. Test-only isolated fixture prices verify Food-only, Setup-only, Combined billing + integer math
-const TEST_FIXTURE_FOOD_CATALOG = posBilling.POS_FOOD_MENU.map((item) => ({
+// 3. Test-only isolated fixture catalog verifies Food-only, Add-ons, Setup-only, Combined billing + integer math
+const TEST_FIXTURE_FOOD_CATALOG = TEST_LIVE_DYNAMIC_FOOD_CATALOG.map((item) => ({
   ...item,
   priceInr:
-    item.id === 'maggi' ? 60 :
-    item.id === 'cold_coffee' ? 90 :
-    item.id === 'cupcake' ? 40 :
-    item.id === 'pasta' ? 120 :
-    null,
+    item.id === 'sweet_corn'
+      ? null
+      : item.priceInr,
 }));
 
-// Food-only bill (zero setups!)
+// Food-only + Add-on bill (zero setups!)
 const foodOnlyPricing = posPricing.calculatePosBillPricing(
   [],
   posBilling.POS_PRICING_RULES,
   posBilling.POS_SETUPS,
   [
-    { foodItemId: 'maggi', quantity: 2 },       // 120
-    { foodItemId: 'cold_coffee', quantity: 1 }, // 90
+    { foodItemId: 'maggi', quantity: 2 },       // 160
+    { foodItemId: 'cold_coffee', quantity: 1 }, // 80
+    { foodItemId: 'butter', quantity: 1 },      // 30 (ADD_ON)
   ],
   TEST_FIXTURE_FOOD_CATALOG,
 );
 assert.equal(foodOnlyPricing.lines.length, 0);
-assert.equal(foodOnlyPricing.foodLines.length, 2);
+assert.equal(foodOnlyPricing.foodLines.length, 3);
 assert.equal(foodOnlyPricing.initialSubtotalInr, 0);
 assert.equal(foodOnlyPricing.extensionSubtotalInr, 0);
 assert.equal(foodOnlyPricing.setupSubtotalInr, 0);
-assert.equal(foodOnlyPricing.foodSubtotalInr, 210);
-assert.equal(foodOnlyPricing.totalAmountInr, 210);
+assert.equal(foodOnlyPricing.foodSubtotalInr, 270);
+assert.equal(foodOnlyPricing.totalAmountInr, 270);
 
 // Combined setup + food bill
 const combinedPricing = posPricing.calculatePosBillPricing(
@@ -121,14 +114,14 @@ const combinedPricing = posPricing.calculatePosBillPricing(
   posBilling.POS_PRICING_RULES,
   posBilling.POS_SETUPS,
   [
-    { foodItemId: 'pasta', quantity: 1 },   // 120
-    { foodItemId: 'cupcake', quantity: 2 }, // 80
+    { foodItemId: 'cheese_toast', quantity: 1 }, // 110
+    { foodItemId: 'crush_cheese', quantity: 1 }, // 30
   ],
   TEST_FIXTURE_FOOD_CATALOG,
 );
 assert.equal(combinedPricing.setupSubtotalInr, 340);
-assert.equal(combinedPricing.foodSubtotalInr, 200);
-assert.equal(combinedPricing.totalAmountInr, 540);
+assert.equal(combinedPricing.foodSubtotalInr, 140);
+assert.equal(combinedPricing.totalAmountInr, 480);
 assert.equal(combinedPricing.foodCategorySubtotals.length, 2);
 
 // Unconfigured item mixed with configured item still rejected
@@ -153,8 +146,8 @@ const foodSnapshot = posPricing.createPosBillSnapshot(
     customerName: 'Cafe Guest',
     lines: [],
     foodLines: [
-      { foodItemId: 'maggi', quantity: 2 },
-      { foodItemId: 'cupcake', quantity: 1 },
+      { foodItemId: 'maggi', quantity: 2 },  // 160
+      { foodItemId: 'butter', quantity: 1 }, // 30
     ],
     payment: { mode: 'FULL_UPI' },
   },
@@ -164,11 +157,12 @@ const foodSnapshot = posPricing.createPosBillSnapshot(
   TEST_FIXTURE_FOOD_CATALOG,
 );
 assert.equal(foodSnapshot.bill.setupSubtotalInr, 0);
-assert.equal(foodSnapshot.bill.foodSubtotalInr, 160);
-assert.equal(foodSnapshot.bill.totalAmountInr, 160);
-assert.equal(foodSnapshot.bill.upiAmountInr, 160);
+assert.equal(foodSnapshot.bill.foodSubtotalInr, 190);
+assert.equal(foodSnapshot.bill.totalAmountInr, 190);
+assert.equal(foodSnapshot.bill.upiAmountInr, 190);
 assert.equal(foodSnapshot.bill.items.length, 0);
 assert.equal(foodSnapshot.bill.foodItems?.length, 2);
+assert.equal(foodSnapshot.bill.foodItems?.[1]?.itemTypeSnapshot, 'ADD_ON');
 
 // Empty bill (neither setup nor food) rejected
 assert.throws(() =>
@@ -178,11 +172,23 @@ assert.throws(() =>
 // Client API rejects unconfigured price food item before hitting RPC
 const { createInMemoryPosOfflineStore } = loadTsModule('client/src/services/posOfflineStore.ts');
 const storage = createInMemoryPosOfflineStore();
-let rpcCalled = false;
+let createRpcCalled = false;
 const api = posApiMod.createPosApi({
   getAuthToken: async () => 'valid-staff-token',
-  invokeRpc: async () => {
-    rpcCalled = true;
+  invokeRpc: async (fnName) => {
+    if (fnName === 'rd_pos_get_pricing_rules') {
+      return {
+        data: {
+          pricingVersion: 'test-unpriced-v1',
+          setups: [],
+          rules: [],
+          foodCategories: TEST_DYNAMIC_FOOD_CATEGORIES,
+          foodItems: UNCONFIGURED_CATALOG,
+        },
+        error: null,
+      };
+    }
+    createRpcCalled = true;
     return { data: null, error: null };
   },
   isOnline: () => true,
@@ -199,7 +205,7 @@ await assert.rejects(
     }),
   (err) => err instanceof Error && /not configured/i.test(err.message),
 );
-assert.equal(rpcCalled, false, 'Unconfigured food item must fail fast before creating bill');
+assert.equal(createRpcCalled, false, 'Unconfigured food item must fail fast before creating bill');
 
 // 4. SQL migration static contract verification (null prices in seed, RLS, immutable triggers, constraints, grants)
 const foodMigrationPath = path.resolve(ROOT, 'supabase/migrations/20261212120000_rd_pos_food_menu_and_billing.sql');
@@ -226,8 +232,8 @@ const combinedSnapshot = posPricing.createPosBillSnapshot(
     billNumber: 'RD-00902',
     customerName: 'Aarav',
     lines: [{ setupId: '50-A', playerCount: 2, initialHours: 1, extensionCount: 0 }], // 220
-    foodLines: [{ foodItemId: 'maggi', quantity: 2 }], // 120
-    payment: { mode: 'PARTIAL_CASH_UPI', manualCashAmountInr: 100 }, // 100 cash + 240 upi
+    foodLines: [{ foodItemId: 'maggi', quantity: 2 }], // 160
+    payment: { mode: 'PARTIAL_CASH_UPI', manualCashAmountInr: 100 }, // 100 cash + 280 upi
   },
   '2026-12-12T10:45:00Z',
   posBilling.POS_PRICING_RULES,
@@ -240,13 +246,14 @@ const foodOnlyTicket = posReceipt.formatPosBillReceipt(foodSnapshot.bill, {
   printedAtIso: '2026-12-12T11:00:00Z',
 });
 assert.ok(foodOnlyTicket.html.includes('Maggi'), 'Food-only HTML receipt must print Maggi');
+assert.ok(foodOnlyTicket.html.includes('Butter') && foodOnlyTicket.html.includes('[Add-on]'), 'Add-on tag must appear cleanly on receipt');
 assert.ok(foodOnlyTicket.html.includes('Food Subtotal'), 'Food-only HTML receipt must print Food Subtotal');
 assert.ok(!foodOnlyTicket.html.includes('SETUPS &amp; BILL DETAILS'), 'Food-only receipt must omit gaming setups block');
 assert.ok(foodOnlyTicket.lines.every((l) => l.text.length <= 32), 'Food-only ESC/POS lines must wrap <= 32 cols');
 const foodOnlyEscPosText = foodOnlyTicket.lines.map((l) => l.text).join('\n');
 assert.match(foodOnlyEscPosText, /Maggi/i);
-assert.match(foodOnlyEscPosText, /2x\s*Rs\.60|2\s*x\s*60/i);
-assert.match(foodOnlyEscPosText, /FOOD\s+SUBTOTAL.*Rs\.160/i);
+assert.match(foodOnlyEscPosText, /2x\s*Rs\.80|2\s*x\s*80/i);
+assert.match(foodOnlyEscPosText, /FOOD\s+SUBTOTAL.*Rs\.190/i);
 assert.doesNotMatch(foodOnlyEscPosText, /SETUP.*DURATION|TIME OVER|BONUS/i);
 
 const combinedTicket = posReceipt.formatPosBillReceipt(combinedSnapshot.bill, {
@@ -256,8 +263,8 @@ const combinedTicket = posReceipt.formatPosBillReceipt(combinedSnapshot.bill, {
 const combinedEscPosText = combinedTicket.lines.map((l) => l.text).join('\n');
 assert.match(combinedEscPosText, /\*\*\* REPRINT \*\*\*/);
 assert.match(combinedEscPosText, /SETUP SUBTOTAL.*Rs\.220/i);
-assert.match(combinedEscPosText, /FOOD SUBTOTAL.*Rs\.120/i);
-assert.match(combinedEscPosText, /TOTAL BILL.*Rs\.340/i);
+assert.match(combinedEscPosText, /FOOD SUBTOTAL.*Rs\.160/i);
+assert.match(combinedEscPosText, /TOTAL BILL.*Rs\.380/i);
 assert.ok(combinedTicket.lines.every((l) => l.text.length <= 32), 'Combined ESC/POS lines must wrap <= 32 cols');
 
 // 6. Export verification with food bills (food excluded from setupRevenue, reconciled with category/daily/cash/upi)
@@ -268,23 +275,23 @@ const foodFinFixture = {
   startDate: '2026-12-12',
   endDate: '2026-12-12',
   billCount: 2,
-  totalBilledSalesInr: 500, // 220 setup + 280 food
+  totalBilledSalesInr: 570, // 220 setup + 350 food (190 + 160)
   totalSetupSalesInr: 220,
-  totalFoodSalesInr: 280,
+  totalFoodSalesInr: 350,
   totalCashInr: 100,
-  totalUpiInr: 400,
-  totalReceivedInr: 500,
+  totalUpiInr: 470,
+  totalReceivedInr: 570,
   paymentBreakdown: {
     fullCashCount: 0,
     fullCashTotalInr: 0,
     fullUpiCount: 1,
-    fullUpiTotalInr: 160,
+    fullUpiTotalInr: 190,
     partialSplitCount: 1,
     partialCashInr: 100,
-    partialUpiInr: 240,
-    partialTotalInr: 340,
+    partialUpiInr: 280,
+    partialTotalInr: 380,
     ledgerCashInr: 100,
-    ledgerUpiInr: 400,
+    ledgerUpiInr: 470,
   },
   setupRevenue: [
     {
@@ -303,16 +310,16 @@ const foodFinFixture = {
     },
   ],
   foodRevenue: [
-    { foodItemId: 'maggi', foodName: 'Maggi', category: 'quick_bites', categoryLabel: 'Quick Bites', billCount: 2, totalQuantity: 4, totalRevenueInr: 240 },
-    { foodItemId: 'cupcake', foodName: 'Cupcake', category: 'desserts', categoryLabel: 'Desserts', billCount: 1, totalQuantity: 1, totalRevenueInr: 40 },
+    { foodItemId: 'maggi', foodName: 'Maggi', categoryId: 'noodles', category: 'noodles', categoryLabel: 'Noodles', itemType: 'FOOD', billCount: 2, totalQuantity: 4, totalRevenueInr: 320 },
+    { foodItemId: 'butter', foodName: 'Butter', categoryId: 'extra_add_ons', category: 'extra_add_ons', categoryLabel: 'Extra Add-ons', itemType: 'ADD_ON', billCount: 1, totalQuantity: 1, totalRevenueInr: 30 },
   ],
   categoryRevenue: [
-    { category: '50_ps5', categoryLabel: '50-inch PS5', billCount: 1, totalRevenueInr: 220 },
-    { category: 'quick_bites', categoryLabel: 'Quick Bites', billCount: 2, totalRevenueInr: 240 },
-    { category: 'desserts', categoryLabel: 'Desserts', billCount: 1, totalRevenueInr: 40 },
+    { category: '50_ps5', categoryLabel: '50-inch PS5', categorySortOrder: 2, billCount: 1, totalRevenueInr: 220 },
+    { category: 'noodles', categoryLabel: 'Noodles', categorySortOrder: 103, billCount: 2, totalRevenueInr: 320 },
+    { category: 'extra_add_ons', categoryLabel: 'Extra Add-ons', categorySortOrder: 105, billCount: 1, totalRevenueInr: 30 },
   ],
   dailyBreakdown: [
-    { businessDate: '2026-12-12', billCount: 2, totalBilledSalesInr: 500, totalSetupSalesInr: 220, totalFoodSalesInr: 280, totalCashInr: 100, totalUpiInr: 400, totalReceivedInr: 500 },
+    { businessDate: '2026-12-12', billCount: 2, totalBilledSalesInr: 570, totalSetupSalesInr: 220, totalFoodSalesInr: 350, totalCashInr: 100, totalUpiInr: 470, totalReceivedInr: 570 },
   ],
 };
 

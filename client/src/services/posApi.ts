@@ -1,5 +1,4 @@
 import {
-  POS_FOOD_MENU,
   POS_PRICING_VERSION,
   type PosBill,
   type PosBillCorrectInput,
@@ -7,12 +6,18 @@ import {
   type PosBillCreateResult,
   type PosBillDeleteInput,
   type PosBillDeleteResult,
+  type PosBillFoodItem,
   type PosBillHistoryFilter,
   type PosBillSummary,
   type PosBillsListResponse,
+  type PosCategoryRevenueRow,
   type PosFinancialsFilter,
   type PosFinancialsReport,
+  type PosFoodCategoryRecord,
+  type PosFoodCategorySubtotal,
   type PosFoodItem,
+  type PosFoodItemType,
+  type PosFoodRevenueRow,
   type PosPendingOperation,
   type PosPricingMatrixEntry,
   type PosPricingMatrixResponse,
@@ -274,6 +279,79 @@ function normalizePosSummary(raw: JsonRecord, items: readonly PosBill[]): PosBil
   };
 }
 
+function normalizePosFoodCategoryRecord(raw: unknown): PosFoodCategoryRecord {
+  const rec = asRecord(raw);
+  const id = String(rec.id ?? '').trim();
+  return {
+    id,
+    name: String(rec.name ?? id),
+    sortOrder: Number.isFinite(Number(rec.sortOrder)) ? Math.trunc(Number(rec.sortOrder)) : 0,
+    isActive: typeof rec.isActive === 'boolean' ? rec.isActive : true,
+  };
+}
+
+function normalizePosFoodCatalogItem(raw: unknown): PosFoodItem {
+  const rec = asRecord(raw);
+  const categoryId = String(rec.categoryId ?? rec.category_id ?? rec.category ?? '').trim();
+  const categoryName = String(rec.categoryName ?? rec.categoryLabel ?? rec.category_label ?? categoryId);
+  const rawType = String(rec.itemType ?? rec.item_type ?? 'FOOD').trim().toUpperCase();
+  const itemType: PosFoodItemType = rawType === 'ADD_ON' ? 'ADD_ON' : 'FOOD';
+  const rawPrice = rec.priceInr ?? rec.price_inr;
+  const parsedPrice = rawPrice !== null && rawPrice !== undefined && rawPrice !== '' ? Number(rawPrice) : NaN;
+  const priceInr = Number.isFinite(parsedPrice) && parsedPrice > 0 ? Math.trunc(parsedPrice) : null;
+
+  return {
+    id: String(rec.id ?? '').trim().toLowerCase(),
+    code: String(rec.code ?? String(rec.id ?? '').toUpperCase()),
+    name: String(rec.name ?? rec.display_name ?? ''),
+    category: categoryId,
+    categoryLabel: categoryName,
+    categoryId,
+    categoryName,
+    categorySortOrder: rec.categorySortOrder !== undefined ? Math.trunc(Number(rec.categorySortOrder) || 0) : undefined,
+    categoryIsActive: typeof rec.categoryIsActive === 'boolean' ? rec.categoryIsActive : undefined,
+    itemType,
+    priceInr,
+    sortOrder: Number.isFinite(Number(rec.sortOrder ?? rec.sort_order)) ? Math.trunc(Number(rec.sortOrder ?? rec.sort_order)) : 0,
+    isActive: typeof rec.isActive === 'boolean' ? rec.isActive : true,
+  };
+}
+
+function normalizePosBillFoodItem(raw: unknown): PosBillFoodItem {
+  const rec = asRecord(raw);
+  const categoryIdSnapshot = String(rec.categoryIdSnapshot ?? rec.category_id_snapshot ?? rec.categorySnapshot ?? '').trim();
+  const rawType = String(rec.itemTypeSnapshot ?? rec.item_type_snapshot ?? 'FOOD').trim().toUpperCase();
+  return {
+    id: String(rec.id ?? ''),
+    billId: String(rec.billId ?? rec.bill_id ?? ''),
+    foodItemId: String(rec.foodItemId ?? rec.food_item_id ?? '').trim().toLowerCase(),
+    foodNameSnapshot: String(rec.foodNameSnapshot ?? rec.food_name_snapshot ?? ''),
+    categorySnapshot: String(rec.categorySnapshot ?? categoryIdSnapshot),
+    categoryLabelSnapshot: String(rec.categoryLabelSnapshot ?? rec.category_label_snapshot ?? categoryIdSnapshot),
+    categoryIdSnapshot,
+    itemTypeSnapshot: rawType === 'ADD_ON' ? 'ADD_ON' : 'FOOD',
+    unitPriceSnapshotInr: Math.trunc(Number(rec.unitPriceSnapshotInr ?? rec.unit_price_snapshot_inr ?? 0) || 0),
+    quantity: Math.max(1, Math.trunc(Number(rec.quantity ?? 1) || 1)),
+    lineTotalInr: Math.trunc(Number(rec.lineTotalInr ?? rec.line_total_inr ?? 0) || 0),
+    sortOrder: Math.trunc(Number(rec.sortOrder ?? rec.sort_order ?? 0) || 0),
+    createdAtIso: String(rec.createdAtIso ?? rec.created_at ?? ''),
+  };
+}
+
+function normalizePosFoodCategorySubtotal(raw: unknown): PosFoodCategorySubtotal {
+  const rec = asRecord(raw);
+  const categoryId = String(rec.categoryId ?? rec.category ?? '').trim();
+  return {
+    categoryId,
+    category: String(rec.category ?? categoryId),
+    categoryLabel: String(rec.categoryLabel ?? categoryId),
+    categorySortOrder: rec.categorySortOrder !== undefined ? Math.trunc(Number(rec.categorySortOrder) || 0) : undefined,
+    itemCount: Math.trunc(Number(rec.itemCount ?? 0) || 0),
+    totalQuantity: Math.trunc(Number(rec.totalQuantity ?? 0) || 0),
+    subtotalInr: Math.trunc(Number(rec.subtotalInr ?? 0) || 0),
+  };
+}
+
 function normalizePosBill(raw: unknown): PosBill {
   const rec = asRecord(raw);
   if (typeof rec.id !== 'string' || typeof rec.billNumber !== 'string') {
@@ -287,7 +365,12 @@ function normalizePosBill(raw: unknown): PosBill {
   const upiAmountInr = Number(bill.upiAmountInr ?? 0);
   const initialSubtotalInr = Number(bill.initialSubtotalInr ?? 0);
   const extensionSubtotalInr = Number(bill.extensionSubtotalInr ?? 0);
-  const foodItems = Array.isArray(bill.foodItems) ? bill.foodItems : [];
+  const foodItems = Array.isArray(bill.foodItems)
+    ? bill.foodItems.map(normalizePosBillFoodItem)
+    : [];
+  const foodCategorySubtotals = Array.isArray(bill.foodCategorySubtotals)
+    ? bill.foodCategorySubtotals.map(normalizePosFoodCategorySubtotal)
+    : [];
   const foodSubtotalInr = bill.foodSubtotalInr !== undefined
     ? Number(bill.foodSubtotalInr)
     : foodItems.reduce((sum, f) => sum + Number(f.lineTotalInr ?? 0), 0);
@@ -310,7 +393,7 @@ function normalizePosBill(raw: unknown): PosBill {
     items: Array.isArray(bill.items) ? bill.items : [],
     foodItems,
     categorySubtotals: Array.isArray(bill.categorySubtotals) ? bill.categorySubtotals : [],
-    foodCategorySubtotals: Array.isArray(bill.foodCategorySubtotals) ? bill.foodCategorySubtotals : [],
+    foodCategorySubtotals,
     payments: Array.isArray(bill.payments) ? bill.payments : [],
     corrections: Array.isArray(bill.corrections) ? bill.corrections : [],
   };
@@ -429,7 +512,7 @@ function filterCachedBills(
 
 function buildCreateBillPayload(
   input: PosBillCreateInput,
-  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+  foodCatalog: readonly PosFoodItem[] = [],
 ): JsonRecord {
   const setupLines = input.lines ?? [];
   const foodLines = input.foodLines ?? [];
@@ -466,7 +549,7 @@ function buildCreateBillPayload(
 
 function buildCorrectBillPayload(
   input: PosBillCorrectInput,
-  foodCatalog: readonly PosFoodItem[] = POS_FOOD_MENU,
+  foodCatalog: readonly PosFoodItem[] = [],
 ): JsonRecord {
   const billId = input.billId?.trim();
   if (!billId) {
@@ -582,17 +665,39 @@ export function createPosApi(deps: PosApiDeps) {
       const previousCached = await deps.storage.readPricingMatrix();
       const data = await callRpc<unknown>('rd_pos_get_pricing_rules');
       const rec = asRecord(data);
+      const rawFoodCategories = Array.isArray(rec.foodCategories) ? rec.foodCategories : [];
+      const rawFoodItems = Array.isArray(rec.foodItems) ? rec.foodItems : [];
+      const foodItems = rawFoodItems.map(normalizePosFoodCatalogItem);
+      const foodCategories: PosFoodCategoryRecord[] = rawFoodCategories.length > 0
+        ? rawFoodCategories.map(normalizePosFoodCategoryRecord)
+        : Array.from(
+            new Map(
+              foodItems.map((item) => [
+                item.categoryId,
+                {
+                  id: item.categoryId,
+                  name: item.categoryName || item.categoryLabel,
+                  sortOrder: item.categorySortOrder ?? 0,
+                  isActive: true,
+                },
+              ]),
+            ).values(),
+          );
       const matrix: PosPricingMatrixResponse = {
         pricingVersion: String(rec.pricingVersion || POS_PRICING_VERSION),
+        foodCatalogVersion: typeof rec.foodCatalogVersion === 'string' ? rec.foodCatalogVersion : undefined,
         setups: (Array.isArray(rec.setups) ? rec.setups : []) as PosSetupCatalogEntry[],
         rules: (Array.isArray(rec.rules) ? rec.rules : []) as PosPricingMatrixEntry[],
-        foodItems: (Array.isArray(rec.foodItems) ? rec.foodItems : POS_FOOD_MENU) as PosFoodItem[],
+        foodCategories,
+        foodItems,
       };
 
       const rulesChanged =
         !previousCached
         || previousCached.pricingVersion !== matrix.pricingVersion
+        || previousCached.foodCatalogVersion !== matrix.foodCatalogVersion
         || JSON.stringify(previousCached.rules) !== JSON.stringify(matrix.rules)
+        || JSON.stringify(previousCached.foodCategories ?? []) !== JSON.stringify(matrix.foodCategories ?? [])
         || JSON.stringify(previousCached.foodItems ?? []) !== JSON.stringify(matrix.foodItems ?? []);
 
       if (rulesChanged) {
@@ -615,11 +720,23 @@ export function createPosApi(deps: PosApiDeps) {
     if (cached?.foodItems && cached.foodItems.length > 0) {
       return cached.foodItems;
     }
-    return POS_FOOD_MENU;
+    if (!deps.isOnline()) {
+      throw new PosApiError(
+        'Live POS food catalogue is unavailable offline. Reconnect to load the latest food menu.',
+        {
+          code: 'NETWORK_ERROR',
+          isNetworkError: true,
+        },
+      );
+    }
+    const fresh = await fetchPosPricingRules({ forceRefresh: false });
+    return fresh.foodItems ?? [];
   }
 
   async function createPosBill(input: PosBillCreateInput): Promise<PosCreateBillSubmissionResult> {
-    const foodCatalog = await resolveActiveFoodCatalog();
+    const foodCatalog = (input.foodLines?.length ?? 0) > 0
+      ? await resolveActiveFoodCatalog()
+      : [];
     const payload = buildCreateBillPayload(input, foodCatalog);
     const mutationId = input.mutationId?.trim() || genId('posmut');
     const nowIso = getNowIso();
@@ -684,7 +801,9 @@ export function createPosApi(deps: PosApiDeps) {
   }
 
   async function correctPosBill(input: PosBillCorrectInput): Promise<PosBill> {
-    const foodCatalog = await resolveActiveFoodCatalog();
+    const foodCatalog = (input.foodLines?.length ?? 0) > 0
+      ? await resolveActiveFoodCatalog()
+      : [];
     const payload = buildCorrectBillPayload(input, foodCatalog);
     const mutationId = input.mutationId?.trim() || genId('poscorr');
     const nowIso = getNowIso();
@@ -1044,7 +1163,36 @@ export function createPosApi(deps: PosApiDeps) {
           endDate: filter.endDate ?? null,
         },
       });
-      const report = raw as PosFinancialsReport;
+      const rawReport = raw as PosFinancialsReport;
+      const report: PosFinancialsReport = {
+        ...rawReport,
+        foodRevenue: Array.isArray(rawReport.foodRevenue)
+          ? rawReport.foodRevenue.map((row): PosFoodRevenueRow => {
+              const rowRec = asRecord(row);
+              const categoryId = String(rowRec.categoryId ?? rowRec.category ?? '').trim();
+              const itemType: PosFoodItemType =
+                String(rowRec.itemType ?? 'FOOD').trim().toUpperCase() === 'ADD_ON' ? 'ADD_ON' : 'FOOD';
+              return {
+                ...row,
+                categoryId,
+                category: String(rowRec.category ?? categoryId),
+                categoryLabel: String(rowRec.categoryLabel ?? rowRec.categoryName ?? categoryId),
+                itemType,
+              };
+            })
+          : [],
+        categoryRevenue: Array.isArray(rawReport.categoryRevenue)
+          ? rawReport.categoryRevenue.map((cat): PosCategoryRevenueRow => {
+              const catRec = asRecord(cat);
+              return {
+                ...cat,
+                categorySortOrder: catRec.categorySortOrder !== undefined
+                  ? Math.trunc(Number(catRec.categorySortOrder) || 0)
+                  : undefined,
+              };
+            })
+          : [],
+      };
       const nowIso = getNowIso();
       await deps.storage.cacheFinancialsSnapshot(cacheKey, report);
       await deps.storage.setMetadata('lastSyncedAtIso', nowIso);

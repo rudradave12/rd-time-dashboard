@@ -138,6 +138,47 @@
   top: 1rem;
 }
 
+.session-food-search-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.session-food-search-icon {
+  position: absolute;
+  left: 0.75rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.session-food-search-input {
+  padding-left: 2.15rem !important;
+  min-height: 40px;
+}
+
+.session-addons-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+}
+
+.session-addons-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.session-food-card.is-addon {
+  border-style: dashed;
+}
+
 .session-food-category-tabs {
   display: flex;
   flex-wrap: wrap;

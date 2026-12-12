@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as sharedPkg from '@rd-dashboard/shared';
 import {
-  SESSION_FOOD_MENU,
-} from '@rd-dashboard/shared';
+  TEST_LIVE_DYNAMIC_FOOD_CATALOG,
+  makeUnpricedFoodCatalog,
+} from './fixtures/dynamicFoodCatalogFixture.mjs';
 import {
   calculateAuthoritativePlayedSeconds,
   calculateSessionFinalBillPreview,
@@ -58,22 +60,9 @@ console.log('\n=================================================================
 console.log('  RD TIME DASHBOARD — SESSION FOOD, CONSOLIDATION & BILLING TESTS');
 console.log('====================================================================\n');
 
-// Test-only isolated price fixtures (never shipped as production prices)
-const TEST_PRICED_CATALOG = SESSION_FOOD_MENU.map((item) => {
-  const prices = {
-    maggi: 60,
-    chinese_bhel: 90,
-    sweet_corn: 70,
-    kulhad_pizza: 140,
-    pasta: 120,
-    masala_khakhra: 50,
-    cold_coffee: 80,
-    hot_coffee: 50,
-    milkshakes: 110,
-    cupcake: 40,
-  };
-  return { ...item, priceInr: prices[item.id] ?? null };
-});
+// Test-only isolated dynamic food catalogs mirroring the 5 categories & 19 live items (16 FOOD + 3 ADD_ON)
+const TEST_UNPRICED_CATALOG = makeUnpricedFoodCatalog();
+const TEST_PRICED_CATALOG = TEST_LIVE_DYNAMIC_FOOD_CATALOG;
 
 // --- 1. Routing & Food Selection Validation -----------------------------------
 console.log('--- 1. Routing, Catalog Unconfigured Default & Food Order Validation ---');
@@ -90,9 +79,10 @@ runTest('Routing accepts /sessions/:id/food and /session-food while keeping inva
   assert.ok(appSrc.includes("target === 'session-food'"));
 });
 
-runTest('Default shared catalog keeps all 10 approved food items unconfigured (priceInr: null) without inventing prices', () => {
-  assert.equal(SESSION_FOOD_MENU.length, 10);
-  for (const item of SESSION_FOOD_MENU) {
+runTest('Shared package removes hardcoded SESSION_FOOD_MENU and live fixture unpriced default keeps all 19 items unconfigured', () => {
+  assert.equal(sharedPkg.SESSION_FOOD_MENU, undefined, 'Production shared package must not export hardcoded SESSION_FOOD_MENU');
+  assert.equal(TEST_UNPRICED_CATALOG.length, 19);
+  for (const item of TEST_UNPRICED_CATALOG) {
     assert.equal(item.priceInr, null, `${item.name} must remain unconfigured (null) until owner supplies prices`);
   }
 });
@@ -101,22 +91,22 @@ runTest('validateSessionFoodSaveItems deduplicates repeated entries, validates q
   const clean = validateSessionFoodSaveItems([
     { foodItemId: 'maggi', quantity: 1 },
     { foodItemId: 'MAGGI', quantity: 2 },
-    { foodItemId: 'pasta', quantity: 1 },
-  ]);
+    { foodItemId: 'butter', quantity: 1 },
+  ], TEST_PRICED_CATALOG);
   assert.deepEqual(clean, [
     { foodItemId: 'maggi', quantity: 3 },
-    { foodItemId: 'pasta', quantity: 1 },
+    { foodItemId: 'butter', quantity: 1 },
   ]);
 
-  assert.throws(() => validateSessionFoodSaveItems([{ foodItemId: 'burger', quantity: 1 }]), SessionBillingValidationError);
-  assert.throws(() => validateSessionFoodSaveItems([{ foodItemId: 'maggi', quantity: 0 }]), SessionBillingValidationError);
-  assert.throws(() => validateSessionFoodSaveItems([{ foodItemId: 'maggi', quantity: 1.5 }]), SessionBillingValidationError);
+  assert.throws(() => validateSessionFoodSaveItems([{ foodItemId: 'burger', quantity: 1 }], TEST_PRICED_CATALOG), SessionBillingValidationError);
+  assert.throws(() => validateSessionFoodSaveItems([{ foodItemId: 'maggi', quantity: 0 }], TEST_PRICED_CATALOG), SessionBillingValidationError);
+  assert.throws(() => validateSessionFoodSaveItems([{ foodItemId: 'maggi', quantity: 1.5 }], TEST_PRICED_CATALOG), SessionBillingValidationError);
 
   const inactiveCatalog = TEST_PRICED_CATALOG.map((item) =>
-    item.id === 'cupcake' ? { ...item, isActive: false } : item,
+    item.id === 'butter' ? { ...item, isActive: false } : item,
   );
   assert.throws(
-    () => validateSessionFoodSaveItems([{ foodItemId: 'cupcake', quantity: 1 }], inactiveCatalog),
+    () => validateSessionFoodSaveItems([{ foodItemId: 'butter', quantity: 1 }], inactiveCatalog),
     /inactive/i,
   );
 });
@@ -135,8 +125,10 @@ runTest('Consolidates booking food + session food across same/different items ac
       sessionId: 'ses_1',
       foodItemId: 'maggi',
       foodName: 'Maggi',
-      category: 'quick_bites',
-      categoryLabel: 'Quick Bites',
+      category: 'noodles',
+      categoryLabel: 'Noodles',
+      categoryIdSnapshot: 'noodles',
+      itemTypeSnapshot: 'FOOD',
       quantity: 1,
       source: 'SESSION',
       createdAt: '2026-12-12T08:00:00.000Z',
@@ -145,10 +137,12 @@ runTest('Consolidates booking food + session food across same/different items ac
     {
       id: 'sfo_2',
       sessionId: 'ses_1',
-      foodItemId: 'pasta',
-      foodName: 'Pasta',
-      category: 'quick_bites',
-      categoryLabel: 'Quick Bites',
+      foodItemId: 'butter',
+      foodName: 'Butter',
+      category: 'extra_add_ons',
+      categoryLabel: 'Extra Add-ons',
+      categoryIdSnapshot: 'extra_add_ons',
+      itemTypeSnapshot: 'ADD_ON',
       quantity: 1,
       source: 'SESSION',
       createdAt: '2026-12-12T08:10:00.000Z',
@@ -167,15 +161,15 @@ runTest('Consolidates booking food + session food across same/different items ac
   assert.equal(consolidated.hasFood, true);
   assert.equal(consolidated.canFinalize, true);
   assert.equal(consolidated.blockingIssues.length, 0);
-  // Maggi 2x60=120, Pasta 1x120=120, Cold Coffee 1x80=80 => 320
-  assert.equal(consolidated.foodSubtotalInr, 320);
+  // Maggi 2x80=160, Cold Coffee 1x80=80, Butter (Add-on) 1x30=30 => 270
+  assert.equal(consolidated.foodSubtotalInr, 270);
 
   const maggiLine = consolidated.lines.find((l) => l.foodItemId === 'maggi');
   assert.ok(maggiLine);
   assert.equal(maggiLine.bookingQuantity, 1);
   assert.equal(maggiLine.sessionQuantity, 1);
   assert.equal(maggiLine.quantity, 2);
-  assert.equal(maggiLine.lineTotalInr, 120);
+  assert.equal(maggiLine.lineTotalInr, 160);
   assert.equal(maggiLine.sourceBookingId, 'bok_1');
   assert.deepEqual(maggiLine.sourceSessionOrderIds, ['sfo_1']);
 
@@ -184,10 +178,11 @@ runTest('Consolidates booking food + session food across same/different items ac
   assert.equal(coffeeLine?.bookingQuantity, 1);
   assert.equal(coffeeLine?.sessionQuantity, 0);
 
-  const pastaLine = consolidated.lines.find((l) => l.foodItemId === 'pasta');
-  assert.equal(pastaLine?.quantity, 1);
-  assert.equal(pastaLine?.bookingQuantity, 0);
-  assert.equal(pastaLine?.sessionQuantity, 1);
+  const butterLine = consolidated.lines.find((l) => l.foodItemId === 'butter');
+  assert.equal(butterLine?.quantity, 1);
+  assert.equal(butterLine?.itemType, 'ADD_ON');
+  assert.equal(butterLine?.bookingQuantity, 0);
+  assert.equal(butterLine?.sessionQuantity, 1);
 });
 
 runTest('Supports booking-only food, session-only food, and multi-setup group deduplication', () => {
@@ -198,7 +193,7 @@ runTest('Supports booking-only food, session-only food, and multi-setup group de
     catalog: TEST_PRICED_CATALOG,
   });
   assert.equal(bookingOnly.hasFood, true);
-  assert.equal(bookingOnly.foodSubtotalInr, 100);
+  assert.equal(bookingOnly.foodSubtotalInr, 120);
   assert.equal(bookingOnly.lines[0].foodName, 'Hot Coffee');
   assert.equal(bookingOnly.lines[0].bookingQuantity, 2);
 
@@ -220,7 +215,7 @@ runTest('Blocks finalization when any consolidated item has unconfigured price, 
   const unpriced = consolidateSessionFoodItems({
     sessionId: 'ses_unpriced',
     bookingFoodItems: [{ itemId: 'maggi', name: 'Maggi', quantity: 1 }],
-    catalog: SESSION_FOOD_MENU, // priceInr: null
+    catalog: TEST_UNPRICED_CATALOG, // priceInr: null
   });
   assert.equal(unpriced.hasFood, true);
   assert.equal(unpriced.canFinalize, false);
@@ -228,11 +223,11 @@ runTest('Blocks finalization when any consolidated item has unconfigured price, 
 
   const inactive = consolidateSessionFoodItems({
     sessionId: 'ses_inactive',
-    bookingFoodItems: [{ itemId: 'pasta', name: 'Pasta', quantity: 1 }],
-    catalog: TEST_PRICED_CATALOG.map((c) => (c.id === 'pasta' ? { ...c, isActive: false } : c)),
+    bookingFoodItems: [{ itemId: 'butter', name: 'Butter', quantity: 1 }],
+    catalog: TEST_PRICED_CATALOG.map((c) => (c.id === 'butter' ? { ...c, isActive: false } : c)),
   });
   assert.equal(inactive.canFinalize, false);
-  assert.ok(inactive.blockingIssues.some((msg) => msg.includes('Pasta') && msg.includes('inactive')));
+  assert.ok(inactive.blockingIssues.some((msg) => msg.includes('Butter') && msg.includes('inactive')));
 
   const unknown = consolidateSessionFoodItems({
     sessionId: 'ses_unknown',
@@ -274,8 +269,8 @@ runTest('Rejects blank/negative/decimal gameplay inputs and allows explicit 0 + 
 
   const sameDurationRate1 = calculateSessionFinalBillPreview(summary, '200');
   const sameDurationRate2 = calculateSessionFinalBillPreview(summary, '200');
-  assert.equal(sameDurationRate1.valid && sameDurationRate1.finalTotalInr, 320);
-  assert.equal(sameDurationRate2.valid && sameDurationRate2.finalTotalInr, 320);
+  assert.equal(sameDurationRate1.valid && sameDurationRate1.finalTotalInr, 360);
+  assert.equal(sameDurationRate2.valid && sameDurationRate2.finalTotalInr, 360);
 });
 
 runTest('Computes actual playing duration using actualStart, pauses, extensions, and 11:30 PM cap — ignoring scheduled booking duration', () => {
@@ -338,7 +333,7 @@ console.log('\n--- 4. Atomic Finalization, Concurrency, Print Deduplication & Re
 function buildMockHarness(options = {}) {
   const { priced = true, printerMode = 'BLUETOOTH', printerConnected = true, printerFailWrite = false } = options;
   let catalogPriced = priced;
-  const getCatalog = () => (catalogPriced ? TEST_PRICED_CATALOG : SESSION_FOOD_MENU);
+  const getCatalog = () => (catalogPriced ? TEST_PRICED_CATALOG : TEST_UNPRICED_CATALOG);
   const booking = {
     id: 'bok_100',
     groupId: null,
@@ -433,6 +428,8 @@ function buildMockHarness(options = {}) {
             foodName: cat.name,
             category: cat.category,
             categoryLabel: cat.categoryLabel,
+            categoryIdSnapshot: cat.categoryId,
+            itemTypeSnapshot: cat.itemType,
             quantity: entry.quantity,
             source: 'SESSION',
             createdAt: '2026-12-12T06:15:00.000Z',
@@ -454,6 +451,8 @@ function buildMockHarness(options = {}) {
               foodName: cat.name,
               category: cat.category,
               categoryLabel: cat.categoryLabel,
+              categoryIdSnapshot: cat.categoryId,
+              itemTypeSnapshot: cat.itemType,
               quantity: entry.quantity,
               source: 'SESSION',
               createdAt: '2026-12-12T06:15:00.000Z',
@@ -614,6 +613,8 @@ function buildMockHarness(options = {}) {
           foodNameSnapshot: line.foodName,
           categorySnapshot: line.category,
           categoryLabelSnapshot: line.categoryLabel,
+          categoryIdSnapshot: line.categoryId ?? line.category,
+          itemTypeSnapshot: line.itemType ?? 'FOOD',
           unitPriceSnapshotInr: line.unitPriceInr,
           bookingQuantity: line.bookingQuantity,
           sessionQuantity: line.sessionQuantity,
@@ -825,9 +826,9 @@ await runAsyncTest('Session food save retry is idempotent (zero double qty) & DB
   assert.equal(f1.bill.billNumber, 'SB-00001');
   assert.equal(f2.bill.billNumber, 'SB-00001');
   assert.equal(h.billsBySession.size, 1);
-  assert.equal(f1.bill.foodSubtotalInr, 120); // 1 booking maggi + 1 session maggi = 2x60
+  assert.equal(f1.bill.foodSubtotalInr, 160); // 1 booking maggi + 1 session maggi = 2x80
   assert.equal(f1.bill.gameplayAmountInr, 250);
-  assert.equal(f1.bill.finalTotalInr, 370);
+  assert.equal(f1.bill.finalTotalInr, 410);
   assert.equal(h.session.status, 'completed');
   assert.equal(h.booking.paidAmountInr, 150, 'Original booking payment remains independent');
 });
@@ -840,20 +841,22 @@ await runAsyncTest('Unpriced food blocks new orders, allows reducing legacy unpr
       h.api.saveSessionFoodOrders({
         sessionId: 'ses_100',
         mode: 'SET',
-        items: [{ foodItemId: 'pasta', quantity: 1 }],
+        items: [{ foodItemId: 'butter', quantity: 1 }],
       }),
     /Ordering is disabled for/i,
   );
 
-  // 2. Seed a legacy unpriced order (2x Pasta), verify SET <= existing_qty allows reducing to 1 without blocking
+  // 2. Seed a legacy unpriced order (2x Butter add-on), verify SET <= existing_qty allows reducing to 1 without blocking
   h.seedLegacyUnpricedOrder([
     {
-      id: 'sfo_pasta_legacy',
+      id: 'sfo_butter_legacy',
       sessionId: 'ses_100',
-      foodItemId: 'pasta',
-      foodName: 'Pasta',
-      category: 'quick_bites',
-      categoryLabel: 'Quick Bites',
+      foodItemId: 'butter',
+      foodName: 'Butter',
+      category: 'extra_add_ons',
+      categoryLabel: 'Extra Add-ons',
+      categoryIdSnapshot: 'extra_add_ons',
+      itemTypeSnapshot: 'ADD_ON',
       quantity: 2,
       source: 'SESSION',
       createdAt: '2026-12-12T06:05:00.000Z',
@@ -863,7 +866,7 @@ await runAsyncTest('Unpriced food blocks new orders, allows reducing legacy unpr
   const reduced = await h.api.saveSessionFoodOrders({
     sessionId: 'ses_100',
     mode: 'SET',
-    items: [{ foodItemId: 'pasta', quantity: 1 }],
+    items: [{ foodItemId: 'butter', quantity: 1 }],
   });
   assert.equal(reduced.foodOrders[0].quantity, 1);
 
@@ -873,7 +876,7 @@ await runAsyncTest('Unpriced food blocks new orders, allows reducing legacy unpr
       h.api.saveSessionFoodOrders({
         sessionId: 'ses_100',
         mode: 'ADD',
-        items: [{ foodItemId: 'pasta', quantity: 1 }],
+        items: [{ foodItemId: 'butter', quantity: 1 }],
       }),
     /Ordering is disabled for/i,
   );
@@ -912,8 +915,8 @@ await runAsyncTest('Unpriced food blocks new orders, allows reducing legacy unpr
     gameplayAmountInr: pendingClose.pendingFoodBill.gameplayAmountInr,
   });
   assert.equal(recovered.bill.gameplayAmountInr, 200);
-  assert.equal(recovered.bill.foodSubtotalInr, 60 + 120); // 1x Maggi (60) + 1x Pasta (120)
-  assert.equal(recovered.bill.finalTotalInr, 380);
+  assert.equal(recovered.bill.foodSubtotalInr, 80 + 30); // 1x Maggi (80) + 1x Butter (30)
+  assert.equal(recovered.bill.finalTotalInr, 310);
   assert.equal(h.pendingBillsBySession.get('ses_100').status, 'FINALIZED');
   assert.equal(h.pendingBillsBySession.get('ses_100').finalizedBillId, recovered.bill.id);
 });
@@ -987,9 +990,9 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
     actualPlayedSeconds: 4500,
     actualDurationDisplay: '1h 15m',
     totalPauseSecondsSnapshot: 300,
-    foodSubtotalInr: 200,
+    foodSubtotalInr: 270,
     gameplayAmountInr: 300,
-    finalTotalInr: 500,
+    finalTotalInr: 570,
     currency: 'INR',
     printStatus: 'PRINTED',
     lastPrintJobId: 'pj_1',
@@ -1004,13 +1007,15 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
         billId: 'bill_uuid_1',
         foodItemId: 'maggi',
         foodNameSnapshot: 'Maggi',
-        categorySnapshot: 'quick_bites',
-        categoryLabelSnapshot: 'Quick Bites',
-        unitPriceSnapshotInr: 60,
+        categorySnapshot: 'noodles',
+        categoryLabelSnapshot: 'Noodles',
+        categoryIdSnapshot: 'noodles',
+        itemTypeSnapshot: 'FOOD',
+        unitPriceSnapshotInr: 80,
         bookingQuantity: 1,
         sessionQuantity: 1,
         quantity: 2,
-        lineTotalInr: 120,
+        lineTotalInr: 160,
         sourceBookingId: 'bok_1',
         sourceSessionOrderIds: ['sfo_1'],
         sortOrder: 1,
@@ -1021,8 +1026,10 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
         billId: 'bill_uuid_1',
         foodItemId: 'cold_coffee',
         foodNameSnapshot: 'Cold Coffee',
-        categorySnapshot: 'beverages',
-        categoryLabelSnapshot: 'Beverages',
+        categorySnapshot: 'milkshakes_beverages',
+        categoryLabelSnapshot: 'Milkshakes & Beverages',
+        categoryIdSnapshot: 'milkshakes_beverages',
+        itemTypeSnapshot: 'FOOD',
         unitPriceSnapshotInr: 80,
         bookingQuantity: 1,
         sessionQuantity: 0,
@@ -1031,6 +1038,25 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
         sourceBookingId: 'bok_1',
         sourceSessionOrderIds: [],
         sortOrder: 2,
+        createdAtIso: '2026-12-12T07:00:00.000Z',
+      },
+      {
+        id: 'sbi_3',
+        billId: 'bill_uuid_1',
+        foodItemId: 'butter',
+        foodNameSnapshot: 'Butter',
+        categorySnapshot: 'extra_add_ons',
+        categoryLabelSnapshot: 'Extra Add-ons',
+        categoryIdSnapshot: 'extra_add_ons',
+        itemTypeSnapshot: 'ADD_ON',
+        unitPriceSnapshotInr: 30,
+        bookingQuantity: 0,
+        sessionQuantity: 1,
+        quantity: 1,
+        lineTotalInr: 30,
+        sourceBookingId: null,
+        sourceSessionOrderIds: ['sfo_2'],
+        sortOrder: 3,
         createdAtIso: '2026-12-12T07:00:00.000Z',
       },
     ],
@@ -1053,14 +1079,15 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
   assert.ok(text.includes('1h 15m'));
   assert.ok(text.includes('FOOD ITEMS'));
   assert.ok(text.includes('Maggi x 2'));
-  assert.ok(text.includes('Rs.60'));
-  assert.ok(text.includes('Rs.120'));
+  assert.ok(text.includes('Butter [Add-on] x 1'));
+  assert.ok(text.includes('Rs.80'));
+  assert.ok(text.includes('Rs.160'));
   assert.ok(text.includes('Food Subtotal:'));
-  assert.ok(text.includes('Rs.200'));
+  assert.ok(text.includes('Rs.270'));
   assert.ok(text.includes('Gameplay Amount:'));
   assert.ok(text.includes('Rs.300'));
   assert.ok(text.includes('FINAL TOTAL:'));
-  assert.ok(text.includes('Rs.500'));
+  assert.ok(text.includes('Rs.570'));
   assert.ok(text.includes('12 Dec 2026'));
   assert.ok(text.includes('12:30 PM'));
   assert.ok(text.includes('02:45 PM'), 'Printed At must use freshly generated IST reprint timestamp');
@@ -1073,6 +1100,7 @@ runTest('Receipt formatting follows RD GAME ZONE 58mm/32-col template, excludes 
   const html = formatSessionBillHtml(sampleBill, { isReprint: true, printedAtIso: '2026-12-12T09:15:00.000Z' });
   assert.ok(html.includes('SB-00001'));
   assert.ok(html.includes('02:45 PM'));
+  assert.ok(html.includes('Add-on'));
 });
 
 // --- 5. SQL Migration Static Structure & Security Audit -----------------------

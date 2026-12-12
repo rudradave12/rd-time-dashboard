@@ -12,10 +12,16 @@ import {
 import {
   BookingRecord,
   type BookingFoodItemId,
+  type BookingFoodMenuItem,
   type BookingFoodSelection,
   type BookingPaymentStatus,
 } from '@rd-dashboard/shared';
-import { createBookingBatchApi, fetchAvailableBookingFoodIds } from '../../services/api.ts';
+import {
+  createBookingBatchApi,
+  fetchBookingFoodCatalog,
+  subscribeBookingFoodCatalogChanges,
+  type BookingFoodCatalogCategory,
+} from '../../services/api.ts';
 import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { useBookings } from '../../hooks/useBookings.ts';
 import { BookingFoodSelector } from '../booking/BookingFoodSelector.tsx';
@@ -95,31 +101,46 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
 
   // Advanced Booking Food Selection & Manual Payment Status
   const [foodItems, setFoodItems] = useState<BookingFoodSelection[]>([]);
+  const [bookingFoodMenu, setBookingFoodMenu] = useState<Array<BookingFoodMenuItem & { priceConfigured: boolean }>>([]);
+  const [bookingFoodCategories, setBookingFoodCategories] = useState<BookingFoodCatalogCategory[]>([]);
   const [configuredFoodIds, setConfiguredFoodIds] = useState<ReadonlySet<BookingFoodItemId>>(
     () => new Set<BookingFoodItemId>(),
   );
   const [loadingFoodAvailability, setLoadingFoodAvailability] = useState<boolean>(true);
+  const [foodCatalogError, setFoodCatalogError] = useState<string | null>(null);
   const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus | null>(null);
   const [paymentAmountInput, setPaymentAmountInput] = useState<string>('');
 
-  useEffect(() => {
-    let active = true;
-    fetchAvailableBookingFoodIds()
-      .then((ids) => {
-        if (!active) return;
-        setConfiguredFoodIds(new Set(ids as BookingFoodItemId[]));
-      })
-      .catch(() => {
-        if (!active) return;
-        setConfiguredFoodIds(new Set<BookingFoodItemId>());
-      })
-      .finally(() => {
-        if (active) setLoadingFoodAvailability(false);
-      });
-    return () => {
-      active = false;
-    };
+  const loadBookingFoodMenu = React.useCallback(async () => {
+    setLoadingFoodAvailability(true);
+    setFoodCatalogError(null);
+    try {
+      const catalog = await fetchBookingFoodCatalog();
+      setBookingFoodCategories(catalog.categories);
+      setBookingFoodMenu(catalog.items);
+      setConfiguredFoodIds(
+        new Set(
+          catalog.items
+            .filter((item) => item.priceConfigured)
+            .map((item) => item.id),
+        ),
+      );
+    } catch (err: any) {
+      setBookingFoodCategories([]);
+      setBookingFoodMenu([]);
+      setConfiguredFoodIds(new Set());
+      setFoodCatalogError(err?.message || 'Unable to load food menu.');
+    } finally {
+      setLoadingFoodAvailability(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadBookingFoodMenu();
+    return subscribeBookingFoodCatalogChanges(() => {
+      void loadBookingFoodMenu();
+    });
+  }, [loadBookingFoodMenu]);
 
   // Duration in minutes (1h to 5h in 30m steps, default 60 min)
   const [durationMinutes, setDurationMinutes] = useState<number>(() => {
@@ -297,7 +318,7 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
     let validatedFood: BookingFoodSelection[] = [];
     let validatedPayment: { paymentStatus: BookingPaymentStatus; paidAmountInr: number | null } | null = null;
     if (mode === 'ADVANCED') {
-      const foodValidation = validateBookingFoodSelections(foodItems);
+      const foodValidation = validateBookingFoodSelections(foodItems, bookingFoodMenu);
       if (!foodValidation.valid) {
         setErrorMessage(foodValidation.error);
         return;
@@ -937,6 +958,11 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
               value={foodItems}
               onChange={setFoodItems}
               disabled={isSubmitting || loadingFoodAvailability}
+              menuItems={bookingFoodMenu}
+              categories={bookingFoodCategories}
+              loading={loadingFoodAvailability}
+              catalogError={foodCatalogError}
+              onRetryCatalog={() => void loadBookingFoodMenu()}
               enabledItemIds={configuredFoodIds}
             />
           </div>

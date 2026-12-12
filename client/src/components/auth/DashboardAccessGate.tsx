@@ -81,6 +81,8 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
     'pos-bills',
     'pos',
     'settings',
+    'settings/food-menu',
+    'food-menu',
   ];
 
   if (validSections.includes(clean)) {

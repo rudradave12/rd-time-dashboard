@@ -8,12 +8,15 @@ import esbuild from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  POS_FOOD_MENU,
   POS_PRICING_RULES,
   POS_PRICING_VERSION,
   POS_SETUPS,
 } from '@rd-dashboard/shared';
 import { createPosBillSnapshot } from '../client/src/utils/posPricing.ts';
+import {
+  TEST_DYNAMIC_FOOD_CATEGORIES,
+  TEST_LIVE_DYNAMIC_FOOD_CATALOG,
+} from './fixtures/dynamicFoodCatalogFixture.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -136,6 +139,10 @@ function makeFixtureData() {
       isActive: true,
     })),
     rules,
+    foodCategories: TEST_DYNAMIC_FOOD_CATEGORIES,
+    foodItems: TEST_LIVE_DYNAMIC_FOOD_CATALOG.map((f) =>
+      f.id === 'sweet_corn' ? { ...f, priceInr: null } : f,
+    ),
   };
 
   const snap1 = createPosBillSnapshot(
@@ -354,16 +361,17 @@ try {
       }),
     );
 
-    for (const cat of ['32-inch PS4', '50-inch PS5', '50-inch PS4', '65-inch PS5', 'Pro PC', 'Regular PC', 'Quick Bites', 'Beverages', 'Desserts']) {
+    for (const cat of ['32-inch PS4', '50-inch PS5', '50-inch PS4', '65-inch PS5', 'Pro PC', 'Regular PC', 'Milkshakes &amp; Beverages', 'Sandwiches', 'Noodles', 'Snacks &amp; Chaat', 'Extra Add-ons']) {
       assert.match(builderReady, new RegExp(cat), `Missing category heading: ${cat}`);
     }
     for (const setup of POS_SETUPS) {
       assert.match(builderReady, new RegExp(`>${setup.code}<`), `Missing setup tile: ${setup.code}`);
     }
-    for (const food of POS_FOOD_MENU) {
+    for (const food of TEST_LIVE_DYNAMIC_FOOD_CATALOG) {
       assert.match(builderReady, new RegExp(food.name), `Missing food menu item: ${food.name}`);
     }
     assert.match(builderReady, /Price not configured/, 'Unconfigured food items must show Price not configured');
+    assert.match(builderReady, /Add-on/, 'Add-on items must display Add-on badge cleanly');
     assert.doesNotMatch(builderReady, /Available Now|Occupied|Waiting Time/i);
 
     const builderSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/pos/PosBillBuilder.tsx'), 'utf8');
@@ -553,29 +561,29 @@ try {
         foodLines: [{ foodItemId: 'maggi', quantity: 2 }], // 120
         payment: { mode: 'FULL_UPI' },
       },
-      '2026-12-12T11:00:00Z',
+      '2026-12-11T11:00:00Z',
       POS_PRICING_RULES,
       POS_SETUPS,
-      POS_FOOD_MENU.map((f) => (f.id === 'maggi' ? { ...f, priceInr: 60 } : f)),
+      TEST_LIVE_DYNAMIC_FOOD_CATALOG,
     ).bill;
 
     const mixedFin = {
       ...financials,
-      totalBilledSalesInr: 780, // 660 setup + 120 food
+      totalBilledSalesInr: 820, // 660 setup + 160 food
       totalSetupSalesInr: 660,
-      totalFoodSalesInr: 120,
-      totalUpiInr: 580,
-      totalReceivedInr: 780,
+      totalFoodSalesInr: 160,
+      totalUpiInr: 620,
+      totalReceivedInr: 820,
       paymentBreakdown: {
         ...financials.paymentBreakdown,
-        ledgerUpiInr: 580,
+        ledgerUpiInr: 620,
       },
       foodRevenue: [
-        { foodItemId: 'maggi', foodName: 'Maggi', category: 'quick_bites', categoryLabel: 'Quick Bites', billCount: 1, totalQuantity: 2, totalRevenueInr: 120 },
+        { foodItemId: 'maggi', foodName: 'Maggi', categoryId: 'noodles', category: 'noodles', categoryLabel: 'Noodles', itemType: 'FOOD', billCount: 1, totalQuantity: 2, totalRevenueInr: 160 },
       ],
       categoryRevenue: [
         ...financials.categoryRevenue,
-        { category: 'quick_bites', categoryLabel: 'Quick Bites', billCount: 1, totalRevenueInr: 120 },
+        { category: 'noodles', categoryLabel: 'Noodles', categorySortOrder: 103, billCount: 1, totalRevenueInr: 160 },
       ],
     };
 
@@ -595,11 +603,11 @@ try {
         onInspectDateBills: () => {},
       }),
     );
-    assert.match(htmlWithFood, /Food &amp; Beverages Revenue/);
+    assert.match(htmlWithFood, /Food &amp; Add-ons Revenue/);
     assert.match(htmlWithFood, />Maggi</);
     assert.match(htmlWithFood, /Setup Sales: ₹660/);
-    assert.match(htmlWithFood, /Food Sales: ₹120/);
-    assert.equal(uiMod.resolvePosHistorySearchQuery('Maggi').serverFilterPatch.setupQuery, 'maggi');
+    assert.match(htmlWithFood, /Food Sales: ₹160/);
+    assert.equal(uiMod.resolvePosHistorySearchQuery('Maggi').serverFilterPatch.customerQuery, 'Maggi');
     const histWithFood = renderToStaticMarkup(
       React.createElement(uiMod.PosHistoryTable, {
         bills: [fixtureFoodBill],

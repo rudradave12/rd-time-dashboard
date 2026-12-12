@@ -144,12 +144,12 @@ export function formatSessionBillHtml(
     <div class="row"><span>Playing Duration:</span><strong>${escapeHtml(bill.actualDurationDisplay)}</strong></div>
     <div class="divider"></div>
 
-    <div class="bold" style="font-size: 10px; margin-bottom: 3px;">FOOD ITEMS</div>
+    <div class="bold" style="font-size: 10px; margin-bottom: 3px;">FOOD &amp; ADD-ONS</div>
     ${bill.items.map((item) => `
       <div style="margin-bottom: 4px; border-bottom: 1px dotted #999; padding-bottom: 2px;">
-        <div class="bold">${escapeHtml(item.foodNameSnapshot)} x ${item.quantity}</div>
+        <div class="bold">${escapeHtml(item.foodNameSnapshot)}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} x ${item.quantity}</div>
         <div class="row subtext">
-          <span>&#8377;${item.unitPriceSnapshotInr}</span>
+          <span>${escapeHtml(item.categoryLabelSnapshot)} &middot; &#8377;${item.unitPriceSnapshotInr}</span>
           <span><strong>&#8377;${item.lineTotalInr}</strong></span>
         </div>
       </div>
@@ -207,7 +207,7 @@ export function formatSessionBillEscPos(
 
   for (const item of bill.items) {
     rawLines.push({
-      text: `${item.foodNameSnapshot} x ${item.quantity}`,
+      text: `${item.foodNameSnapshot}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} x ${item.quantity}`,
       bold: true,
     });
     rawLines.push({

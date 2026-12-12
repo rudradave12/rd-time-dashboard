@@ -10,6 +10,7 @@ import type {
 } from '@rd-dashboard/shared';
 import { defaultPosApi, PosApiError } from '../services/posApi.ts';
 import { posOfflineStore, type PosOfflineStorageAdapter } from '../services/posOfflineStore.ts';
+import { subscribeFoodCatalogChanged } from '../utils/foodCatalogEvents.ts';
 
 export const POS_REALTIME_TABLES = [
   'pos_bills',
@@ -18,6 +19,7 @@ export const POS_REALTIME_TABLES = [
   'pos_bill_payments',
   'pos_bill_correction_audit',
   'pos_food_items',
+  'pos_food_categories',
 ] as const;
 
 export type PosRealtimeTable = (typeof POS_REALTIME_TABLES)[number];
@@ -54,7 +56,7 @@ export function extractAffectedBillId(
   table: PosRealtimeTable,
   payload: PosRealtimeChangePayload,
 ): string | null {
-  if (table === 'pos_food_items') {
+  if (table === 'pos_food_items' || table === 'pos_food_categories') {
     return null;
   }
   const newRec = payload.new ?? {};
@@ -81,7 +83,9 @@ export function subscribeToPosBillChanges(
       'postgres_changes',
       { event: '*', schema: 'public', table },
       (payload) => {
-        if (table === 'pos_food_items') {
+        if (table === 'pos_food_items' || table === 'pos_food_categories') {
+          void defaultPosApi.invalidatePricingCache().catch(() => {});
+          void defaultPosApi.invalidateFinancialsCache().catch(() => {});
           handlers.onFoodCatalogChanged?.();
           return;
         }
@@ -541,6 +545,14 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
       void reconcilePending();
       void refresh(true);
     };
+    const unsubscribeCatalogEvent = subscribeFoodCatalogChanged(() => {
+      void defaultPosApi.invalidatePricingCache().catch(() => {});
+      void defaultPosApi.invalidateFinancialsCache().catch(() => {});
+      onFoodCatalogChangedRef.current?.();
+      if (hasLoadedFinancialsRef.current) {
+        void refreshFinancials(true);
+      }
+    });
     if (typeof window !== 'undefined') {
       window.addEventListener('online', handleOnline);
     }
@@ -549,6 +561,7 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
       cancelled = true;
       cleanupRealtime?.();
       authUnsub?.();
+      unsubscribeCatalogEvent();
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleOnline);
       }

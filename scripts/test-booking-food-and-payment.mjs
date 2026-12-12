@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ADVANCE_BOOKING_FOOD_MENU } from '../shared/dist/index.js';
+import { TEST_BOOKING_FOOD_CATALOG } from './fixtures/dynamicFoodCatalogFixture.mjs';
 import {
   formatBookingAmountAscii,
   formatBookingAmountDisplay,
@@ -41,46 +41,32 @@ console.log('===================================================================
 // ─── 1. Food Menu Catalog & Strict Quantity-Only Validation ─────────────────
 console.log('--- 1. Food Menu Catalog & Strict Validation ---');
 
-runTest('Exact 10 RD GAME ZONE food menu items exist with zero prices', () => {
-  const expectedNames = [
-    'Maggi',
-    'Chinese Bhel',
-    'Sweet Corn',
-    'Kulhad Pizza',
-    'Pasta',
-    'Masala Khakhra',
-    'Cold Coffee',
-    'Hot Coffee',
-    'Cupcake',
-    'Milkshakes',
-  ];
-  assert.equal(ADVANCE_BOOKING_FOOD_MENU.length, 10);
-  assert.deepEqual(
-    ADVANCE_BOOKING_FOOD_MENU.map((item) => item.name),
-    expectedNames,
-  );
-  for (const item of ADVANCE_BOOKING_FOOD_MENU) {
+runTest('Dynamic booking food catalog fixture works with strictly zero food prices', () => {
+  assert.equal(TEST_BOOKING_FOOD_CATALOG.length, 19);
+  for (const item of TEST_BOOKING_FOOD_CATALOG) {
     assert.equal('price' in item, false, `Menu item ${item.name} must not have a price`);
+    assert.equal('priceInr' in item, false, `Booking menu item ${item.name} must not expose priceInr`);
     assert.equal('rate' in item, false, `Menu item ${item.name} must not have a rate`);
   }
 });
 
-runTest('Select single and multiple food items, adjust quantities, and normalize safely', () => {
-  const one = validateBookingFoodSelections([{ itemId: 'maggi', quantity: 1 }]);
+runTest('Select single and multiple dynamic food & add-on items, adjust quantities, and normalize safely', () => {
+  const one = validateBookingFoodSelections([{ itemId: 'maggi', quantity: 1 }], TEST_BOOKING_FOOD_CATALOG);
   assert.equal(one.valid, true);
   assert.deepEqual(one.items, [{ itemId: 'maggi', name: 'Maggi', quantity: 1 }]);
 
   const multi = validateBookingFoodSelections([
     { itemId: 'maggi', quantity: 2 },
     { itemId: 'cold_coffee', quantity: 1 },
-    { itemId: 'kulhad_pizza', quantity: 3 },
-  ]);
+    { itemId: 'butter', quantity: 2 },
+  ], TEST_BOOKING_FOOD_CATALOG);
   assert.equal(multi.valid, true);
   assert.equal(multi.items.length, 3);
   assert.deepEqual(multi.items[1], { itemId: 'cold_coffee', name: 'Cold Coffee', quantity: 1 });
+  assert.deepEqual(multi.items[2], { itemId: 'butter', name: 'Butter', quantity: 2 });
 
   // Removing items cleanly produces empty array (no zero entries)
-  const empty = validateBookingFoodSelections([]);
+  const empty = validateBookingFoodSelections([], TEST_BOOKING_FOOD_CATALOG);
   assert.equal(empty.valid, true);
   assert.deepEqual(empty.items, []);
 
@@ -90,16 +76,16 @@ runTest('Select single and multiple food items, adjust quantities, and normalize
 });
 
 runTest('Rejects unknown catalog items, duplicates, zero, negative, decimal, and invalid quantities', () => {
-  assert.equal(validateBookingFoodSelections([{ itemId: 'pizza_unknown', quantity: 1 }]).valid, false);
-  assert.equal(validateBookingFoodSelections([{ itemId: 'maggi', quantity: 0 }]).valid, false);
-  assert.equal(validateBookingFoodSelections([{ itemId: 'maggi', quantity: -2 }]).valid, false);
-  assert.equal(validateBookingFoodSelections([{ itemId: 'maggi', quantity: 1.5 }]).valid, false);
-  assert.equal(validateBookingFoodSelections([{ itemId: 'maggi', quantity: '2' }]).valid, false);
+  assert.equal(validateBookingFoodSelections([{ itemId: 'pizza_unknown', quantity: 1 }], TEST_BOOKING_FOOD_CATALOG).valid, false);
+  assert.equal(validateBookingFoodSelections([{ itemId: 'maggi', quantity: 0 }], TEST_BOOKING_FOOD_CATALOG).valid, false);
+  assert.equal(validateBookingFoodSelections([{ itemId: 'maggi', quantity: -2 }], TEST_BOOKING_FOOD_CATALOG).valid, false);
+  assert.equal(validateBookingFoodSelections([{ itemId: 'maggi', quantity: 1.5 }], TEST_BOOKING_FOOD_CATALOG).valid, false);
+  assert.equal(validateBookingFoodSelections([{ itemId: 'maggi', quantity: '2' }], TEST_BOOKING_FOOD_CATALOG).valid, false);
   assert.equal(validateBookingFoodSelections([
     { itemId: 'maggi', quantity: 1 },
     { itemId: 'maggi', quantity: 2 },
-  ]).valid, false);
-  assert.equal(validateBookingFoodSelections('maggi').valid, false);
+  ], TEST_BOOKING_FOOD_CATALOG).valid, false);
+  assert.equal(validateBookingFoodSelections('maggi', TEST_BOOKING_FOOD_CATALOG).valid, false);
 });
 
 // ─── 2. Manual Payment Status & Amount Validation ───────────────────────────

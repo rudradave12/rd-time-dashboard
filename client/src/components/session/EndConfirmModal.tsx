@@ -428,7 +428,17 @@ export function EndConfirmModal({
                     {foodSummary!.lines.map((line) => (
                       <tr key={line.foodItemId}>
                         <td>
-                          <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{line.foodName}</div>
+                          <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                            {line.foodName}
+                            {line.itemType === 'ADD_ON' && (
+                              <span className="pos-addon-badge" style={{ marginLeft: '0.35rem' }}>Add-on</span>
+                            )}
+                          </div>
+                          {line.categoryName && (
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                              {line.categoryName}
+                            </div>
+                          )}
                           {(line.bookingQuantity > 0 || line.sessionQuantity > 0) && (
                             <span className="session-source-chip">
                               {line.bookingQuantity > 0 ? `Booking: ${line.bookingQuantity}` : ''}

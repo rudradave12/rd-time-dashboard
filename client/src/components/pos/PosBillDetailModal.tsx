@@ -240,11 +240,16 @@ export function PosBillDetailModal({
 
           {(detailBill.foodItems?.length ?? 0) > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-              <span className="booking-field-label">Food &amp; Beverages Snapshots</span>
+              <span className="booking-field-label">Food &amp; Add-ons Snapshots</span>
               {detailBill.foodItems!.map((food) => (
                 <div key={food.id} className="pos-breakdown-group">
                   <div className="pos-breakdown-cat-row">
-                    <span>{food.foodNameSnapshot} · {food.categoryLabelSnapshot}</span>
+                    <span>
+                      {food.foodNameSnapshot}
+                      {food.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''}
+                      {' · '}
+                      {food.categoryLabelSnapshot}
+                    </span>
                     <span style={{ fontFamily: 'var(--font-mono)' }}>₹{food.lineTotalInr}</span>
                   </div>
                   <div className="pos-breakdown-item-sub">

@@ -16,6 +16,7 @@ import type {
   SessionBillPrintStatus,
   SessionFoodCatalogItem,
   SessionFoodCategory,
+  SessionFoodItemType,
   SessionFoodOrder,
   SessionPendingFoodBill,
   SessionPendingFoodBillStatus,
@@ -243,10 +244,12 @@ function boolVal(val: unknown, fallback = false): boolean {
 }
 
 function normalizeCategory(val: unknown): SessionFoodCategory {
-  const s = str(val).trim().toLowerCase();
-  if (s === 'beverages') return 'beverages';
-  if (s === 'desserts') return 'desserts';
-  return 'quick_bites';
+  const s = str(val).trim();
+  return s || 'uncategorized';
+}
+
+function normalizeFoodItemType(val: unknown): SessionFoodItemType {
+  return str(val).trim().toUpperCase() === 'ADD_ON' ? 'ADD_ON' : 'FOOD';
 }
 
 function normalizePrintStatus(val: unknown): SessionBillPrintStatus {
@@ -271,10 +274,9 @@ function createUuid(): string {
 }
 
 export function normalizeSessionFoodCatalogItem(raw: JsonRecord): SessionFoodCatalogItem {
-  const category = normalizeCategory(raw.category);
-  const categoryLabel =
-    str(raw.categoryLabel ?? raw.category_label) ||
-    (category === 'beverages' ? 'Beverages' : category === 'desserts' ? 'Desserts' : 'Quick Bites');
+  const categoryId = normalizeCategory(raw.categoryId ?? raw.category_id ?? raw.category);
+  const categoryName =
+    str(raw.categoryName ?? raw.categoryLabel ?? raw.category_label) || categoryId;
   const rawPrice = raw.priceInr ?? raw.price_inr;
   const parsedPrice = nullableInt(rawPrice);
   const priceInr = parsedPrice !== null && parsedPrice > 0 ? parsedPrice : null;
@@ -283,8 +285,12 @@ export function normalizeSessionFoodCatalogItem(raw: JsonRecord): SessionFoodCat
     id: str(raw.id).trim().toLowerCase(),
     code: str(raw.code, str(raw.id).toUpperCase()),
     name: str(raw.name ?? raw.display_name),
-    category,
-    categoryLabel,
+    category: categoryId,
+    categoryLabel: categoryName,
+    categoryId,
+    categoryName,
+    categorySortOrder: raw.categorySortOrder !== undefined ? intNum(raw.categorySortOrder, 0) : undefined,
+    itemType: normalizeFoodItemType(raw.itemType ?? raw.item_type),
     priceInr,
     sortOrder: intNum(raw.sortOrder ?? raw.sort_order, 0),
     isActive: raw.isActive !== undefined ? boolVal(raw.isActive, true) : boolVal(raw.is_active, true),
@@ -292,18 +298,21 @@ export function normalizeSessionFoodCatalogItem(raw: JsonRecord): SessionFoodCat
 }
 
 export function normalizeSessionFoodOrder(raw: JsonRecord): SessionFoodOrder {
-  const category = normalizeCategory(raw.category ?? raw.category_snapshot);
+  const categoryIdSnapshot = normalizeCategory(
+    raw.categoryId ?? raw.category_id_snapshot ?? raw.category ?? raw.category_snapshot,
+  );
   const categoryLabel =
-    str(raw.categoryLabel ?? raw.category_label_snapshot) ||
-    (category === 'beverages' ? 'Beverages' : category === 'desserts' ? 'Desserts' : 'Quick Bites');
+    str(raw.categoryName ?? raw.categoryLabel ?? raw.category_label_snapshot) || categoryIdSnapshot;
 
   return {
     id: str(raw.id),
     sessionId: str(raw.sessionId ?? raw.session_id),
     foodItemId: str(raw.foodItemId ?? raw.food_item_id).trim().toLowerCase(),
     foodName: str(raw.foodName ?? raw.food_name_snapshot),
-    category,
+    category: categoryIdSnapshot,
     categoryLabel,
+    categoryIdSnapshot,
+    itemTypeSnapshot: normalizeFoodItemType(raw.itemType ?? raw.itemTypeSnapshot ?? raw.item_type_snapshot),
     quantity: Math.max(1, intNum(raw.quantity, 1)),
     source: 'SESSION',
     createdAt: str(raw.createdAt ?? raw.created_at),
@@ -312,17 +321,20 @@ export function normalizeSessionFoodOrder(raw: JsonRecord): SessionFoodOrder {
 }
 
 export function normalizeConsolidatedSessionFoodLine(raw: JsonRecord): ConsolidatedSessionFoodLine {
-  const category = normalizeCategory(raw.category);
+  const categoryId = normalizeCategory(raw.categoryId ?? raw.category_id ?? raw.category);
+  const categoryName = str(raw.categoryName ?? raw.categoryLabel) || categoryId;
   const unitPrice = nullableInt(raw.unitPriceInr);
   const lineTotal = nullableInt(raw.lineTotalInr);
 
   return {
     foodItemId: str(raw.foodItemId).trim().toLowerCase(),
     foodName: str(raw.foodName),
-    category,
-    categoryLabel:
-      str(raw.categoryLabel) ||
-      (category === 'beverages' ? 'Beverages' : category === 'desserts' ? 'Desserts' : 'Quick Bites'),
+    category: categoryId,
+    categoryLabel: categoryName,
+    categoryId,
+    categoryName,
+    categorySortOrder: raw.categorySortOrder !== undefined ? intNum(raw.categorySortOrder, 0) : undefined,
+    itemType: normalizeFoodItemType(raw.itemType ?? raw.item_type),
     bookingQuantity: Math.max(0, intNum(raw.bookingQuantity, 0)),
     sessionQuantity: Math.max(0, intNum(raw.sessionQuantity, 0)),
     quantity: Math.max(0, intNum(raw.quantity, 0)),
@@ -358,15 +370,19 @@ export function normalizeConsolidatedSessionFoodSummary(raw: JsonRecord): Consol
 }
 
 export function normalizeSessionBillLineItem(raw: JsonRecord): SessionBillLineItem {
-  const category = normalizeCategory(raw.categorySnapshot ?? raw.category_snapshot);
+  const categoryIdSnapshot = normalizeCategory(
+    raw.categoryIdSnapshot ?? raw.category_id_snapshot ?? raw.categorySnapshot ?? raw.category_snapshot,
+  );
   const rawSourceIds = raw.sourceSessionOrderIds ?? raw.source_session_order_ids;
   return {
     id: str(raw.id),
     billId: str(raw.billId ?? raw.bill_id),
     foodItemId: str(raw.foodItemId ?? raw.food_item_id).trim().toLowerCase(),
     foodNameSnapshot: str(raw.foodNameSnapshot ?? raw.food_name_snapshot),
-    categorySnapshot: category,
-    categoryLabelSnapshot: str(raw.categoryLabelSnapshot ?? raw.category_label_snapshot),
+    categorySnapshot: categoryIdSnapshot,
+    categoryLabelSnapshot: str(raw.categoryLabelSnapshot ?? raw.category_label_snapshot, categoryIdSnapshot),
+    categoryIdSnapshot,
+    itemTypeSnapshot: normalizeFoodItemType(raw.itemTypeSnapshot ?? raw.item_type_snapshot),
     unitPriceSnapshotInr: intNum(raw.unitPriceSnapshotInr ?? raw.unit_price_snapshot_inr, 0),
     bookingQuantity: Math.max(0, intNum(raw.bookingQuantity ?? raw.booking_quantity, 0)),
     sessionQuantity: Math.max(0, intNum(raw.sessionQuantity ?? raw.session_quantity, 0)),

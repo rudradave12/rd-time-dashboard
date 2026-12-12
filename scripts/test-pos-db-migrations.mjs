@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { POS_FOOD_MENU, POS_PRICING_RULES, POS_SETUPS } from '@rd-dashboard/shared';
+import { POS_PRICING_RULES, POS_SETUPS } from '@rd-dashboard/shared';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -188,11 +188,16 @@ runTest('Isolation: POS migrations never touch sessions, bookings, stations, pri
     assert.doesNotMatch(rpcsSql, pattern, `rpcs migration touches protected object: ${pattern}`);
     assert.doesNotMatch(foodSql, pattern, `food migration touches protected object: ${pattern}`);
   }
-  for (const food of POS_FOOD_MENU) {
-    assert.ok(foodSql.includes(`'${food.id}'`), `food migration missing seed id ${food.id}`);
-    assert.ok(foodSql.includes(`'${food.name}'`), `food migration missing seed name ${food.name}`);
+  for (const name of ['Maggi', 'Chinese Bhel', 'Sweet Corn', 'Cold Coffee', 'Hot Coffee']) {
+    assert.ok(foodSql.includes(`'${name}'`), `historical food migration seed missing ${name}`);
   }
   assert.doesNotMatch(foodSql, /grant[\s\S]*to anon\b/i);
+  const dynamicCatalogSql = fs.readFileSync(
+    path.join(projectRoot, 'supabase', 'migrations', '20261212193000_rd_dynamic_food_catalog_rpcs_and_admin_guard.sql'),
+    'utf8',
+  );
+  assertBalancedSql(dynamicCatalogSql, 'dynamic catalog + admin guard migration');
+  assert.doesNotMatch(dynamicCatalogSql, /grant[\s\S]*to anon\b/i);
 });
 
 console.log('\n--------------------------------------------------------------------');

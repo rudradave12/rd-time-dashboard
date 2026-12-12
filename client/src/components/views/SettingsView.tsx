@@ -14,6 +14,7 @@ import {
   Smartphone,
   Tv,
   Usb,
+  UtensilsCrossed,
   Wifi,
 } from 'lucide-react';
 import { NavItem } from '../layout/Sidebar.tsx';
@@ -22,7 +23,7 @@ import { getOfflineQueueState, syncQueuedMutations } from '../../services/api.ts
 import { printerService, type DirectPrinterKind } from '../../services/printerService.ts';
 
 interface SettingsViewProps {
-  onNavigate: (view: NavItem) => void;
+  onNavigate: (view: NavItem | 'food-menu') => void;
   systemStatus: SystemStatusState;
 }
 
@@ -573,6 +574,30 @@ export function SettingsView({ onNavigate, systemStatus }: SettingsViewProps) {
             <li><span>2</span><p>Use “Add to Home Screen” or “Install app” in the browser menu.</p></li>
             <li><span>3</span><p>When internet drops, continue on a device that has already opened the app; its queued work syncs automatically later.</p></li>
           </ol>
+        </article>
+
+        <article className="settings-panel settings-panel-security">
+          <header className="settings-panel-header">
+            <div className="settings-panel-icon"><UtensilsCrossed size={19} /></div>
+            <div>
+              <span className="settings-panel-kicker">DYNAMIC MENU &amp; ADD-ONS</span>
+              <h2>Food Menu &amp; Pricing Catalogue</h2>
+            </div>
+          </header>
+          <p className="settings-panel-description">
+            Add or update categories, regular menu items, optional add-ons, prices, and display order across POS Bills, Session Food, and Advance Booking. Owner/Admin authorization enforced server-side.
+          </p>
+          <div style={{ marginTop: '0.85rem' }}>
+            <button
+              id="btn-open-food-menu-manager"
+              type="button"
+              className="btn btn-primary compact"
+              onClick={() => onNavigate('food-menu')}
+            >
+              <UtensilsCrossed size={14} />
+              <span>Open Food Menu Manager</span>
+            </button>
+          </div>
         </article>
 
         <article className="settings-panel settings-panel-security">

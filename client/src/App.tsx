@@ -43,6 +43,9 @@ const PosBillsView = lazy(() =>
 const SessionFoodView = lazy(() =>
   import('./components/views/SessionFoodView.tsx').then((m) => ({ default: m.SessionFoodView }))
 );
+const FoodMenuManagementView = lazy(() =>
+  import('./components/views/FoodMenuManagementView.tsx').then((m) => ({ default: m.FoodMenuManagementView }))
+);
 import { useSystemStatus } from './hooks/useSystemStatus.ts';
 import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
 import { useLiveSessions } from './hooks/useLiveSessions.ts';
@@ -52,7 +55,7 @@ import { signOutFromFirebase } from './services/firebase.ts';
 import { useOverlayScrollLock } from './hooks/useOverlayScrollLock.ts';
 import { printerService } from './services/printerService.ts';
 
-export type AppView = NavItem | 'new-session' | 'new-booking' | 'session-food';
+export type AppView = NavItem | 'new-session' | 'new-booking' | 'session-food' | 'food-menu';
 
 export default function App() {
   return (
@@ -111,6 +114,7 @@ function getViewFromLocation(): AppView {
   if (target === 'history') return 'history';
   if (target === 'pos-bills' || target === 'pos') return 'pos-bills';
   if (target === 'display' || target === 'tv-display') return 'display';
+  if (target === 'settings/food-menu' || target === 'food-menu') return 'food-menu';
   if (target === 'settings') return 'settings';
   if (target === 'session-food' || /^sessions\/[^/]+\/food$/.test(target)) return 'session-food';
   return 'dashboard';
@@ -140,6 +144,7 @@ function updateBrowserUrl(view: AppView, sessionId?: string) {
     targetPath = sessionId ? `/sessions/${encodeURIComponent(sessionId)}/food` : '/session-food';
   }
   else if (view === 'display') targetPath = '/tv-display';
+  else if (view === 'food-menu') targetPath = '/settings/food-menu';
   else if (view !== 'dashboard') targetPath = `/${view}`;
 
   if (window.location.pathname !== targetPath && (window.location.pathname + window.location.hash) !== targetPath) {
@@ -252,6 +257,8 @@ function DashboardWorkspace() {
       ? 'sessions'
       : currentView === 'new-booking'
       ? 'bookings'
+      : currentView === 'food-menu'
+      ? 'settings'
       : (currentView as NavItem)
   );
 
@@ -357,6 +364,12 @@ function DashboardWorkspace() {
           )}
           {currentView === 'settings' && (
             <SettingsView onNavigate={navigateTo} systemStatus={systemStatus} />
+          )}
+          {currentView === 'food-menu' && (
+            <FoodMenuManagementView
+              onBack={() => navigateTo('settings')}
+              onOpenPos={() => navigateTo('pos-bills')}
+            />
           )}
         </Suspense>
       </MainLayout>

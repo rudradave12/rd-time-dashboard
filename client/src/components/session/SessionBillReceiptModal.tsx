@@ -196,7 +196,15 @@ export function SessionBillReceiptModal({
                 {activeBill.items.map((item) => (
                   <tr key={item.id}>
                     <td>
-                      <div>{item.foodNameSnapshot}</div>
+                      <div>
+                        {item.foodNameSnapshot}
+                        {item.itemTypeSnapshot === 'ADD_ON' && (
+                          <span className="pos-addon-badge" style={{ marginLeft: '0.35rem' }}>Add-on</span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        {item.categoryLabelSnapshot}
+                      </div>
                       {(item.bookingQuantity > 0 || item.sessionQuantity > 0) && (
                         <span className="session-source-chip">
                           {item.bookingQuantity > 0 ? `Booking: ${item.bookingQuantity}` : ''}

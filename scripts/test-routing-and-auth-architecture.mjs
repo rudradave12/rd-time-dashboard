@@ -46,6 +46,8 @@ runTest('isLegitimateAppRoute recognizes all authorized dashboard and public rou
   assert.equal(gateCode.includes("'advanced-booking'"), true);
   assert.equal(gateCode.includes("'pos-bills'"), true);
   assert.equal(gateCode.includes("'pos'"), true);
+  assert.equal(gateCode.includes("'settings/food-menu'"), true);
+  assert.equal(gateCode.includes("'food-menu'"), true);
   assert.equal(gateCode.includes("'/tv-display'"), true);
   assert.equal(gateCode.includes("'/display'"), true);
   assert.equal(gateCode.includes("'/login'"), true);
@@ -89,6 +91,14 @@ runTest('/tv-display requires authentication and renders DisplaySettingsView', (
   assert.equal(appCode.includes("target === 'tv-display'"), true);
   assert.equal(appCode.includes("<DisplaySettingsView onNavigate={navigateTo} />"), true);
   assert.notEqual(gateCode.includes("normalized === '/tv-display'"), true, '/tv-display must never be marked public');
+});
+
+runTest('/settings/food-menu and /food-menu require authentication and render FoodMenuManagementView', () => {
+  assert.equal(appCode.includes("target === 'settings/food-menu'"), true);
+  assert.equal(appCode.includes("target === 'food-menu'"), true);
+  assert.equal(appCode.includes('FoodMenuManagementView'), true);
+  assert.notEqual(gateCode.includes("normalized === '/settings/food-menu'"), true, '/settings/food-menu must never be marked public');
+  assert.notEqual(gateCode.includes("normalized === '/food-menu'"), true, '/food-menu must never be marked public');
 });
 
 // -------------------------------------------------------------

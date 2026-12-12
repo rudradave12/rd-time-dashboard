@@ -434,7 +434,9 @@ function summarizeBillSetups(bill: PosBill): string {
 
 function summarizeBillFoodItems(bill: PosBill): string {
   const foodItems = bill.foodItems ?? [];
-  return foodItems.map((item) => `${item.foodNameSnapshot} x${item.quantity}`).join('; ');
+  return foodItems
+    .map((item) => `${item.foodNameSnapshot}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} x${item.quantity}`)
+    .join('; ');
 }
 
 function getBillSetupSubtotal(bill: PosBill): number {
@@ -916,7 +918,7 @@ export async function exportPosFinancialsToExcel(
     styleExcelHeaderRow(foodHdr as unknown as Parameters<typeof styleExcelHeaderRow>[0]);
     for (const food of financials.foodRevenue) {
       const fr = categorySheet.addRow([
-        food.foodName,
+        `${food.foodName}${food.itemType === 'ADD_ON' ? ' [Add-on]' : ''}`,
         food.categoryLabel,
         food.billCount,
         food.totalRevenueInr,
@@ -1204,7 +1206,7 @@ export async function exportPosFinancialsToPdf(
       margin: { left: marginX, right: marginX, bottom: 16 },
       head: [['Food Item', 'Category', 'Bills', 'Qty Sold', 'Total Revenue']],
       body: financials.foodRevenue.map((f) => [
-        f.foodName,
+        `${f.foodName}${f.itemType === 'ADD_ON' ? ' [Add-on]' : ''}`,
         f.categoryLabel,
         String(f.billCount),
         String(f.totalQuantity),

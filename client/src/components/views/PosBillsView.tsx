@@ -5,6 +5,7 @@ import {
   History,
   PlusCircle,
   RefreshCw,
+  UtensilsCrossed,
   Wifi,
   WifiOff,
   X,
@@ -196,6 +197,18 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
             {realtimeConnected ? <Wifi size={13} color="var(--accent-emerald)" /> : <WifiOff size={13} color="var(--accent-amber)" />}
             <span>{fromCache ? 'Offline Cache' : realtimeConnected ? 'Live Sync' : `Sync: ${syncStatus}`}</span>
           </div>
+
+          {_onNavigate && (
+            <button
+              type="button"
+              className="btn btn-secondary compact"
+              onClick={() => _onNavigate('food-menu')}
+              title="Open Dynamic Food Menu & Add-ons Manager"
+            >
+              <UtensilsCrossed size={14} />
+              <span>Manage Menu</span>
+            </button>
+          )}
 
           <div className="pos-mode-tabs" role="tablist" aria-label="POS Bills sections">
             <button

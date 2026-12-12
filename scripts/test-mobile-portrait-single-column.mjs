@@ -209,7 +209,8 @@ async function buildHarness() {
       build.onLoad({ filter: /.*/, namespace: 'mock-supabase' }, () => ({
         resolveDir: rootDir,
         contents: `
-          import { POS_SETUPS, POS_PRICING_RULES, POS_PRICING_VERSION, POS_FOOD_MENU } from '@rd-dashboard/shared';
+          import { POS_SETUPS, POS_PRICING_RULES, POS_PRICING_VERSION } from '@rd-dashboard/shared';
+          import { TEST_DYNAMIC_FOOD_CATEGORIES, makeUnpricedFoodCatalog } from './scripts/fixtures/dynamicFoodCatalogFixture.mjs';
 
           const now = new Date();
           const pad = (n) => String(n).padStart(2, '0');
@@ -236,6 +237,7 @@ async function buildHarness() {
 
           const pricingRulesPayload = {
             pricingVersion: POS_PRICING_VERSION,
+            foodCategories: TEST_DYNAMIC_FOOD_CATEGORIES,
             setups: POS_SETUPS.map((s) => ({ ...s, setupCode: s.code, displayName: s.name, isActive: true })),
             rules: POS_SETUPS.flatMap((s) =>
               POS_PRICING_RULES.filter((r) => r.category === s.category).map((r) => ({
@@ -253,8 +255,8 @@ async function buildHarness() {
                 isActive: true,
               }))
             ),
-            foodItems: POS_FOOD_MENU.map((f) =>
-              f.id === 'maggi' ? { ...f, priceInr: 60 } : f
+            foodItems: makeUnpricedFoodCatalog().map((f) =>
+              f.id === 'maggi' ? { ...f, priceInr: 80 } : f
             ),
           };
 
@@ -283,12 +285,31 @@ async function buildHarness() {
               return builder;
             },
             channel() {
-              const ch = { on() { return ch; }, subscribe(cb) { setTimeout(() => cb('SUBSCRIBED'), 5); return ch; }, unsubscribe: async () => {} };
+              const ch = { on() { return ch; }, subscribe(cb) { if (typeof cb === 'function') setTimeout(() => cb('SUBSCRIBED'), 5); return ch; }, unsubscribe: async () => {} };
               return ch;
             },
             async removeChannel() {},
             async rpc(name) {
               if (name === 'rd_get_configured_booking_food_ids') return { data: ['maggi'], error: null };
+              if (name === 'rd_get_booking_food_catalog') {
+                return {
+                  data: {
+                    catalogVersion: 'mob-v1',
+                    categories: TEST_DYNAMIC_FOOD_CATEGORIES,
+                    items: makeUnpricedFoodCatalog().map((f) => ({
+                      id: f.id,
+                      name: f.name,
+                      categoryId: f.categoryId,
+                      categoryName: f.categoryName,
+                      categorySortOrder: f.categorySortOrder,
+                      itemType: f.itemType,
+                      sortOrder: f.sortOrder,
+                      priceConfigured: f.id === 'maggi',
+                    })),
+                  },
+                  error: null,
+                };
+              }
               if (name === 'rd_pos_get_pricing_rules') return { data: pricingRulesPayload, error: null };
               if (name === 'rd_pos_list_bills') {
                 return {

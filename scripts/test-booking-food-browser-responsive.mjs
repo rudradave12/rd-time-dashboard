@@ -165,6 +165,7 @@ async function buildBookingHarness() {
         resolveDir: rootDir,
         contents: `
           import { validateBookingFoodSelections, parseAndValidateBookingAmountInput } from './client/src/utils/bookingEnhancements.ts';
+          import { TEST_DYNAMIC_FOOD_CATEGORIES, TEST_BOOKING_FOOD_CATALOG } from './scripts/fixtures/dynamicFoodCatalogFixture.mjs';
 
           const nowDate = new Date();
           const pad = (n) => String(n).padStart(2, '0');
@@ -290,7 +291,7 @@ async function buildBookingHarness() {
           export const supabase = {
             realtime: { setAuth: async () => {} },
             channel() {
-              const ch = { on() { return ch; }, subscribe(cb) { setTimeout(() => cb('SUBSCRIBED'), 5); return ch; }, unsubscribe: async () => {} };
+              const ch = { on() { return ch; }, subscribe(cb) { if (typeof cb === 'function') setTimeout(() => cb('SUBSCRIBED'), 5); return ch; }, unsubscribe: async () => {} };
               return ch;
             },
             async removeChannel() {},
@@ -316,6 +317,20 @@ async function buildBookingHarness() {
 
               if (name === 'rd_get_configured_booking_food_ids') {
                 return { data: [...configuredBookingFoodIds], error: null };
+              }
+
+              if (name === 'rd_get_booking_food_catalog') {
+                return {
+                  data: {
+                    catalogVersion: 'qa-booking-v1',
+                    categories: TEST_DYNAMIC_FOOD_CATEGORIES,
+                    items: TEST_BOOKING_FOOD_CATALOG.map((item) => ({
+                      ...item,
+                      priceConfigured: configuredBookingFoodIds.includes(item.id),
+                    })),
+                  },
+                  error: null,
+                };
               }
 
               if (name === 'rd_booking_json') {
@@ -617,14 +632,17 @@ async function main() {
     `);
     console.log('  [BROWSER BOOT]', bootState);
 
-    await runTest('NewBookingView disables unconfigured booking food (Price Pending) before prices are set, then enables all configured food cleanly', async () => {
+    await runTest('NewBookingView disables unconfigured booking food cleanly before prices are set, then enables all configured food cleanly', async () => {
       const unpricedState = await cdp.eval(`
         const cards = Array.from(document.querySelectorAll('[data-food-item-id]'));
-        const allDisabled = cards.length === 10 && cards.every((c) => c.querySelector('.booking-food-item-toggle')?.disabled === true);
-        const showsPricePending = (document.querySelector('.booking-food-section')?.textContent || '').includes('Price Pending');
+        const allDisabled = cards.length === 19 && cards.every((c) => c.querySelector('.booking-food-item-toggle')?.disabled === true);
+        const sectionText = document.querySelector('.booking-food-section')?.textContent || '';
+        const showsUnavailableNotice = sectionText.includes('Unavailable') && sectionText.includes('Food items without approved prices cannot be added yet');
         window.__qaSetConfiguredBookingFoodIds([
-          'maggi', 'chinese_bhel', 'sweet_corn', 'kulhad_pizza', 'pasta',
-          'masala_khakhra', 'cold_coffee', 'hot_coffee', 'cupcake', 'milkshakes'
+          'strawberry_shake', 'chocolate_shake', 'oreo_shake', 'cold_coffee', 'hot_coffee', 'kulhad_tea',
+          'cheese_toast', 'jam_cheese_toast', 'chocolate_cheese_toast', 'chilli_cheese_toast',
+          'maggi', 'vegetable_maggi', 'masala_khichiya', 'chinese_bhel', 'tandoori_sweet_corn', 'sweet_corn',
+          'butter', 'crush_cheese', 'melted_cheese'
         ]);
         document.getElementById('qa-nav-bookings').click();
         await new Promise((r) => setTimeout(r, 100));
@@ -635,10 +653,10 @@ async function main() {
           if (m && !m.disabled) break;
         }
         const enabledAfter = document.querySelector('[data-food-item-id="maggi"] .booking-food-item-toggle')?.disabled === false;
-        return { allDisabled, showsPricePending, enabledAfter };
+        return { allDisabled, showsUnavailableNotice, enabledAfter };
       `);
-      assert.equal(unpricedState.allDisabled, true, 'All 10 items must be disabled when unconfigured');
-      assert.equal(unpricedState.showsPricePending, true, 'Unconfigured items must show Price Pending');
+      assert.equal(unpricedState.allDisabled, true, 'All 19 items must be disabled when unconfigured');
+      assert.equal(unpricedState.showsUnavailableNotice, true, 'Unconfigured items must show Unavailable notice');
       assert.equal(unpricedState.enabledAfter, true, 'Configured items must become interactive once priced');
     });
 
@@ -829,12 +847,12 @@ async function main() {
         const editSheet = document.querySelector('.booking-edit-sheet');
         const initialAmountValue = document.getElementById('edit-booking-manual-amount-input').value;
 
-        // Edit food: Maggi -> 3, remove Cold Coffee, add Cupcake (1)
+        // Edit food: Maggi -> 3, remove Cold Coffee, add Butter add-on (1)
         editSheet.querySelector('[data-food-item-id="maggi"] button[aria-label*="Increase"]').click();
         await new Promise((r) => setTimeout(r, 35));
         editSheet.querySelector('[data-food-item-id="cold_coffee"] button[aria-label*="Remove"]').click();
         await new Promise((r) => setTimeout(r, 35));
-        editSheet.querySelector('[data-food-item-id="cupcake"] .booking-food-item-toggle').click();
+        editSheet.querySelector('[data-food-item-id="butter"] .booking-food-item-toggle').click();
         await new Promise((r) => setTimeout(r, 35));
 
         // Switch status to Unpaid + change manual amount to 200 (must stay Unpaid with 200!)
@@ -861,7 +879,7 @@ async function main() {
         return {
           showsInitialDetails,
           initialAmountValue,
-          detailUpdatedFood: rohanDetailText.includes('Maggi') && rohanDetailText.includes('3') && rohanDetailText.includes('Cupcake') && !rohanDetailText.includes('Cold Coffee'),
+          detailUpdatedFood: rohanDetailText.includes('Maggi') && rohanDetailText.includes('3') && rohanDetailText.includes('Butter') && !rohanDetailText.includes('Cold Coffee'),
           detailUpdatedPayment: rohanDetailText.includes('Unpaid') && rohanDetailText.includes('₹200'),
           legacyLoadsSafely: legacyDetailText.includes('Legacy Guest') && legacyDetailText.includes('Not entered') && legacyDetailText.includes('No food items selected'),
           rpcCalls: window.__bookingRpcLog || [],
@@ -979,16 +997,16 @@ async function main() {
         editBtn.click();
         for (let i = 0; i < 30; i++) {
           await new Promise((r) => setTimeout(r, 40));
-          const cBtn = document.querySelector('.booking-edit-sheet [data-food-item-id="cupcake"] .booking-food-item-toggle');
-          if (cBtn && !cBtn.disabled) break;
+          const bBtn = document.querySelector('.booking-edit-sheet [data-food-item-id="butter"] .booking-food-item-toggle');
+          if (bBtn && !bBtn.disabled) break;
         }
 
         const editSheet = document.querySelector('.booking-edit-sheet');
         editSheet.querySelector('[data-food-item-id="maggi"] button[aria-label*="Remove"]')?.click();
         await new Promise((r) => setTimeout(r, 40));
-        editSheet.querySelector('[data-food-item-id="cupcake"] .booking-food-item-toggle')?.click();
+        editSheet.querySelector('[data-food-item-id="butter"] .booking-food-item-toggle')?.click();
         await new Promise((r) => setTimeout(r, 40));
-        editSheet.querySelector('[data-food-item-id="cupcake"] button[aria-label*="Increase"]')?.click();
+        editSheet.querySelector('[data-food-item-id="butter"] button[aria-label*="Increase"]')?.click();
         await new Promise((r) => setTimeout(r, 40));
 
         document.getElementById('edit-booking-status-paid').click();
@@ -1005,7 +1023,7 @@ async function main() {
         }
         for (let i = 0; i < 30; i++) {
           const panel = document.querySelector('.bookings-expanded-panel')?.textContent || '';
-          if (panel.includes('Cupcake') && panel.includes('Paid')) break;
+          if (panel.includes('Butter') && panel.includes('Paid')) break;
           await new Promise((r) => setTimeout(r, 50));
         }
 
@@ -1021,9 +1039,9 @@ async function main() {
 
       assert.match(mixedOutcome.expandedText, /Paid/);
       assert.match(mixedOutcome.expandedText, /₹350/);
-      assert.match(mixedOutcome.expandedText, /Cupcake/);
+      assert.match(mixedOutcome.expandedText, /Butter/);
       assert.doesNotMatch(mixedOutcome.expandedText, /Maggi/);
-      assert.match(mixedOutcome.ticketText, /Cupcake\s+x2/);
+      assert.match(mixedOutcome.ticketText, /Butter(?:\s*\[Add-on\])?\s+x2/);
       assert.match(mixedOutcome.ticketText, /Paid/);
       assert.match(mixedOutcome.ticketText, /Rs\. 350/);
     });
