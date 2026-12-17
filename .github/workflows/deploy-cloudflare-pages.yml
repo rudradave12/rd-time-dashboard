@@ -1,0 +1,104 @@
+name: Deploy RD Time Dashboard to Cloudflare Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rd-dashboard-cloudflare-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy production
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the SHA-256 GitHub repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Load public browser configuration from Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl --fail --silent --show-error \
+            --header "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            --header "Content-Type: application/json" \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/rd-dashboard-web" \
+            --output "${RUNNER_TEMP}/rd-pages-project.json"
+
+          node <<'NODE'
+          const fs = require('node:fs');
+
+          const configPath = `${process.env.RUNNER_TEMP}/rd-pages-project.json`;
+          const payload = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+
+          if (payload.success !== true || !payload.result) {
+            throw new Error('Unable to read the existing Cloudflare Pages project configuration.');
+          }
+
+          const envVars = payload.result.deployment_configs?.production?.env_vars ?? {};
+          const required = [
+            'VITE_SUPABASE_URL',
+            'VITE_SUPABASE_PUBLISHABLE_KEY',
+            'VITE_FIREBASE_API_KEY',
+            'VITE_FIREBASE_AUTH_DOMAIN',
+            'VITE_FIREBASE_PROJECT_ID',
+            'VITE_FIREBASE_STORAGE_BUCKET',
+            'VITE_FIREBASE_MESSAGING_SENDER_ID',
+            'VITE_FIREBASE_APP_ID',
+            'VITE_FIREBASE_MEASUREMENT_ID',
+          ];
+
+          const lines = [];
+          for (const name of required) {
+            const entry = envVars[name];
+            if (!entry || entry.type !== 'plain_text' || typeof entry.value !== 'string' || entry.value.length === 0) {
+              throw new Error(`Required public Pages build variable is missing or not plain text: ${name}`);
+            }
+            if (/[\\r\\n]/.test(entry.value)) {
+              throw new Error(`Invalid newline in Pages build variable: ${name}`);
+            }
+            lines.push(`${name}=${entry.value}`);
+          }
+
+          fs.appendFileSync(process.env.GITHUB_ENV, lines.join('\\n') + '\\n', { encoding: 'utf8', mode: 0o600 });
+          console.log(`Loaded ${required.length} public VITE_* build variables from the existing Pages configuration (values not printed).`);
+          NODE
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run repository tests
+        run: npm test
+
+      - name: Build production application
+        run: npm run build
+
+      - name: Deploy to the existing Cloudflare Pages project
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: >-
+          npx wrangler pages deploy client/dist
+          --project-name=rd-dashboard-web
+          --branch=main
