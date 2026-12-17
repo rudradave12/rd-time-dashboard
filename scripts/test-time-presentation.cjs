@@ -1,3 +1,6 @@
+const path = require('node:path');
+const sharedModulePath = path.join(__dirname, '..', 'shared', 'dist', 'index.js');
+
 const { 
   formatClockTime12, 
   formatSlot12, 
@@ -7,7 +10,7 @@ const {
   getPublicSetupName,
   EXACT_16_PUBLIC_SETUPS,
   PUBLIC_SETUP_NAME_MAP
-} = require('E:/RD DASHBOARD WEB APP/shared/dist/index.js');
+} = require(sharedModulePath);
 
 let passed = 0;
 let failed = 0;
@@ -115,7 +118,12 @@ assert(getPublicSetupName('pc-03', 'PC 03') === 'PC 03', 'pc-03 remains PC 03');
 assert(getPublicSetupName('pc-08', 'PC 08') === 'PC 08', 'pc-08 remains PC 08');
 assert(PUBLIC_SETUP_NAME_MAP['50-ps5-a'] === '50 A PS5', '50 A PS5 exists');
 assert(PUBLIC_SETUP_NAME_MAP['50-ps5-b'] === '50 B PS5', '50 B PS5 exists');
-assert(!Object.values(PUBLIC_SETUP_NAME_MAP).some(n => n.includes('50') && n.includes('PS4')), 'NO 50 PS4 stations exist');
+const fiftyPs4Setups = EXACT_16_PUBLIC_SETUPS.filter(setup => setup.category === '50_ps4');
+const fiftyPs5Setups = EXACT_16_PUBLIC_SETUPS.filter(setup => setup.category === '50_ps5');
+assert(fiftyPs4Setups.length === 1, 'Exactly one 50-inch PS4 station exists');
+assert(fiftyPs4Setups[0]?.name === '50 C PS4', '50-inch PS4 station is named 50 C PS4');
+assert(fiftyPs5Setups.length === 2, 'Exactly two 50-inch PS5 stations exist');
+assert(PUBLIC_SETUP_NAME_MAP['32-ps4-d'] === '50 C PS4', 'Historical station ID resolves to 50 C PS4');
 
 console.log('\n====================================================');
 console.log(`  SUMMARY: ${passed} PASSED, ${failed} FAILED`);
