@@ -49,7 +49,7 @@ jobs:
         run: npm run build:database
 
       - name: Prepare isolated SQLite data for integration tests
-        run: node database/scripts/prepare-ci-db.mjs
+        run: node scripts/prepare-ci-db.mjs
 
       - name: Run repository tests against the production build (IST)
         run: npm test
