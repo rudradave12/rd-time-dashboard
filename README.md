@@ -58,6 +58,9 @@ The complete deployment sequence is in
 [Cloudflare Pages deployment](docs/CLOUDFLARE_DEPLOYMENT.md) and
 [Supabase cloud cutover](docs/SUPABASE_CLOUD_CUTOVER.md).
 
+**Production hosting:** Cloudflare Pages is connected to this GitHub repository
+and uses the `main` branch for production deployments.
+
 Important: applying database migrations, deploying Edge Functions, setting
 server-side secrets, setting the Firebase staff custom claim, and sharing the
 Google workbook are external provider actions. The repository contains the
