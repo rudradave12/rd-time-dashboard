@@ -6,16 +6,22 @@ import { getSocket } from '../services/socket.ts';
 interface UseBookingsOptions {
   /** See useLiveSessions: public TV reads poll only the public display API. */
   publicDisplay?: boolean;
+  /** Skip live fetches and realtime subscriptions in non-production previews. */
+  disabled?: boolean;
 }
 
 const PUBLIC_DISPLAY_REFRESH_MS = 5000;
 const STAFF_RECONCILE_MS = 15000;
 
-export function useBookings({ publicDisplay = false }: UseBookingsOptions = {}) {
+export function useBookings({ publicDisplay = false, disabled = false }: UseBookingsOptions = {}) {
   const [upcomingBookings, setUpcomingBookings] = useState<BookingRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(!disabled);
 
   const refreshBookings = useCallback(async () => {
+    if (disabled) {
+      setLoading(false);
+      return;
+    }
     try {
       const data = publicDisplay ? await fetchPublicUpcomingBookings() : await fetchUpcomingBookings();
       setUpcomingBookings(data);
@@ -24,9 +30,13 @@ export function useBookings({ publicDisplay = false }: UseBookingsOptions = {}) 
     } finally {
       setLoading(false);
     }
-  }, [publicDisplay]);
+  }, [publicDisplay, disabled]);
 
   useEffect(() => {
+    if (disabled) {
+      setLoading(false);
+      return;
+    }
     if (publicDisplay) {
       void refreshBookings();
       const refreshTimer = window.setInterval(() => {

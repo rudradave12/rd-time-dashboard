@@ -1,224 +1,320 @@
-import { useState, useEffect } from 'react';
-import { Plus, Tv, ExternalLink, Clock, Zap } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  BarChart3,
+  Plus,
+} from 'lucide-react';
+import {
+  BookingRecord,
+  DashboardSummary,
+  GameSession,
+  PosFinancialsReport,
+  SOCKET_EVENTS,
+} from '@rd-dashboard/shared';
 import { SummaryCards } from '../dashboard/SummaryCards.tsx';
 import { DashboardLiveOperations } from '../dashboard/DashboardLiveOperations.tsx';
 import { DashboardUpcomingPreview } from '../dashboard/DashboardUpcomingPreview.tsx';
 import { useDashboardSummary } from '../../hooks/useDashboardSummary.ts';
 import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { useBookings } from '../../hooks/useBookings.ts';
+import { useStaffProfile, type PreviewUserSeed } from '../../hooks/useStaffProfile.ts';
 import { fetchConflictsApi } from '../../services/api.ts';
+import { fetchPosFinancials } from '../../services/posApi.ts';
 import { getSocket } from '../../services/socket.ts';
-import { SOCKET_EVENTS } from '@rd-dashboard/shared';
-import { SystemStatusState } from '../../hooks/useSystemStatus.ts';
-import { NavItem } from '../layout/Sidebar.tsx';
+import type { SystemStatusState } from '../../hooks/useSystemStatus.ts';
+import type { FullAppRoute } from '../../utils/navigationModel.ts';
 import { isShopClosed } from '../../utils/timeFormat.ts';
-import { getSessionTiming } from '../../utils/sessionTiming.ts';
-import { ShopClosedBanner } from '../common/ShopClosedBanner.tsx';
-import { NextAvailableModal } from '../booking/NextAvailableModal.tsx';
+import {
+  computeFloorAvailabilitySummary,
+  countHomeSessionFilters,
+  extractGreetingFirstName,
+  formatInrCompact,
+  getTimeOfDayGreeting,
+} from '../../utils/dashboardModel.ts';
+import { CircularProgressRing } from '../common/RdIllustrations.tsx';
 
 interface DashboardViewProps {
   systemStatus: SystemStatusState;
-  onNavigate: (view: NavItem | 'new-session' | 'new-booking') => void;
+  onNavigate: (view: FullAppRoute, entityId?: string) => void;
   onOpenBooking?: (stationId?: string) => void;
+  previewUser?: PreviewUserSeed;
+  /** Optional preview overrides so /prototype renders the exact production DashboardView */
+  previewData?: {
+    summary: DashboardSummary;
+    sessions: GameSession[];
+    bookings: BookingRecord[];
+    financials: PosFinancialsReport | null;
+    conflictsCount?: number;
+    now?: number;
+  };
 }
 
-export function DashboardView({ onNavigate }: DashboardViewProps) {
-  const { summary } = useDashboardSummary();
-  const { sessions, now } = useLiveSessions({ enableClockTick: true });
-  const { upcomingBookings } = useBookings();
-  const [conflictsCount, setConflictsCount] = useState<number>(0);
-  const [isNextAvailableOpen, setIsNextAvailableOpen] = useState<boolean>(false);
+export function DashboardView({ onNavigate, previewData, previewUser }: DashboardViewProps) {
+  const isPreview = Boolean(previewData);
+  const { profile } = useStaffProfile(previewUser);
+  const liveSummary = useDashboardSummary({ disabled: isPreview });
+  const liveSessions = useLiveSessions({ enableClockTick: !isPreview, disabled: isPreview });
+  const liveBookings = useBookings({ disabled: isPreview });
 
-  const endingSoonCount = sessions.filter(s => {
-    if (s.status !== 'active' && s.status !== 'paused') return false;
-    if (s.mode === 'OPEN_TIMER') return false;
-    const timing = getSessionTiming(s, now);
-    return timing.isOverdue || (timing.remainingSeconds !== null && timing.remainingSeconds <= 600);
-  }).length;
+  const summary = previewData ? previewData.summary : liveSummary.summary;
+  const sessions = previewData ? previewData.sessions : liveSessions.sessions;
+  const now = previewData ? (previewData.now ?? Date.now()) : liveSessions.now;
+  const upcomingBookings = previewData ? previewData.bookings : liveBookings.upcomingBookings;
+
+  const [conflictsCount, setConflictsCount] = useState<number>(previewData?.conflictsCount ?? 0);
+  const [todayFinancials, setTodayFinancials] = useState<PosFinancialsReport | null>(
+    previewData ? previewData.financials : null,
+  );
 
   useEffect(() => {
+    if (isPreview) return;
+    let active = true;
+
     const loadConflicts = async () => {
       try {
         const list = await fetchConflictsApi();
-        setConflictsCount(list.length);
-      } catch {}
+        if (active) setConflictsCount(list.length);
+      } catch {
+        // Keep current count on transient failure
+      }
     };
-    loadConflicts();
+
+    const loadFinancials = async () => {
+      try {
+        const report = await fetchPosFinancials({ dateRange: 'today' });
+        if (active) setTodayFinancials(report);
+      } catch {
+        if (active) setTodayFinancials(null);
+      }
+    };
+
+    void loadConflicts();
+    void loadFinancials();
 
     const socket = getSocket();
-    const handleConflictsSync = (list: any[]) => {
+    const handleConflictsSync = (list: unknown) => {
       if (Array.isArray(list)) {
         setConflictsCount(list.length);
       } else {
-        loadConflicts();
+        void loadConflicts();
       }
     };
 
     socket.on(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
     socket.on(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
     socket.on(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+    socket.on(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
 
     return () => {
+      active = false;
       socket.off(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
       socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
       socket.off(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+      socket.off(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
     };
-  }, []);
+  }, [isPreview]);
+
+  const shopClosed = isShopClosed(now) && !isPreview;
+  const greetingPrefix = useMemo(() => getTimeOfDayGreeting(now), [now]);
+  const staffFirstName = useMemo(
+    () => extractGreetingFirstName(profile.displayName),
+    [profile.displayName],
+  );
+
+  const todayDateLabel = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+      }).format(new Date(now));
+    } catch {
+      return 'Today';
+    }
+  }, [now]);
+
+  const filterCounts = useMemo(() => countHomeSessionFilters(sessions, now), [sessions, now]);
+  const floorSummary = useMemo(
+    () =>
+      computeFloorAvailabilitySummary(
+        sessions,
+        summary.totalSetupsCount || 16,
+        summary.availableSetupsCount,
+      ),
+    [sessions, summary.totalSetupsCount, summary.availableSetupsCount],
+  );
 
   return (
-    <div className="dashboard-content" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      {/* 1. Operations introduction and quick actions */}
-      <div className="dashboard-command-bar">
-        <div className="dashboard-intro">
-          <span className="dashboard-kicker">OPERATIONS OVERVIEW</span>
-          <h2 className="dashboard-title">Everything happening, clearly in view.</h2>
-          <p className="dashboard-subtitle">Monitor live play, reservations, and attention items from one calm workspace.</p>
-        </div>
-
-        <div className="top-bar-secondary-actions">
-          {isShopClosed() ? (
-            <div
-              className="dashboard-status-pill closed"
-              title="Shop is closed outside 10:00 AM – 11:30 PM operating hours"
-            >
-              <Clock size={13} style={{ flexShrink: 0 }} />
-              <span>SHOP CLOSED · OPENS 10:00 AM</span>
-            </div>
-          ) : (
-            <>
-              <button
-                id="btn-next-available-top"
-                className="btn btn-secondary"
-                style={{
-                  borderColor: 'rgba(56, 189, 248, 0.4)',
-                  color: '#38bdf8',
-                  background: 'rgba(56, 189, 248, 0.08)',
-                  fontWeight: 700,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-                onClick={() => setIsNextAvailableOpen(true)}
-                title="Find Next Available Slot Instantly (Quick Booking Mode)"
-              >
-                <Zap size={16} fill="#38bdf8" color="#38bdf8" />
-                <span>Next Available</span>
-              </button>
-
-              <button
-                id="btn-new-booking-top"
-                className="btn btn-action-primary"
-                onClick={() => onNavigate('new-session')}
-                title="Start New Game Session"
-              >
-                <Plus size={18} />
-                <span>New Session</span>
-              </button>
-            </>
-          )}
-
-          <a
-            id="btn-open-display"
-            href="/display"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-secondary"
-            title="Open Customer TV Display in New Window / Monitor"
-          >
-            <ExternalLink size={15} />
-            <span>Open TV Screen</span>
-          </a>
-
-          <button
-            id="btn-config-display"
-            className="btn btn-secondary"
-            onClick={() => onNavigate('display')}
-            title="Open Customer TV Display Settings"
-          >
-            <Tv size={15} />
-            <span>Configure TV</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Shop Closed Status Component */}
-      {isShopClosed() && <ShopClosedBanner compact />}
-
-      {/* Top Warning Banner if Conflicts Exist */}
-      {conflictsCount > 0 && (
-        <div 
-          onClick={() => onNavigate('conflicts')}
-          style={{
-            background: 'rgba(209, 123, 118, 0.12)',
-            border: '1px solid rgba(209, 123, 118, 0.4)',
-            borderRadius: 'var(--radius-md)',
-            padding: '0.85rem 1.25rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div style={{
-              width: '32px',
-              height: '32px',
-              borderRadius: '6px',
-              background: 'rgba(209, 123, 118, 0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#d17b76'
-            }}>
-              ⚠️
-            </div>
-            <div>
-              <span style={{ fontWeight: 800, color: '#e1a09a', fontSize: '0.9rem', display: 'block' }}>
-                {conflictsCount} BOOKING {conflictsCount === 1 ? 'CONFLICT' : 'CONFLICTS'} REQUIRE ATTENTION
-              </span>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                Overlapping station reservations or late start overruns detected.
-              </span>
-            </div>
+    <div className="dashboard-content rd-hd-page">
+      {/* 1. Compact Overview Section (Greeting + Date + 2-3 Essential Operational KPIs) */}
+      <section className="rd-hd-overview" aria-label="Home overview">
+        <div className="rd-hd-overview-head">
+          <div className="rd-hd-greeting-copy">
+            <h1 className="rd-hd-greeting-title">
+              {greetingPrefix}, {staffFirstName}
+            </h1>
+            <p className="rd-hd-greeting-sub">
+              {todayDateLabel} · {shopClosed ? 'Lounge closed · Opens 10:00 AM' : 'RD Game Zone · Open until 11:30 PM'}
+            </p>
           </div>
-          <span style={{ fontSize: '0.8rem', fontWeight: 800, color: '#e1a09a', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-            RESOLVE CONFLICTS →
-          </span>
+
+          {!shopClosed && (
+            <button
+              id="btn-home-new-session"
+              type="button"
+              className="rd-hd-overview-cta"
+              onClick={() => onNavigate('new-session')}
+            >
+              <Plus size={16} strokeWidth={2.5} />
+              <span>New Session</span>
+            </button>
+          )}
         </div>
+
+        <SummaryCards
+          summary={summary}
+          attentionCount={filterCounts.attention}
+          conflictsCount={conflictsCount}
+          onNavigate={(view) => onNavigate(view)}
+        />
+      </section>
+
+      {/* Conditional Conflict Strip (only shown when real booking conflicts exist) */}
+      {conflictsCount > 0 && (
+        <button
+          type="button"
+          className="rd-hd-conflict-strip"
+          onClick={() => onNavigate('conflicts')}
+        >
+          <span className="rd-hd-conflict-icon" aria-hidden="true">
+            <AlertTriangle size={17} />
+          </span>
+          <span className="rd-hd-conflict-text">
+            <strong>
+              {conflictsCount} booking {conflictsCount === 1 ? 'conflict' : 'conflicts'}
+            </strong>{' '}
+            need resolution
+          </span>
+          <ArrowRight size={15} className="rd-hd-conflict-arrow" aria-hidden="true" />
+        </button>
       )}
 
-      {/* 2. Compact Summary Blocks (ACTIVE NOW, ENDING SOON, UPCOMING, AVAILABLE) */}
-      <SummaryCards
-        summary={summary}
-        endingSoonCount={endingSoonCount}
-        onNavigate={onNavigate}
-      />
-
-      {/* 3. Short Operational Snapshot: Today's Live Operations (60%) & Upcoming Bookings (40%) */}
-      <div className="dashboard-operations-split" style={{ alignItems: 'stretch' }}>
-        <div className="operations-primary-column">
+      {/* 2. Primary Workspace: Live Operations First, Secondary Floor & Bookings Alongside/Below */}
+      <div className="rd-hd-main-grid">
+        {/* Highest Priority: Active Running Sessions with Large Readable Timers */}
+        <div className="rd-hd-primary-col">
           <DashboardLiveOperations
             sessions={sessions}
             now={now}
-            onNavigateToSessions={() => onNavigate('sessions')}
+            loading={!isPreview && liveSessions.loading}
+            error={!isPreview ? liveSessions.error : null}
+            onRetry={!isPreview ? () => void liveSessions.refreshSessions() : undefined}
+            onNavigateToSessions={(sessionId) => {
+              if (sessionId) {
+                onNavigate('session-detail', sessionId);
+              } else {
+                onNavigate('sessions');
+              }
+            }}
+            onStartSession={() => onNavigate('new-session')}
           />
         </div>
 
-        <div className="operations-secondary-column">
+        {/* Secondary Column: Compact Setup Availability, Conditional Bookings & Subtle Analytics Link */}
+        <div className="rd-hd-secondary-col">
+          {/* Gaming Setup Availability */}
+          <section className="rd-hd-panel" aria-labelledby="rd-hd-avail-heading">
+            <div className="rd-hd-section-head">
+              <div>
+                <h2 id="rd-hd-avail-heading" className="rd-hd-section-title">
+                  Gaming Setup Availability
+                </h2>
+                <p className="rd-hd-section-sub tabular-nums">
+                  {floorSummary.occupied} occupied · {floorSummary.available} available of{' '}
+                  {floorSummary.total}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="rd-hd-text-link"
+                onClick={() => onNavigate('availability')}
+              >
+                <span>Open Floor</span>
+                <ArrowRight size={15} />
+              </button>
+            </div>
+
+            <div className="rd-hd-avail-card">
+              <div className="rd-hd-avail-ring-col">
+                <CircularProgressRing
+                  percent={floorSummary.utilizationPct}
+                  size={78}
+                  strokeWidth={7}
+                  color={floorSummary.utilizationPct >= 85 ? '#BA1A1A' : '#F16B36'}
+                  centerTop={`${floorSummary.utilizationPct}%`}
+                  centerBottom={`${floorSummary.occupied}/${floorSummary.total}`}
+                />
+              </div>
+
+              <div className="rd-hd-zone-list">
+                {floorSummary.zones.map((zone) => (
+                  <div key={zone.id} className="rd-hd-zone-row">
+                    <div className="rd-hd-zone-head">
+                      <span className="rd-hd-zone-name">{zone.label}</span>
+                      <span className="rd-hd-zone-ratio tabular-nums">
+                        <strong>{zone.active}</strong>/{zone.total} · {zone.available} free
+                      </span>
+                    </div>
+                    <div className="rd-hd-zone-track" aria-hidden="true">
+                      <span
+                        className="rd-hd-zone-fill"
+                        style={{ width: `${zone.utilizationPct}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Upcoming Bookings (compact preview or minimal empty strip) */}
           <DashboardUpcomingPreview
             bookings={upcomingBookings}
             onNavigateToBookings={() => onNavigate('bookings')}
+            onNewBooking={() => onNavigate('new-booking')}
           />
+
+          {/* Compact Subtle Revenue Link (detailed analytics stays in Business Analytics & POS) */}
+          {todayFinancials && todayFinancials.billCount > 0 && (
+            <button
+              type="button"
+              className="rd-hd-revenue-strip"
+              onClick={() => onNavigate('analytics')}
+              aria-label={`Today's billed total ${formatInrCompact(todayFinancials.totalBilledSalesInr)} across ${todayFinancials.billCount} bills. Open Business Analytics`}
+            >
+              <span className="rd-hd-rev-strip-icon" aria-hidden="true">
+                <BarChart3 size={17} />
+              </span>
+              <div className="rd-hd-rev-strip-copy">
+                <span className="rd-hd-rev-strip-label">Today&apos;s Counter</span>
+                <strong className="rd-hd-rev-strip-val tabular-nums">
+                  {formatInrCompact(todayFinancials.totalBilledSalesInr)}
+                  <small>
+                    {' '}
+                    · {todayFinancials.billCount} {todayFinancials.billCount === 1 ? 'bill' : 'bills'}
+                  </small>
+                </strong>
+              </div>
+              <span className="rd-hd-rev-strip-link">
+                <span>Analytics</span>
+                <ArrowRight size={14} />
+              </span>
+            </button>
+          )}
         </div>
       </div>
-
-      <NextAvailableModal
-        isOpen={isNextAvailableOpen}
-        onClose={() => setIsNextAvailableOpen(false)}
-        onSessionStarted={() => onNavigate('sessions')}
-        onBookingConfirmed={() => onNavigate('bookings')}
-      />
     </div>
   );
 }

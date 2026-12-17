@@ -1,0 +1,491 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>RD Time — Mobile Main Dashboard</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'brand-orange': '#F16B36',
+        'warm-orange': '#FFAA65',
+        'apricot': '#FFD5B6',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'light-primary': '#A93800',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#F16B36',
+        'light-on-primary-container': '#24232B',
+        'light-secondary': '#8D4D36',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FFD5B6',
+        'light-on-secondary-container': '#24232B',
+        'light-tertiary': '#006780',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#DEF4FF',
+        'light-on-tertiary-container': '#00313F',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FFF6EE',
+        'light-on-background': '#24232B',
+        'light-surface': '#FFF6EE',
+        'light-surface-dim': '#F5DED6',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#FFF1EC',
+        'light-surface-container': '#FFE9E3',
+        'light-surface-container-high': '#FBE3DC',
+        'light-surface-container-highest': '#F5DED6',
+        'light-on-surface': '#24232B',
+        'light-surface-variant': '#FDDBD0',
+        'light-on-surface-variant': '#58423A',
+        'light-outline': '#8C7168',
+        'light-outline-variant': '#E0C0B5',
+        'light-inverse-surface': '#24232B',
+        'light-inverse-on-surface': '#FFF6EE',
+        'light-inverse-primary': '#FFAA65',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '14px',
+        'md': '18px',
+        'lg': '24px',
+        'xl': '32px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '24px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Mulish"', 'sans-serif'],
+        'headline': ['"Mulish"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '800' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.4px', fontWeight: '800' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-lg-mobile': ['22px', { lineHeight: '28px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '700' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'press': '120ms',
+        'surface-enter': '240ms',
+        'progress-fill': '500ms',
+      },
+      transitionDelay: {
+        'press': '0ms',
+        'surface-enter': '0ms',
+        'progress-fill': '0ms',
+      },
+      transitionTimingFunction: {
+        'press': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'progress-fill': 'cubic-bezier(0.22, 1, 0.36, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600;700&amp;family=Mulish:wght@700;800&amp;family=Source+Code+Pro:wght@600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    @keyframes wavePulse {
+      0%, 100% { transform: scaleY(0.45); }
+      50% { transform: scaleY(1); }
+    }
+    .wave-bar {
+      transform-origin: bottom;
+      animation: wavePulse 1.1s ease-in-out infinite;
+    }
+    .wave-bar-2 { animation-delay: 0.2s; }
+    .wave-bar-3 { animation-delay: 0.4s; }
+    @media (prefers-reduced-motion: reduce) {
+      .wave-bar { animation: none; }
+      * { transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased selection:bg-apricot selection:text-light-on-surface">
+
+  <div class="relative min-h-[884px] w-full max-w-md mx-auto bg-light-surface overflow-x-hidden flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Warm Orange-to-Cream Ambient Backdrop -->
+    <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-96 bg-gradient-to-b from-apricot/80 via-light-surface-container-low to-light-surface"></div>
+    <div aria-hidden="true" class="pointer-events-none absolute -top-16 -right-12 w-56 h-56 rounded-full bg-brand-orange/25 blur-3xl"></div>
+    <div aria-hidden="true" class="pointer-events-none absolute top-24 -left-16 w-48 h-48 rounded-full bg-warm-orange/30 blur-3xl"></div>
+
+    <!-- Top App Header -->
+    <header class="relative z-10 flex items-center justify-between gap-2 px-page-margin pt-4 pb-2">
+      <button type="button" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-light-surface-container-lowest/75 backdrop-blur-md border border-light-surface-bright shadow-sm active:scale-95 transition-transform duration-press ease-press">
+        <span class="w-2.5 h-2.5 rounded-full bg-brand-orange" aria-hidden="true"></span>
+        <span data-design-text-token="label-sm" class="font-body text-label-sm text-light-on-surface">RD Lounge · Main</span>
+        <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">expand_more</span>
+      </button>
+
+      <div class="flex items-center gap-2">
+        <!-- COMPONENT: button-icon -->
+        <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Notifications, 2 unread" class="relative inline-flex items-center justify-center w-10 h-10 rounded-full bg-light-surface-container-lowest/75 backdrop-blur-md border border-light-surface-bright text-light-on-surface shadow-sm hover:bg-light-surface-bright active:scale-95 transition-transform duration-press ease-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-orange">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">notifications</span>
+          <span class="absolute top-2 right-2.5 w-2 h-2 rounded-full bg-brand-orange ring-2 ring-light-surface-bright" aria-hidden="true"></span>
+        </button>
+
+        <button type="button" aria-label="Staff profile: Mia" class="inline-flex items-center justify-center w-10 h-10 rounded-full bg-gradient-to-br from-brand-orange to-warm-orange text-light-on-surface border-2 border-light-surface-bright shadow-sm active:scale-95 transition-transform duration-press ease-press">
+          <span data-design-text-token="label-sm" class="font-headline text-label-sm">MK</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Greeting & Shift Overview -->
+    <main class="relative z-10 flex-1 flex flex-col gap-gutter-lg pt-2">
+      <section class="px-page-margin flex flex-col gap-1">
+        <p data-design-text-token="label-sm" class="font-body text-label-sm text-light-on-surface-variant">Sun, Dec 13 · Morning Shift</p>
+        <!-- COMPONENT: typography-display -->
+        <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="display-lg-mobile" class="font-headline text-display-lg-mobile text-light-on-surface text-balance">Good morning, Mia</h1>
+        <!-- COMPONENT: typography-body -->
+        <p data-component-id="typography-body" data-component-type="typography" data-component-variant="body" data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant text-pretty">6 stations running live · 2 bookings at 11:30 AM</p>
+      </section>
+
+      <!-- 3-Column Frosted Glass KPI Grid -->
+      <section aria-label="Shift key metrics" class="px-page-margin grid grid-cols-3 gap-gutter-sm items-stretch">
+        <!-- KPI 1: Occupied -->
+        <a href="#availability" class="h-full p-3 rounded-md bg-light-surface-container-lowest/75 backdrop-blur-md border border-light-surface-bright shadow-lg shadow-brand-orange/10 flex flex-col justify-between gap-2 active:scale-[0.98] transition-transform duration-press ease-press">
+          <div class="flex items-center justify-between gap-1">
+            <span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-apricot/70 text-light-primary">
+              <span class="material-symbols-outlined text-body-md" aria-hidden="true">sports_esports</span>
+            </span>
+            <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">north_east</span>
+          </div>
+          <div class="flex flex-col">
+            <span data-design-text-token="headline-lg-mobile" class="font-headline text-headline-lg-mobile text-light-on-surface tabular-nums">10/14</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Occupied</span>
+          </div>
+        </a>
+
+        <!-- KPI 2: Running Timers -->
+        <a href="#sessions" class="h-full p-3 rounded-md bg-light-surface-container-lowest/75 backdrop-blur-md border border-light-surface-bright shadow-lg shadow-brand-orange/10 flex flex-col justify-between gap-2 active:scale-[0.98] transition-transform duration-press ease-press">
+          <div class="flex items-center justify-between gap-1">
+            <span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-success-container text-on-success-container">
+              <span class="material-symbols-outlined text-body-md" aria-hidden="true">timer</span>
+            </span>
+            <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">north_east</span>
+          </div>
+          <div class="flex flex-col">
+            <span data-design-text-token="headline-lg-mobile" class="font-headline text-headline-lg-mobile text-light-on-surface tabular-nums">6</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Running</span>
+          </div>
+        </a>
+
+        <!-- KPI 3: Shift Revenue -->
+        <a href="#analytics" class="h-full p-3 rounded-md bg-light-surface-container-lowest/75 backdrop-blur-md border border-light-surface-bright shadow-lg shadow-brand-orange/10 flex flex-col justify-between gap-2 active:scale-[0.98] transition-transform duration-press ease-press">
+          <div class="flex items-center justify-between gap-1">
+            <span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-warning-container text-on-warning-container">
+              <span class="material-symbols-outlined text-body-md" aria-hidden="true">payments</span>
+            </span>
+            <span class="material-symbols-outlined text-body-md text-light-on-surface-variant" aria-hidden="true">north_east</span>
+          </div>
+          <div class="flex flex-col">
+            <span data-design-text-token="headline-lg-mobile" class="font-headline text-headline-lg-mobile text-light-on-surface tabular-nums">$486</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Today Rev</span>
+          </div>
+        </a>
+      </section>
+
+      <!-- System Health & Printer Status Banner -->
+      <section class="px-page-margin">
+        <a href="#operations" class="p-3 rounded-md bg-light-surface-container-lowest/75 backdrop-blur-md border border-light-surface-bright shadow-md shadow-brand-orange/10 flex items-center justify-between gap-3 active:scale-[0.99] transition-transform duration-press ease-press">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="inline-flex items-center justify-center w-10 h-10 shrink-0 rounded-full bg-gradient-to-br from-brand-orange to-warm-orange text-light-on-primary shadow-sm shadow-brand-orange/30">
+              <span class="material-symbols-outlined text-title-md" aria-hidden="true">check_circle</span>
+            </span>
+            <div class="flex flex-col min-w-0">
+              <span data-design-text-token="label-lg" class="font-body text-label-lg text-light-on-surface">All stations online</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Realtime sync active · Thermal printer ready</span>
+            </div>
+          </div>
+          <span class="material-symbols-outlined text-title-md text-light-on-surface-variant shrink-0" aria-hidden="true">chevron_right</span>
+        </a>
+      </section>
+
+      <!-- Overlapping Dark Glass Active Sessions Sheet -->
+      <section aria-label="Active sessions" class="flex-1 px-page-margin pt-5 pb-28 rounded-t-xl bg-light-inverse-surface text-light-inverse-on-surface shadow-2xl border-t border-light-surface-bright/20 flex flex-col gap-gutter-md">
+        <!-- Sheet Header -->
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 data-design-text-token="title-lg" class="font-headline text-title-lg text-light-inverse-on-surface">Active Sessions</h2>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-brand-orange/20 border border-brand-orange/40 text-apricot">
+              <span class="w-1.5 h-1.5 rounded-full bg-brand-orange" aria-hidden="true"></span>
+              <span data-design-text-token="label-sm" class="font-body text-label-sm tabular-nums">4 Live</span>
+            </span>
+          </div>
+          <a href="#all-sessions" data-design-text-token="label-sm" class="font-body text-label-sm text-warm-orange hover:text-apricot">See all</a>
+        </div>
+
+        <!-- Session Filter Pills -->
+        <div role="tablist" aria-label="Filter active sessions" class="flex items-center gap-2 overflow-x-auto pb-1">
+          <button type="button" role="tab" aria-selected="true" data-filter="all" class="session-filter-btn shrink-0 px-3.5 py-1.5 rounded-full bg-light-primary text-light-on-primary transition-colors duration-press">
+            <span data-design-text-token="label-sm" class="font-body text-label-sm">All (4)</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" data-filter="fixed" class="session-filter-btn shrink-0 px-3.5 py-1.5 rounded-full bg-light-surface-bright/10 text-apricot hover:bg-light-surface-bright/20 transition-colors duration-press">
+            <span data-design-text-token="label-sm" class="font-body text-label-sm">Fixed (2)</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" data-filter="open" class="session-filter-btn shrink-0 px-3.5 py-1.5 rounded-full bg-light-surface-bright/10 text-apricot hover:bg-light-surface-bright/20 transition-colors duration-press">
+            <span data-design-text-token="label-sm" class="font-body text-label-sm">Open (2)</span>
+          </button>
+        </div>
+
+        <!-- Session Timer Cards List -->
+        <div id="session-list" class="flex flex-col gap-gutter-md">
+
+          <!-- Session 1: PS5 Lounge 01 (Fixed Duration) -->
+          <article data-session-card data-mode="fixed" data-direction="down" data-seconds="5058" data-running="true" class="p-4 rounded-md bg-light-surface-bright/10 backdrop-blur-md border border-light-surface-bright/15 flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex flex-col gap-0.5 min-w-0">
+                <div class="flex items-center gap-2">
+                  <span data-design-text-token="title-md" class="font-headline text-title-md text-light-inverse-on-surface">PS5 Lounge 01</span>
+                  <span data-design-text-token="label-sm" class="px-2 py-0.5 rounded-full bg-light-surface-bright/10 text-apricot font-body text-label-sm">Fixed 2h</span>
+                </div>
+                <span data-design-text-token="display-lg-mobile" class="session-clock font-headline text-display-lg-mobile text-light-inverse-on-surface tabular-nums tracking-tight">01:24:18</span>
+              </div>
+
+              <button type="button" aria-label="Pause PS5 Lounge 01 timer" class="toggle-timer-btn inline-flex items-center justify-center w-12 h-12 shrink-0 rounded-full bg-light-surface-bright text-light-on-surface shadow-md active:scale-95 transition-transform duration-press ease-press">
+                <span class="material-symbols-outlined text-headline-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">pause</span>
+              </button>
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+              <div class="w-full h-1.5 rounded-full bg-light-surface-bright/15 overflow-hidden">
+                <div class="h-full w-2/3 rounded-full bg-gradient-to-r from-brand-orange to-warm-orange"></div>
+              </div>
+              <div class="flex items-center justify-between text-apricot/90">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">4 Players · Food: $14.00</span>
+                <span data-design-text-token="label-sm" class="font-body text-label-sm tabular-nums">$38.00</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Session 2: PC Arena 04 (Open Timer) -->
+          <article data-session-card data-mode="open" data-direction="up" data-seconds="7905" data-running="true" class="p-4 rounded-md bg-light-surface-bright/10 backdrop-blur-md border border-light-surface-bright/15 flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex flex-col gap-0.5 min-w-0">
+                <div class="flex items-center gap-2">
+                  <span data-design-text-token="title-md" class="font-headline text-title-md text-light-inverse-on-surface">PC Arena 04</span>
+                  <span data-design-text-token="label-sm" class="px-2 py-0.5 rounded-full bg-brand-orange/25 text-apricot font-body text-label-sm">Open Timer</span>
+                </div>
+                <div class="flex items-center gap-2.5">
+                  <span data-design-text-token="display-lg-mobile" class="session-clock font-headline text-display-lg-mobile text-light-inverse-on-surface tabular-nums tracking-tight">02:11:45</span>
+                  <span class="inline-flex items-end gap-0.5 h-4" aria-hidden="true">
+                    <span class="wave-bar w-1 h-3 rounded-full bg-warm-orange"></span>
+                    <span class="wave-bar wave-bar-2 w-1 h-4 rounded-full bg-brand-orange"></span>
+                    <span class="wave-bar wave-bar-3 w-1 h-2.5 rounded-full bg-apricot"></span>
+                  </span>
+                </div>
+              </div>
+
+              <button type="button" aria-label="Pause PC Arena 04 timer" class="toggle-timer-btn inline-flex items-center justify-center w-12 h-12 shrink-0 rounded-full bg-light-surface-bright text-light-on-surface shadow-md active:scale-95 transition-transform duration-press ease-press">
+                <span class="material-symbols-outlined text-headline-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">pause</span>
+              </button>
+            </div>
+
+            <div class="flex items-center justify-between text-apricot/90 pt-1 border-t border-light-surface-bright/10">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm">2 Players · $8.50/hr</span>
+              <span data-design-text-token="label-sm" class="font-body text-label-sm tabular-nums">$18.60 accrued</span>
+            </div>
+          </article>
+
+          <!-- Session 3: VIP Booth 02 (Expiring Soon) -->
+          <article data-session-card data-mode="fixed" data-direction="down" data-seconds="522" data-running="true" class="p-4 rounded-md bg-brand-orange/15 backdrop-blur-md border border-brand-orange/40 flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex flex-col gap-0.5 min-w-0">
+                <div class="flex items-center gap-2">
+                  <span data-design-text-token="title-md" class="font-headline text-title-md text-light-inverse-on-surface">VIP Booth 02</span>
+                  <!-- COMPONENT: badge-warning -->
+                  <span data-component-id="badge-warning" data-component-type="badge" data-component-variant="warning" role="status" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warning-container text-on-warning-container">
+                    <span class="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden="true"></span>
+                    <span data-design-text-token="label-sm" class="font-body text-label-sm">Expiring</span>
+                  </span>
+                </div>
+                <span data-design-text-token="display-lg-mobile" class="session-clock font-headline text-display-lg-mobile text-warm-orange tabular-nums tracking-tight">00:08:42</span>
+              </div>
+
+              <button type="button" aria-label="Extend VIP Booth 02 by 30 minutes" class="inline-flex items-center justify-center px-3.5 py-2 rounded-full bg-warm-orange text-light-on-surface shadow-md active:scale-95 transition-transform duration-press ease-press">
+                <span data-design-text-token="label-sm" class="font-body text-label-sm">+30m</span>
+              </button>
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+              <div class="w-full h-1.5 rounded-full bg-light-surface-bright/15 overflow-hidden">
+                <div class="h-full w-11/12 rounded-full bg-brand-orange"></div>
+              </div>
+              <div class="flex items-center justify-between text-apricot/90">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">3 Players · Fixed 1h</span>
+                <span data-design-text-token="label-sm" class="font-body text-label-sm tabular-nums">$24.00</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Session 4: Pool Table 01 (Paused Open Timer) -->
+          <article data-session-card data-mode="open" data-direction="up" data-seconds="2770" data-running="false" class="p-4 rounded-md bg-light-surface-bright/10 backdrop-blur-md border border-light-surface-bright/15 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex flex-col gap-0.5 min-w-0">
+                <div class="flex items-center gap-2">
+                  <span data-design-text-token="title-md" class="font-headline text-title-md text-light-inverse-on-surface">Pool Table 01</span>
+                  <span data-design-text-token="label-sm" class="px-2 py-0.5 rounded-full bg-light-surface-bright/10 text-apricot font-body text-label-sm">Paused</span>
+                </div>
+                <span data-design-text-token="display-lg-mobile" class="session-clock font-headline text-display-lg-mobile text-apricot/80 tabular-nums tracking-tight">00:46:10</span>
+              </div>
+
+              <button type="button" aria-label="Resume Pool Table 01 timer" class="toggle-timer-btn inline-flex items-center justify-center w-12 h-12 shrink-0 rounded-full bg-light-surface-bright/20 text-light-inverse-on-surface border border-light-surface-bright/30 active:scale-95 transition-transform duration-press ease-press">
+                <span class="material-symbols-outlined text-headline-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">play_arrow</span>
+              </button>
+            </div>
+          </article>
+
+        </div>
+      </section>
+    </main>
+
+    <!-- Floating Frosted Bottom Navigation Dock + Quick-Start Button -->
+    <nav aria-label="Primary navigation" class="fixed bottom-4 inset-x-0 z-30 max-w-md mx-auto px-page-margin flex items-center justify-between gap-gutter-sm">
+      <div class="flex-1 flex items-center justify-around p-1.5 rounded-full bg-light-surface-container-lowest/85 backdrop-blur-xl border border-light-surface-bright shadow-xl shadow-brand-orange/15">
+        <a href="#dashboard" aria-current="page" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-light-primary text-light-on-primary shadow-sm">
+          <span class="material-symbols-outlined text-title-md" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">home</span>
+          <span data-design-text-token="label-sm" class="font-body text-label-sm">Home</span>
+        </a>
+        <a href="#availability" aria-label="Live Availability" class="inline-flex items-center justify-center p-2.5 rounded-full text-light-on-surface-variant hover:text-light-on-surface">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">calendar_month</span>
+        </a>
+        <a href="#pos" aria-label="Food and POS" class="inline-flex items-center justify-center p-2.5 rounded-full text-light-on-surface-variant hover:text-light-on-surface">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">restaurant</span>
+        </a>
+        <a href="#analytics" aria-label="Analytics and Settings" class="inline-flex items-center justify-center p-2.5 rounded-full text-light-on-surface-variant hover:text-light-on-surface">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">bar_chart</span>
+        </a>
+      </div>
+
+      <!-- Detached Quick-Start Session Action Button -->
+      <button type="button" aria-label="Start new session" class="inline-flex items-center justify-center w-14 h-14 shrink-0 rounded-full bg-gradient-to-br from-brand-orange to-warm-orange text-light-on-primary border-2 border-light-surface-bright shadow-xl shadow-brand-orange/35 active:scale-95 transition-transform duration-press ease-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-orange">
+        <span class="material-symbols-outlined text-headline-md" aria-hidden="true">add</span>
+      </button>
+    </nav>
+
+  </div>
+
+  <script>
+    (function () {
+      function formatHMS(totalSeconds) {
+        const s = Math.max(0, Math.floor(totalSeconds));
+        const hrs = String(Math.floor(s / 3600)).padStart(2, '0');
+        const mins = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+        const secs = String(s % 60).padStart(2, '0');
+        return hrs + ':' + mins + ':' + secs;
+      }
+
+      const cards = Array.from(document.querySelectorAll('[data-session-card]'));
+      const anchorTime = Date.now();
+
+      cards.forEach(function (card) {
+        card._baseSeconds = parseInt(card.getAttribute('data-seconds') || '0', 10);
+        card._lastTick = anchorTime;
+      });
+
+      function tickTimers() {
+        const now = Date.now();
+        cards.forEach(function (card) {
+          if (card.getAttribute('data-running') !== 'true') {
+            card._lastTick = now;
+            return;
+          }
+          const delta = Math.floor((now - card._lastTick) / 1000);
+          if (delta >= 1) {
+            card._lastTick += delta * 1000;
+            const dir = card.getAttribute('data-direction');
+            card._baseSeconds = dir === 'down'
+              ? Math.max(0, card._baseSeconds - delta)
+              : card._baseSeconds + delta;
+            const clockEl = card.querySelector('.session-clock');
+            if (clockEl) clockEl.textContent = formatHMS(card._baseSeconds);
+          }
+        });
+      }
+
+      setInterval(tickTimers, 500);
+
+      // Pause/Resume button interaction
+      document.querySelectorAll('.toggle-timer-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const card = btn.closest('[data-session-card]');
+          if (!card) return;
+          const isRunning = card.getAttribute('data-running') === 'true';
+          card.setAttribute('data-running', isRunning ? 'false' : 'true');
+          card._lastTick = Date.now();
+          const icon = btn.querySelector('.material-symbols-outlined');
+          if (icon) icon.textContent = isRunning ? 'play_arrow' : 'pause';
+        });
+      });
+
+      // Filter pills
+      const filterBtns = Array.from(document.querySelectorAll('.session-filter-btn'));
+      filterBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const filter = btn.getAttribute('data-filter');
+          filterBtns.forEach(function (b) {
+            const active = b === btn;
+            b.setAttribute('aria-selected', active ? 'true' : 'false');
+            b.classList.toggle('bg-light-primary', active);
+            b.classList.toggle('text-light-on-primary', active);
+            b.classList.toggle('bg-light-surface-bright/10', !active);
+            b.classList.toggle('text-apricot', !active);
+          });
+          cards.forEach(function (card) {
+            const mode = card.getAttribute('data-mode');
+            const show = filter === 'all' || mode === filter;
+            card.hidden = !show;
+          });
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

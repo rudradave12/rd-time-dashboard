@@ -168,24 +168,24 @@ export const PhysicalSetupMultiSelect: React.FC<PhysicalSetupMultiSelectProps> =
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '0.5rem 0.75rem',
-            background: 'rgba(15, 23, 42, 0.65)',
-            border: '1px solid rgba(56, 189, 248, 0.25)',
-            borderRadius: '10px',
+            padding: '0.55rem 0.85rem',
+            background: 'rgba(255, 246, 238, 0.88)',
+            border: '1px solid rgba(241, 107, 54, 0.28)',
+            borderRadius: '14px',
             marginBottom: '0.75rem',
             flexWrap: 'wrap',
             gap: '0.5rem',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.72rem', letterSpacing: '0.06em', color: '#94a3b8', fontWeight: 700 }}>
+            <span style={{ fontSize: '0.72rem', letterSpacing: '0.06em', color: '#856A5F', fontWeight: 700 }}>
               SELECTED:
             </span>
-            <strong style={{ fontSize: '0.85rem', color: '#fff' }}>
+            <strong style={{ fontSize: '0.85rem', color: '#24232B' }}>
               {totalSetupsSelected} {totalSetupsSelected === 1 ? 'Setup' : 'Setups'}
             </strong>
-            <span style={{ color: '#64748b' }}>•</span>
-            <strong style={{ fontSize: '0.85rem', color: '#38bdf8' }}>
+            <span style={{ color: '#856A5F' }}>•</span>
+            <strong style={{ fontSize: '0.85rem', color: '#A93800' }}>
               {totalPlayersAllocated} {totalPlayersAllocated === 1 ? 'Player' : 'Players'}
             </strong>
           </div>
@@ -195,7 +195,7 @@ export const PhysicalSetupMultiSelect: React.FC<PhysicalSetupMultiSelectProps> =
             className="btn btn-secondary compact clear-btn"
             onClick={handleClearAll}
             style={{
-              padding: '3px 8px',
+              padding: '3px 10px',
               fontSize: '0.75rem',
               display: 'inline-flex',
               alignItems: 'center',
@@ -230,24 +230,24 @@ export const PhysicalSetupMultiSelect: React.FC<PhysicalSetupMultiSelectProps> =
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
-                  background: 'rgba(56, 189, 248, 0.15)',
-                  border: '1px solid #38bdf8',
-                  borderRadius: '6px',
-                  padding: '3px 8px',
+                  background: 'rgba(241, 107, 54, 0.12)',
+                  border: '1px solid rgba(241, 107, 54, 0.42)',
+                  borderRadius: '10px',
+                  padding: '4px 9px',
                   fontSize: '0.78rem',
-                  color: '#fff',
+                  color: '#24232B',
                 }}
               >
-                <span style={{ color: '#38bdf8', fontWeight: 800 }}>✓</span>
+                <span style={{ color: '#A93800', fontWeight: 800 }}>✓</span>
                 <strong style={{ fontWeight: 700 }}>{rule.name}</strong>
-                <span style={{ color: '#38bdf8', fontWeight: 800 }}>({players}P)</span>
+                <span style={{ color: '#A93800', fontWeight: 800 }}>({players}P)</span>
                 <button
                   type="button"
                   onClick={(e) => handleDeselect(stationId, e)}
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: '#94a3b8',
+                    color: '#58423A',
                     cursor: 'pointer',
                     padding: '2px',
                     display: 'flex',
@@ -280,6 +280,7 @@ export const PhysicalSetupMultiSelect: React.FC<PhysicalSetupMultiSelectProps> =
           { id: 'ALL', label: 'All 16' },
           { id: '32_ps4', label: '32" PS4' },
           { id: '50_ps5', label: '50" PS5' },
+          { id: '50_ps4', label: '50" PS4' },
           { id: '65_ps5', label: '65" PS5' },
           { id: 'pc', label: 'PC Arena' },
         ].map((tab) => (
@@ -289,13 +290,13 @@ export const PhysicalSetupMultiSelect: React.FC<PhysicalSetupMultiSelectProps> =
             className={`category-pill-tab ${activeCategory === tab.id ? 'is-active' : ''}`}
             onClick={() => setActiveCategory(tab.id)}
             style={{
-              padding: '6px 12px',
+              padding: '6px 13px',
               fontSize: '0.78rem',
               fontWeight: 700,
               borderRadius: '20px',
-              border: activeCategory === tab.id ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.1)',
-              background: activeCategory === tab.id ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.04)',
-              color: activeCategory === tab.id ? '#38bdf8' : '#94a3b8',
+              border: activeCategory === tab.id ? '1px solid #F16B36' : '1px solid rgba(224, 192, 181, 0.82)',
+              background: activeCategory === tab.id ? 'rgba(241, 107, 54, 0.14)' : 'rgba(255, 255, 255, 0.72)',
+              color: activeCategory === tab.id ? '#A93800' : '#58423A',
               cursor: 'pointer',
               whiteSpace: 'nowrap',
               minHeight: '38px',

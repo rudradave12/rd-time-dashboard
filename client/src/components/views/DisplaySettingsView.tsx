@@ -10,6 +10,7 @@ interface DisplaySettingsViewProps {
 
 const STATION_GROUPS: Array<{ category: PhysicalStationInfo['category']; label: string }> = [
   { category: '32_ps4', label: '32” PS4' },
+  { category: '50_ps4', label: '50” PS4' },
   { category: '50_ps5', label: '50” PS5' },
   { category: '65_ps5', label: '65” PS5' },
   { category: 'pc', label: 'PC Arena' },
@@ -103,23 +104,10 @@ export function DisplaySettingsView({ onNavigate }: DisplaySettingsViewProps) {
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-action-primary"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-              fontWeight: 800,
-              fontSize: '0.85rem',
-              letterSpacing: '0.04em',
-              padding: '0.65rem 1.25rem',
-              background: '#BAF77C',
-              color: '#090d16',
-              border: 'none',
-              boxShadow: '0 0 16px rgba(186, 247, 124, 0.35)',
-            }}
             title="Open Customer TV Display in New Window or TV Browser"
           >
             <ExternalLink size={16} />
-            <span>OPEN TV DISPLAY</span>
+            <span>Open TV Display</span>
           </a>
           <button type="button" className="btn btn-secondary" onClick={() => void save()} disabled={loading || saving}>
             <Save size={15} /> {saving ? 'Saving…' : 'Save changes'}

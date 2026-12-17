@@ -1,121 +1,166 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, LogOut, ShieldCheck, Wifi } from 'lucide-react';
-import { NavItem } from './Sidebar.tsx';
+import { AlertTriangle, Plus } from 'lucide-react';
 import { RdBrandIcon } from '../common/RdBrandIcon.tsx';
+import { FullAppRoute } from '../../utils/navigationModel.ts';
+import { useStaffProfile, type PreviewUserSeed } from '../../hooks/useStaffProfile.ts';
 
 interface TopBarProps {
-  currentView?: NavItem;
+  currentView?: FullAppRoute;
   isOnline: boolean;
   socketConnected: boolean;
+  onSelectView?: (view: FullAppRoute) => void;
   onSignOut?: () => Promise<void> | void;
+  previewUser?: PreviewUserSeed;
 }
 
-export function TopBar({ isOnline, socketConnected, onSignOut }: TopBarProps) {
+const VIEW_TITLES: Record<FullAppRoute, string> = {
+  dashboard: 'Dashboard',
+  sessions: 'Active Sessions',
+  'session-detail': 'Session Details',
+  'new-session': 'New Session',
+  'new-booking': 'New Booking',
+  'booking-detail': 'Booking Details',
+  'booking-edit': 'Edit Booking',
+  'session-food': 'Food & Billing',
+  availability: 'Live Availability',
+  bookings: 'Advanced Bookings',
+  operations: 'Operations Board',
+  conflicts: 'Conflicts',
+  'pos-bills': 'POS Counter',
+  'pos-new-sale': 'New Sale',
+  'pos-all-bills': 'POS Bills',
+  'pos-bill-detail': 'POS Bill Details',
+  'pos-food': 'POS Food Order',
+  'pos-cart': 'POS Food Cart',
+  'pos-checkout': 'POS Checkout',
+  'pos-financials': 'POS Financials',
+  'pos-financials-food': 'Food & Add-ons Revenue',
+  'pos-financials-setup': 'Setup-wise Revenue',
+  'pos-financials-exports': 'Export Reports',
+  history: 'History',
+  'history-session-detail': 'Session Details',
+  'history-food-orders': 'Session Food Orders',
+  'history-food-order-detail': 'Food Order Details',
+  analytics: 'Business Analytics',
+  tools: 'Settings',
+  display: 'TV Display',
+  settings: 'Settings',
+  'food-menu': 'Food Menu',
+  'settings-hardware': 'Printer & Hardware',
+  profile: 'Account Information',
+  'profile-edit': 'Edit Profile',
+  'settings-notifications': 'Notifications',
+  'settings-preferences': 'Preferences',
+  'settings-security': 'Security & Sessions',
+  'settings-payments': 'Payment Methods',
+  'settings-add-card': 'Add Card',
+  'settings-setups': 'Gaming Setups',
+  'settings-devices': 'Device Links & Sync',
+  'settings-help': 'Help & Support',
+  'settings-about': 'About RD Time',
+};
+
+export function TopBar({
+  currentView = 'dashboard',
+  isOnline,
+  onSelectView,
+  previewUser,
+}: TopBarProps) {
   const [currentDateTime, setCurrentDateTime] = useState<string>('');
-  const [showProfileMenu, setShowProfileMenu] = useState<boolean>(false);
-  const [signingOut, setSigningOut] = useState(false);
+  const { profile, avatarSrc, initials, roleLabel } = useStaffProfile(previewUser);
 
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      setCurrentDateTime(now.toLocaleDateString('en-US', {
-        timeZone: 'Asia/Kolkata',
-        weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit',
-      }));
+      setCurrentDateTime(
+        now.toLocaleDateString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      );
     };
     updateTime();
     const interval = setInterval(updateTime, 30000);
     return () => clearInterval(interval);
   }, []);
 
-  const handleSignOut = async () => {
-    if (!onSignOut || signingOut) return;
-    setSigningOut(true);
-    setShowProfileMenu(false);
-    try {
-      await onSignOut();
-    } finally {
-      setSigningOut(false);
-    }
-  };
+  const displayLabel = profile.displayName || 'Staff Counter';
+  const pageTitle = VIEW_TITLES[currentView] || 'Dashboard';
+  const isProfileActive =
+    currentView === 'settings' ||
+    currentView === 'profile' ||
+    currentView === 'profile-edit';
 
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <div className="topbar-brand-mobile">
-          <RdBrandIcon size={26} />
-          <span style={{ fontWeight: 800, fontSize: '0.86rem', color: '#fff', letterSpacing: '0.04em' }}>RD DASHBOARD</span>
+        <button
+          type="button"
+          className="topbar-brand-mobile"
+          onClick={() => onSelectView?.('dashboard')}
+          aria-label="Go to Dashboard"
+        >
+          <div className="topbar-brand-badge">
+            <RdBrandIcon size={20} />
+          </div>
+          <div className="topbar-brand-copy">
+            <span className="topbar-brand-name">RD Time</span>
+            <span className="topbar-brand-sub">{pageTitle}</span>
+          </div>
+        </button>
+
+        <div className="topbar-context">
+          <span className="topbar-page-title">{pageTitle}</span>
+          <span className="topbar-date">{currentDateTime}</span>
         </div>
-        <div className="topbar-date">{currentDateTime}</div>
       </div>
 
       <div className="topbar-right">
-        {!isOnline ? (
-          <div className="topbar-status-pill offline" title="Cloud connection is unavailable. Queued changes will retry automatically.">
+        {!isOnline && (
+          <div
+            className="topbar-status-pill offline"
+            title="Offline mode active. Changes will sync automatically once connected."
+          >
             <AlertTriangle size={14} />
-            <span>Cloud offline</span>
-          </div>
-        ) : (
-          <div className="topbar-status-pill online">
-            <span className="pulse-dot" />
-            <span>Cloud online</span>
+            <span>Offline</span>
           </div>
         )}
 
-        <div className="topbar-status-pill lan topbar-realtime-pill" title="Supabase Realtime status">
-          <Wifi size={14} color="var(--accent-cyan)" />
-          <span className="hide-mobile">Cloud realtime</span>
-          {socketConnected ? <span style={{ fontSize: '0.7rem', color: 'var(--accent-emerald)', fontWeight: 700 }}>● LIVE</span> : null}
-        </div>
-
-        <div className="topbar-account-menu" style={{ position: 'relative' }}>
+        {onSelectView && currentView !== 'new-session' && (
           <button
             type="button"
-            className="topbar-profile"
-            onClick={() => setShowProfileMenu((visible) => !visible)}
-            style={{
-              cursor: 'pointer', border: '1px solid rgba(159, 181, 201, 0.32)', background: 'rgba(159, 181, 201, 0.06)',
-              borderRadius: '8px', padding: '0.35rem 0.6rem', display: 'flex', alignItems: 'center', gap: '0.5rem',
-            }}
-            title="Open staff account menu"
+            className="btn btn-primary compact hide-mobile rd-topbar-new-btn"
+            onClick={() => onSelectView('new-session')}
           >
-            <div className="topbar-avatar" style={{ background: 'rgba(159, 181, 201, 0.16)' }}>
-              <ShieldCheck size={15} color="var(--accent-cyan)" />
-            </div>
-            <div className="topbar-profile-info hide-mobile" style={{ textAlign: 'left' }}>
-              <div style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--text-primary)' }}>Authorized staff</div>
-              <span style={{ fontSize: '0.65rem', fontWeight: 700, color: 'var(--accent-cyan)' }}>FIREBASE SECURED</span>
-            </div>
+            <Plus size={15} strokeWidth={2.5} />
+            <span>New Session</span>
           </button>
+        )}
 
-          {showProfileMenu && (
-            <>
-              <div
-                style={{ position: 'fixed', inset: 0, zIndex: 999 }}
-                onClick={() => setShowProfileMenu(false)}
-              />
-              <div style={{
-                position: 'absolute', top: 'calc(100% + 6px)', right: 0, background: 'var(--bg-card)',
-                border: '1px solid rgba(255, 255, 255, 0.12)', borderRadius: '8px', padding: '0.4rem', minWidth: '190px',
-                zIndex: 1000, boxShadow: '0 8px 24px rgba(0, 0, 0, 0.6)', display: 'flex', flexDirection: 'column', gap: '0.25rem',
-              }}>
-              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)', padding: '0.35rem 0.5rem', lineHeight: 1.4 }}>
-                Your Firebase session controls cloud access.
-              </div>
-              {onSignOut && (
-                <button
-                  type="button" onClick={() => void handleSignOut()} disabled={signingOut}
-                  style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', padding: '0.45rem 0.6rem', fontSize: '0.8rem', fontWeight: 700,
-                    color: 'var(--text-secondary)', background: 'transparent', border: 'none', borderRadius: '5px', cursor: signingOut ? 'wait' : 'pointer', textAlign: 'left' }}
-                >
-                  <LogOut size={14} />
-                  <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
-                </button>
-              )}
-            </div>
-          </>
-          )}
-        </div>
+        <button
+          id="topbar-profile-btn"
+          type="button"
+          className={`topbar-profile ${isProfileActive ? 'is-active' : ''}`}
+          onClick={() => onSelectView?.('settings')}
+          aria-label={`Open Profile & Settings (${displayLabel})`}
+          aria-current={isProfileActive ? 'page' : undefined}
+        >
+          <div className="topbar-avatar">
+            {avatarSrc ? (
+              <img src={avatarSrc} alt="" className="topbar-avatar-img" />
+            ) : (
+              <span>{initials}</span>
+            )}
+          </div>
+          <div className="hide-mobile topbar-profile-text">
+            <strong>{displayLabel}</strong>
+            <span>{profile.username ? `@${profile.username}` : roleLabel}</span>
+          </div>
+        </button>
       </div>
     </header>
   );

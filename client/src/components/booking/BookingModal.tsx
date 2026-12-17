@@ -143,6 +143,7 @@ export function BookingModal({
   // Group stations by category for clean, scannable selection
   const stationGroups = [
     { title: '32" PS4 (MAX 1 PLAYER)', stations: stations.filter((s) => s.category === '32_ps4') },
+    { title: '50" PS4 (MAX 2 PLAYERS)', stations: stations.filter((s) => s.category === '50_ps4') },
     { title: '50" PS5 (MAX 2 PLAYERS)', stations: stations.filter((s) => s.category === '50_ps5') },
     { title: '65" PS5 (MAX 4 PLAYERS)', stations: stations.filter((s) => s.category === '65_ps5') },
     { title: 'PC ARENA (MAX 1 PLAYER)', stations: stations.filter((s) => s.type === 'PC' || s.category === 'pc') },

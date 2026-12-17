@@ -5,19 +5,29 @@ import {
   setPersistence,
   signInWithEmailAndPassword,
   signOut,
+  type Auth,
   type IdTokenResult,
   type User,
 } from 'firebase/auth';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  type Firestore,
+} from 'firebase/firestore';
+import appletFirebaseConfig from '../../../firebase-applet-config.json';
 
 const firebaseConfig = {
-  apiKey: String(import.meta.env.VITE_FIREBASE_API_KEY || '').trim(),
-  authDomain: String(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '').trim(),
-  projectId: String(import.meta.env.VITE_FIREBASE_PROJECT_ID || '').trim(),
-  storageBucket: String(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '').trim(),
-  messagingSenderId: String(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '').trim(),
-  appId: String(import.meta.env.VITE_FIREBASE_APP_ID || '').trim(),
-  measurementId: String(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || '').trim(),
+  apiKey: String(import.meta.env.VITE_FIREBASE_API_KEY || appletFirebaseConfig.apiKey || '').trim(),
+  authDomain: String(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || appletFirebaseConfig.authDomain || '').trim(),
+  projectId: String(import.meta.env.VITE_FIREBASE_PROJECT_ID || appletFirebaseConfig.projectId || '').trim(),
+  storageBucket: String(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || appletFirebaseConfig.storageBucket || '').trim(),
+  messagingSenderId: String(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletFirebaseConfig.messagingSenderId || '').trim(),
+  appId: String(import.meta.env.VITE_FIREBASE_APP_ID || appletFirebaseConfig.appId || '').trim(),
+  measurementId: String(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || appletFirebaseConfig.measurementId || '').trim(),
 };
+
+const firestoreDatabaseId = String(appletFirebaseConfig.firestoreDatabaseId || '').trim();
 
 const requiredConfigKeys = [
   'apiKey',
@@ -28,28 +38,111 @@ const requiredConfigKeys = [
   'appId',
 ] as const;
 
-const missingConfigKeys = requiredConfigKeys.filter((key) => !firebaseConfig[key]);
-if (missingConfigKeys.length > 0) {
-  throw new Error(`Firebase client configuration is missing: ${missingConfigKeys.join(', ')}.`);
+export const missingFirebaseConfigKeys = requiredConfigKeys.filter((key) => !firebaseConfig[key]);
+export const isFirebaseConfigured = missingFirebaseConfigKeys.length === 0;
+
+if (!isFirebaseConfigured) {
+  console.warn(
+    `[Firebase] Client configuration is missing: ${missingFirebaseConfigKeys.join(', ')}. Running without Firebase Auth until VITE_FIREBASE_* or firebase-applet-config.json is configured.`
+  );
 }
 
-const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const firebaseApp = isFirebaseConfigured
+  ? (getApps().length > 0 ? getApp() : initializeApp(firebaseConfig))
+  : null;
 
 /**
  * Browser-local persistence is Firebase's normal durable web session mode.
  * Sign-in methods stay isolated in this module so future providers can be
  * added without changing dashboard routing or API authorization.
  */
-export const firebaseAuth = getAuth(firebaseApp);
-export const firebaseAuthPersistenceReady = setPersistence(firebaseAuth, browserLocalPersistence);
+export const firebaseAuth: Auth | null = firebaseApp ? getAuth(firebaseApp) : null;
+export const auth = firebaseAuth;
+export const db: Firestore | null = firebaseApp
+  ? (firestoreDatabaseId ? getFirestore(firebaseApp, firestoreDatabaseId) : getFirestore(firebaseApp))
+  : null;
+export const firebaseAuthPersistenceReady: Promise<void> = firebaseAuth
+  ? setPersistence(firebaseAuth, browserLocalPersistence)
+  : Promise.resolve();
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: firebaseAuth?.currentUser?.uid,
+      email: firebaseAuth?.currentUser?.email,
+      emailVerified: firebaseAuth?.currentUser?.emailVerified,
+      isAnonymous: firebaseAuth?.currentUser?.isAnonymous,
+      tenantId: firebaseAuth?.currentUser?.tenantId,
+      providerInfo:
+        firebaseAuth?.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection(): Promise<void> {
+  if (!db) return;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+if (typeof window !== 'undefined' && db) {
+  void testConnection();
+}
 
 export async function signInWithFirebaseEmailPassword(email: string, password: string): Promise<User> {
+  if (!firebaseAuth) {
+    throw new Error('Firebase authentication is not configured in this environment. Set VITE_FIREBASE_* or firebase-applet-config.json to sign in.');
+  }
   await firebaseAuthPersistenceReady;
   const credential = await signInWithEmailAndPassword(firebaseAuth, email, password);
   return credential.user;
 }
 
 export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  if (!firebaseAuth) return null;
   try {
     await firebaseAuthPersistenceReady;
   } catch {
@@ -63,6 +156,7 @@ export async function getFirebaseIdToken(forceRefresh = false): Promise<string |
 }
 
 export async function getFirebaseIdTokenResult(forceRefresh = false): Promise<IdTokenResult | null> {
+  if (!firebaseAuth) return null;
   try {
     await firebaseAuthPersistenceReady;
   } catch {
@@ -73,6 +167,7 @@ export async function getFirebaseIdTokenResult(forceRefresh = false): Promise<Id
 }
 
 export async function signOutFromFirebase(): Promise<void> {
+  if (!firebaseAuth) return;
   await firebaseAuthPersistenceReady;
   await signOut(firebaseAuth);
 }

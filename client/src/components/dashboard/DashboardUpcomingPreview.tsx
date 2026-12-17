@@ -1,158 +1,117 @@
-import { formatClockTime12 } from '../../utils/timeFormat.js';
-import { useState } from 'react';
-import { Calendar, ArrowRight } from 'lucide-react';
+import { ArrowRight, Calendar, Plus } from 'lucide-react';
 import { BookingRecord, getPublicSetupName } from '@rd-dashboard/shared';
-import { BookingDetailModal } from './BookingDetailModal.tsx';
+import { formatClockTime12 } from '../../utils/timeFormat.ts';
+import {
+  StationIllustration,
+  resolveStationVisualKind,
+} from '../common/RdIllustrations.tsx';
 
 interface DashboardUpcomingPreviewProps {
   bookings: BookingRecord[];
   onNavigateToBookings: () => void;
+  onNewBooking?: () => void;
 }
 
-export function DashboardUpcomingPreview({ bookings, onNavigateToBookings }: DashboardUpcomingPreviewProps) {
-  const [selectedBooking, setSelectedBooking] = useState<BookingRecord | null>(null);
+export function DashboardUpcomingPreview({
+  bookings,
+  onNavigateToBookings,
+  onNewBooking,
+}: DashboardUpcomingPreviewProps) {
+  const previewList = bookings.slice(0, 3);
 
-  const formatTime = (iso: string) => formatClockTime12(iso);
-  // Only take up to 4 upcoming bookings to keep dashboard short
-  const previewList = bookings.slice(0, 4);
+  // Conditional minimal empty strip — never a large empty white panel
+  if (bookings.length === 0) {
+    return (
+      <section className="rd-hd-booking-empty-strip" aria-labelledby="rd-hd-bookings-heading">
+        <div className="rd-hd-empty-strip-left">
+          <span className="rd-hd-empty-strip-icon" aria-hidden="true">
+            <Calendar size={18} />
+          </span>
+          <div className="rd-hd-empty-strip-copy">
+            <h2 id="rd-hd-bookings-heading">No upcoming bookings</h2>
+            <p>Reserve a setup ahead of peak hours.</p>
+          </div>
+        </div>
+        {onNewBooking && (
+          <button
+            type="button"
+            className="rd-hd-empty-strip-btn"
+            onClick={onNewBooking}
+          >
+            <Plus size={14} />
+            <span>New Booking</span>
+          </button>
+        )}
+      </section>
+    );
+  }
 
   return (
-    <>
-      <div className="section-box" style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-        {/* Header */}
-        <div className="section-header" style={{ marginBottom: '0.85rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-            <Calendar size={18} color="var(--accent-purple)" />
-            <h2 className="section-title">Upcoming Bookings</h2>
-            <span className="badge badge-neutral" style={{ fontSize: '0.75rem', fontWeight: 800 }}>
-              {bookings.length} QUEUE
-            </span>
-          </div>
-          <button
-            className="btn btn-ghost"
-            style={{ fontSize: '0.8125rem', color: 'var(--accent-purple)', display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.3rem 0.6rem' }}
-            onClick={onNavigateToBookings}
-          >
-            <span>View All</span>
-            <ArrowRight size={14} />
-          </button>
+    <section className="rd-hd-panel" aria-labelledby="rd-hd-bookings-heading">
+      <div className="rd-hd-section-head">
+        <div>
+          <h2 id="rd-hd-bookings-heading" className="rd-hd-section-title">
+            Upcoming Bookings
+          </h2>
+          <p className="rd-hd-section-sub tabular-nums">
+            {bookings.length} {bookings.length === 1 ? 'reservation' : 'reservations'} scheduled
+          </p>
         </div>
-
-        {/* Short List */}
-        {bookings.length === 0 ? (
-          <div className="empty-state-box" style={{ flex: 1, padding: '2.5rem 1rem' }}>
-            <Calendar size={36} color="var(--text-muted)" style={{ opacity: 0.5, marginBottom: '0.75rem' }} />
-            <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-              No Upcoming Bookings
-            </div>
-            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-              No advance reservations scheduled for today.
-            </span>
-          </div>
-        ) : (
-          <div className="dashboard-upcoming-board" style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            {/* Header row */}
-            <div
-              className="railway-header-row"
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '90px 140px 1fr',
-                gap: '0.75rem',
-                padding: '0.5rem 0.85rem',
-                borderBottom: '1px solid rgba(255,255,255,0.08)',
-                fontSize: '0.72rem',
-                fontWeight: 800,
-                color: 'var(--text-muted)',
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
-              }}
-            >
-              <span>Time</span>
-              <span>Setup</span>
-              <span style={{ textAlign: 'right' }}>Duration</span>
-            </div>
-
-            {/* Rows */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginTop: '0.4rem' }}>
-              {previewList.map((booking) => {
-                const displayName = getPublicSetupName(booking.stationId, booking.stationName);
-                return (
-                  <div
-                    key={booking.id}
-                    className="railway-row dashboard-upcoming-row"
-                    onClick={() => setSelectedBooking(booking)}
-                    title="Tap to view reservation details"
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '90px 140px 1fr',
-                      gap: '0.75rem',
-                      alignItems: 'center',
-                      padding: '0.65rem 0.85rem',
-                      background: 'rgba(255,255,255,0.025)',
-                      border: '1px solid rgba(255,255,255,0.05)',
-                      borderRadius: '8px',
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease',
-                    }}
-                  >
-                    {/* Time */}
-                    <span style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '0.875rem', color: 'var(--accent-purple)' }}>
-                      {formatTime(booking.scheduledStartTime)}
-                    </span>
-
-                    {/* Setup */}
-                    <span style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: '0.9rem', textTransform: 'uppercase' }}>
-                      {displayName}
-                    </span>
-
-                    {/* Duration / Players */}
-                    <div style={{ textAlign: 'right' }}>
-                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                        {booking.durationMinutes}m · {booking.playerCount}P
-                      </span>
-                    </div>
-
-                    {/* A dedicated handset row avoids squeezing a desktop
-                        table into a narrow phone card. */}
-                    <div className="dashboard-upcoming-mobile-row">
-                      <div className="dashboard-upcoming-mobile-heading">
-                        <strong>{displayName}</strong>
-                        <span>{booking.playerCount}P</span>
-                      </div>
-                      <div className="dashboard-upcoming-mobile-metrics">
-                        <span><small>START</small><b>{formatTime(booking.scheduledStartTime)}</b></span>
-                        <span><small>END</small><b>{formatTime(booking.scheduledEndTime)}</b></span>
-                        <span><small>DURATION</small><b>{booking.durationMinutes} MIN</b></span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Bottom Action */}
-            <div style={{ marginTop: '0.85rem', paddingTop: '0.75rem', borderTop: '1px solid rgba(255,255,255,0.06)', textAlign: 'center' }}>
-              <button
-                className="btn btn-ghost"
-                style={{ width: '100%', fontSize: '0.8125rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}
-                onClick={onNavigateToBookings}
-              >
-                <span>VIEW ALL BOOKINGS →</span>
-              </button>
-            </div>
-          </div>
-        )}
+        <button
+          type="button"
+          className="rd-hd-text-link"
+          onClick={onNavigateToBookings}
+        >
+          <span>View All</span>
+          <ArrowRight size={15} />
+        </button>
       </div>
 
-      {/* Booking Detail Modal */}
-      <BookingDetailModal
-        booking={selectedBooking}
-        onClose={() => setSelectedBooking(null)}
-        onNavigateToBookings={() => {
-          setSelectedBooking(null);
-          onNavigateToBookings();
-        }}
-      />
-    </>
+      <div className="rd-hd-booking-stack">
+        {previewList.map((booking) => {
+          const displayName = getPublicSetupName(booking.stationId, booking.stationName);
+          const visualKind = resolveStationVisualKind(booking.stationName || booking.stationId);
+          const statusLabel =
+            booking.status === 'READY'
+              ? 'Ready'
+              : booking.status === 'ACTIVE'
+                ? 'Checked In'
+                : booking.status === 'CANCELLED'
+                  ? 'Cancelled'
+                  : 'Scheduled';
+          const playerLabel =
+            booking.playerCount === 1 ? '1 player' : `${booking.playerCount} players`;
+
+          return (
+            <button
+              key={booking.id}
+              type="button"
+              className="rd-hd-booking-card"
+              onClick={onNavigateToBookings}
+              aria-label={`Open Bookings for ${booking.customerName || 'Guest'} on ${displayName}`}
+            >
+              <div className="rd-hd-booking-left">
+                <div className="rd-hd-booking-icon">
+                  <StationIllustration kind={visualKind} accent="orange" size={34} />
+                </div>
+                <div className="rd-hd-booking-copy">
+                  <strong className="rd-hd-booking-title">{displayName}</strong>
+                  <span className="rd-hd-booking-meta">
+                    {booking.customerName || 'Booked Guest'} · {playerLabel} · {booking.durationMinutes}m
+                  </span>
+                </div>
+              </div>
+
+              <div className="rd-hd-booking-right tabular-nums">
+                <strong>{formatClockTime12(booking.scheduledStartTime)}</strong>
+                <span className={`rd-hd-booking-status ${booking.status === 'CANCELLED' ? 'is-danger' : ''}`}>
+                  {statusLabel}
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
   );
 }

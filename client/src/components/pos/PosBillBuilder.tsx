@@ -1,42 +1,77 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
-  Check,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Coffee,
+  CreditCard,
   Eye,
-  Minus,
+  Gamepad2,
+  Monitor,
   Phone,
   Plus,
   Printer,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
+  Tv,
   User,
   UtensilsCrossed,
+  WifiOff,
 } from 'lucide-react';
 import {
   POS_SETUPS,
   type PosBill,
+  type PosBillCreateInput,
   type PosBillCreateLineInput,
   type PosBillFoodLineInput,
-  type PosFoodCategory,
-  type PosFoodCategoryRecord,
   type PosFoodItem,
   type PosPaymentMode,
   type PosPricingMatrixResponse,
   type PosPricingRule,
   type PosSetup,
-  type PosSetupCategory,
 } from '@rd-dashboard/shared';
 import { calculatePosBillPricing } from '../../utils/posPricing.ts';
+import {
+  buildPosSelectionSummary,
+  getDefaultPosSelectionState,
+  resolveNextStageOnContinue,
+  resolvePreviousStageOnBack,
+  type PosBuilderStage,
+} from '../../utils/posSelectionModel.ts';
+import {
+  buildPosSidebarCategories,
+  DEFAULT_POS_SIDEBAR_CATEGORY,
+  getFoodItemsForPosCategory,
+  getSetupsForPosCategory,
+  type PosSidebarCategoryId,
+} from '../../utils/posCategoryModel.ts';
+import {
+  recordPosPrintAttempt,
+  shouldAutoPrintPosBill,
+  type PosPrintJobRecord,
+} from '../../utils/posPrintJobStore.ts';
 import {
   createPosBill,
   PosApiError,
   retryUnresolvedOperation,
 } from '../../services/posApi.ts';
+import {
+  hydrateFoodItemsWithMedia,
+  subscribeFoodCatalogChanged,
+} from '../../services/foodMediaStore.ts';
 import { printerService } from '../../services/printerService.ts';
 import { formatPosBillReceipt } from '../../utils/posReceiptFormatter.ts';
 import { formatIstReportDate } from '../../utils/posReportExporter.ts';
-import { formatDurationHumanFriendly } from '../../utils/timeFormat.ts';
+import { FoodProductCard } from '../food/FoodProductCard.tsx';
+import {
+  PosSetupSelectCard,
+  type PosSetupSelectionDraft,
+} from './PosSetupSelectCard.tsx';
 import {
   deriveSplitAfterCashChange,
   deriveSplitAfterUpiChange,
@@ -44,29 +79,35 @@ import {
   PosPaymentSplitPanel,
   reconcileSplitStringsOnTotalChange,
 } from './PosPaymentSplitPanel.tsx';
-
-interface PosCategorySection {
-  readonly category: PosSetupCategory;
-  readonly label: string;
-}
-
-const POS_CATEGORY_SECTIONS: readonly PosCategorySection[] = [
-  { category: '32_ps4', label: '32-inch PS4' },
-  { category: '50_ps5', label: '50-inch PS5' },
-  { category: '50_ps4', label: '50-inch PS4' },
-  { category: '65_ps5', label: '65-inch PS5' },
-  { category: 'pro_pc', label: 'Pro PC' },
-  { category: 'regular_pc', label: 'Regular PC' },
-];
+import '../../styles/food-catalogue.css';
 
 function isConfiguredFoodPrice(priceInr: number | null | undefined): priceInr is number {
   return typeof priceInr === 'number' && Number.isSafeInteger(priceInr) && priceInr > 0;
 }
 
-interface SelectedLineDraft {
-  readonly playerCount: number;
-  readonly initialHours: number;
-  readonly extensionCount: number;
+function generateDraftMutationId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `posbill_${crypto.randomUUID()}`;
+  }
+  return `posbill_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+}
+
+function PosSidebarCategoryIcon({ id }: { readonly id: PosSidebarCategoryId }) {
+  switch (id) {
+    case '32_ps4':
+    case '50_ps4':
+      return <Gamepad2 size={18} strokeWidth={2.1} />;
+    case '50_ps5':
+    case '65_ps5':
+      return <Tv size={18} strokeWidth={2.1} />;
+    case 'regular_pc':
+    case 'pro_pc':
+      return <Monitor size={18} strokeWidth={2.1} />;
+    case 'food_items':
+      return <UtensilsCrossed size={18} strokeWidth={2.1} />;
+    case 'milkshakes_beverages':
+      return <Coffee size={18} strokeWidth={2.1} />;
+  }
 }
 
 export interface PosBillBuilderProps {
@@ -77,48 +118,20 @@ export interface PosBillBuilderProps {
   readonly onBillCreated: (bill: PosBill) => void;
   readonly onViewBill: (bill: PosBill) => void;
   readonly onOpenAllBills: () => void;
+  readonly onBackToPosHome?: () => void;
   readonly onUnresolvedCreate: () => void;
-}
-
-function generateDraftMutationId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `posbill_${crypto.randomUUID()}`;
-  }
-  return `posbill_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  readonly onOpenFoodCounter?: () => void;
+  readonly onManageMenu?: () => void;
+  readonly onManageRates?: () => void;
+  readonly onCreateBillOverride?: (input: PosBillCreateInput) => Promise<PosBill>;
+  readonly onAutoPrintOverride?: (bill: PosBill, isReprint: boolean) => Promise<{ printedDirect: boolean; message: string }>;
 }
 
 export function buildAuthoritativePricingMaps(matrix: PosPricingMatrixResponse | null): {
   setups: PosSetup[];
   rulesBySetupAndPlayers: Map<string, PosPricingRule>;
-  foodCategories: PosFoodCategoryRecord[];
   foodItems: PosFoodItem[];
 } {
-  const resolveCategories = (
-    rawCats: readonly PosFoodCategoryRecord[] | undefined,
-    items: readonly PosFoodItem[],
-  ): PosFoodCategoryRecord[] => {
-    if (rawCats && rawCats.length > 0) {
-      return [...rawCats]
-        .filter((c) => c.isActive !== false)
-        .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
-    }
-    const map = new Map<string, PosFoodCategoryRecord>();
-    for (const item of items) {
-      if (item.isActive === false || item.categoryIsActive === false) continue;
-      const cid = item.categoryId || item.category;
-      if (!cid || map.has(cid)) continue;
-      map.set(cid, {
-        id: cid,
-        name: item.categoryName || item.categoryLabel || cid,
-        sortOrder: item.categorySortOrder ?? 0,
-        isActive: true,
-      });
-    }
-    return Array.from(map.values()).sort(
-      (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name),
-    );
-  };
-
   if (!matrix || matrix.rules.length === 0) {
     const fallbackFood = (matrix?.foodItems ?? []).filter(
       (f) => f.isActive !== false && f.categoryIsActive !== false,
@@ -126,7 +139,6 @@ export function buildAuthoritativePricingMaps(matrix: PosPricingMatrixResponse |
     return {
       setups: [],
       rulesBySetupAndPlayers: new Map(),
-      foodCategories: resolveCategories(matrix?.foodCategories, fallbackFood),
       foodItems: fallbackFood,
     };
   }
@@ -167,7 +179,6 @@ export function buildAuthoritativePricingMaps(matrix: PosPricingMatrixResponse |
   return {
     setups,
     rulesBySetupAndPlayers,
-    foodCategories: resolveCategories(matrix.foodCategories, foodItems),
     foodItems,
   };
 }
@@ -180,15 +191,29 @@ export function PosBillBuilder({
   onBillCreated,
   onViewBill,
   onOpenAllBills,
+  onBackToPosHome,
   onUnresolvedCreate,
+  onManageMenu,
+  onManageRates,
+  onCreateBillOverride,
+  onAutoPrintOverride,
 }: PosBillBuilderProps) {
+  const initialDefaults = useMemo(() => getDefaultPosSelectionState(), []);
+  const [builderStage, setBuilderStage] = useState<PosBuilderStage>(initialDefaults.stage);
+  const [activeCategoryId, setActiveCategoryId] = useState<PosSidebarCategoryId>(
+    DEFAULT_POS_SIDEBAR_CATEGORY,
+  );
+
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
-  const [selectedLines, setSelectedLines] = useState<Record<string, SelectedLineDraft>>({});
+  const [selectedLines, setSelectedLines] = useState<Record<string, PosSetupSelectionDraft>>({});
   const [selectedFoods, setSelectedFoods] = useState<Record<string, number>>({});
-  const [foodCategoryFilter, setFoodCategoryFilter] = useState<'ALL' | PosFoodCategory>('ALL');
   const [foodSearchQuery, setFoodSearchQuery] = useState<string>('');
+  const [mediaVersion, setMediaVersion] = useState<number>(0);
 
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false,
+  );
   const [paymentMode, setPaymentMode] = useState<PosPaymentMode>('FULL_UPI');
   const [cashAmountStr, setCashAmountStr] = useState<string>('0');
   const [upiAmountStr, setUpiAmountStr] = useState<string>('0');
@@ -197,56 +222,91 @@ export function PosBillBuilder({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [createdBill, setCreatedBill] = useState<PosBill | null>(null);
-  const [printStatus, setPrintStatus] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
+  const [createdBillPrintJob, setCreatedBillPrintJob] = useState<PosPrintJobRecord | null>(null);
+  const [printStatus, setPrintStatus] = useState<{ type: 'ok' | 'pending' | 'error'; text: string } | null>(null);
   const [isPrintingReceipt, setIsPrintingReceipt] = useState<boolean>(false);
   const [unresolvedNotice, setUnresolvedNotice] = useState<{ mutationId: string; message: string } | null>(null);
   const [isRetryingUnresolved, setIsRetryingUnresolved] = useState<boolean>(false);
 
   const draftMutationIdRef = useRef<string>(generateDraftMutationId());
   const submitLockRef = useRef<boolean>(false);
+  const autoPrintedKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return subscribeFoodCatalogChanged(() => {
+      setMediaVersion((v) => v + 1);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    const mainEl = document.querySelector('main.layout-content, .layout-main');
+    if (mainEl && typeof mainEl.scrollTo === 'function') {
+      mainEl.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [builderStage]);
 
   const {
     setups,
     rulesBySetupAndPlayers,
-    foodCategories,
-    foodItems: foodCatalog,
+    foodItems: rawFoodCatalog,
   } = useMemo(() => buildAuthoritativePricingMaps(pricingMatrix), [pricingMatrix]);
 
-  const regularFoodCatalog = useMemo(
-    () => foodCatalog.filter((f) => f.itemType !== 'ADD_ON'),
-    [foodCatalog],
+  const displaySetups = setups.length > 0 ? setups : POS_SETUPS;
+
+  const foodCatalog = useMemo(
+    () => hydrateFoodItemsWithMedia(rawFoodCatalog),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rawFoodCatalog, mediaVersion],
   );
-  const addOnFoodCatalog = useMemo(
-    () => foodCatalog.filter((f) => f.itemType === 'ADD_ON'),
-    [foodCatalog],
+
+  const selectedSetupIdSet = useMemo(
+    () => new Set(Object.keys(selectedLines)),
+    [selectedLines],
   );
-  const visibleFoodCategories = useMemo(
+
+  const sidebarCategories = useMemo(
     () =>
-      foodCategories.filter((cat) =>
-        foodCatalog.some((f) => (f.categoryId || f.category) === cat.id),
+      buildPosSidebarCategories(
+        displaySetups,
+        foodCatalog,
+        selectedSetupIdSet,
+        selectedFoods,
       ),
-    [foodCategories, foodCatalog],
+    [displaySetups, foodCatalog, selectedSetupIdSet, selectedFoods],
   );
 
-  useEffect(() => {
-    if (
-      foodCategoryFilter !== 'ALL'
-      && !visibleFoodCategories.some((cat) => cat.id === foodCategoryFilter)
-    ) {
-      setFoodCategoryFilter('ALL');
-    }
-  }, [foodCategoryFilter, visibleFoodCategories]);
+  const activeCategoryDef = useMemo(
+    () => sidebarCategories.find((c) => c.id === activeCategoryId) ?? sidebarCategories[0],
+    [sidebarCategories, activeCategoryId],
+  );
 
-  const normalizedFoodQuery = foodSearchQuery.trim().toLowerCase();
-  const matchesFoodFilter = (food: PosFoodItem): boolean => {
-    const catKey = food.categoryId || food.category;
-    if (foodCategoryFilter !== 'ALL' && catKey !== foodCategoryFilter) return false;
-    if (!normalizedFoodQuery) return true;
-    const hay = `${food.name} ${food.categoryName || food.categoryLabel} ${food.itemType === 'ADD_ON' ? 'add-on addon extra' : 'food'}`.toLowerCase();
-    return hay.includes(normalizedFoodQuery);
-  };
-  const filteredRegularFoods = regularFoodCatalog.filter(matchesFoodFilter);
-  const filteredAddOnFoods = addOnFoodCatalog.filter(matchesFoodFilter);
+  const activeCategorySetups = useMemo(
+    () => getSetupsForPosCategory(displaySetups, activeCategoryId),
+    [displaySetups, activeCategoryId],
+  );
+
+  const activeCategoryFoods = useMemo(() => {
+    const items = getFoodItemsForPosCategory(foodCatalog, activeCategoryId);
+    const q = foodSearchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) =>
+      `${item.name} ${item.description ?? ''} ${item.categoryName ?? ''}`.toLowerCase().includes(q),
+    );
+  }, [foodCatalog, activeCategoryId, foodSearchQuery]);
 
   const hasAuthoritativePricing =
     !pricingLoading && !pricingError && setups.length > 0 && rulesBySetupAndPlayers.size > 0;
@@ -263,7 +323,10 @@ export function PosBillBuilder({
     for (const [setupId, draft] of entries) {
       const rule = rulesBySetupAndPlayers.get(`${setupId}::${draft.playerCount}`);
       if (!rule) {
-        return { error: `No authoritative server pricing rule found for ${setupId} (${draft.playerCount}P).`, result: null };
+        return {
+          error: `No authoritative server pricing rule found for ${setupId} (${draft.playerCount}P).`,
+          result: null,
+        };
       }
       perSetupRules.push(rule);
       lineInputs.push({
@@ -289,7 +352,13 @@ export function PosBillBuilder({
           distinctRules.push(r);
         }
       }
-      const result = calculatePosBillPricing(lineInputs, distinctRules, setups, foodInputs, foodCatalog);
+      const result = calculatePosBillPricing(
+        lineInputs,
+        distinctRules,
+        setups,
+        foodInputs,
+        foodCatalog,
+      );
       return { error: null, result };
     } catch (err) {
       return {
@@ -300,14 +369,22 @@ export function PosBillBuilder({
   }, [hasAuthoritativePricing, selectedLines, selectedFoods, rulesBySetupAndPlayers, setups, foodCatalog]);
 
   const calculatedPricing = pricingCalculation?.result ?? null;
-  const totalBillAmountInr = calculatedPricing?.totalAmountInr ?? 0;
+  const selectionSummary = useMemo(
+    () => buildPosSelectionSummary(calculatedPricing),
+    [calculatedPricing],
+  );
+  const totalBillAmountInr = selectionSummary.totalBillInr;
 
-  // Keep split amounts balanced smoothly when setups/durations change
+  useEffect(() => {
+    if (!selectionSummary.hasSelection && !createdBill && builderStage !== 'select') {
+      setBuilderStage('select');
+    }
+  }, [selectionSummary.hasSelection, createdBill, builderStage]);
+
   useEffect(() => {
     const next = reconcileSplitStringsOnTotalChange(totalBillAmountInr, paymentMode, cashAmountStr);
     setCashAmountStr(next.cashStr);
     setUpiAmountStr(next.upiStr);
-    // Intentionally omit cashAmountStr from deps so typing invalid values isn't overwritten mid-keystroke
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [totalBillAmountInr, paymentMode]);
 
@@ -315,6 +392,9 @@ export function PosBillBuilder({
     () => parsePaymentSplitState(totalBillAmountInr, paymentMode, cashAmountStr, upiAmountStr),
     [totalBillAmountInr, paymentMode, cashAmountStr, upiAmountStr],
   );
+
+  const offlineBlocksSelectedPayment =
+    isOffline && (paymentMode === 'FULL_UPI' || parsedPayment.upiAmountInr > 0);
 
   const resetDraftLockAndMutationId = () => {
     if (!unresolvedNotice) {
@@ -325,6 +405,7 @@ export function PosBillBuilder({
   const toggleSetup = (setup: PosSetup) => {
     setSubmitError(null);
     setCreatedBill(null);
+    setCreatedBillPrintJob(null);
     setPrintStatus(null);
     resetDraftLockAndMutationId();
     setSelectedLines((prev) => {
@@ -344,7 +425,7 @@ export function PosBillBuilder({
     });
   };
 
-  const updateLineDraft = (setupId: string, patch: Partial<SelectedLineDraft>) => {
+  const updateLineDraft = (setupId: string, patch: Partial<PosSetupSelectionDraft>) => {
     setSubmitError(null);
     setCreatedBill(null);
     resetDraftLockAndMutationId();
@@ -367,10 +448,14 @@ export function PosBillBuilder({
     setCashAmountStr('0');
     setUpiAmountStr('0');
     setReferenceNote('');
+    setFoodSearchQuery('');
     setSubmitError(null);
     setCreatedBill(null);
+    setCreatedBillPrintJob(null);
     setPrintStatus(null);
     setUnresolvedNotice(null);
+    setBuilderStage('select');
+    setActiveCategoryId(DEFAULT_POS_SIDEBAR_CATEGORY);
     draftMutationIdRef.current = generateDraftMutationId();
   };
 
@@ -380,6 +465,7 @@ export function PosBillBuilder({
     }
     setSubmitError(null);
     setCreatedBill(null);
+    setCreatedBillPrintJob(null);
     setPrintStatus(null);
     resetDraftLockAndMutationId();
     setSelectedFoods((prev) => {
@@ -421,10 +507,100 @@ export function PosBillBuilder({
     setUpiAmountStr(balanced.upiStr);
   };
 
+  const handleNextStep = () => {
+    const next = resolveNextStageOnContinue(builderStage, selectionSummary.canContinue);
+    setBuilderStage(next);
+  };
+
+  const handleBackToSelection = () => {
+    const prev = resolvePreviousStageOnBack(builderStage);
+    setBuilderStage(prev);
+  };
+
+  const executeReceiptPrint = useCallback(
+    async (bill: PosBill, options: { isAutoPrint: boolean; isReprint: boolean }) => {
+      const dedupKey = bill.offlineMutationId || bill.id;
+      if (options.isAutoPrint) {
+        if (
+          autoPrintedKeysRef.current.has(dedupKey)
+          || !shouldAutoPrintPosBill(bill.id, bill.offlineMutationId)
+        ) {
+          return;
+        }
+        autoPrintedKeysRef.current.add(dedupKey);
+      }
+
+      setIsPrintingReceipt(true);
+      try {
+        if (onAutoPrintOverride) {
+          const overrideRes = await onAutoPrintOverride(bill, options.isReprint);
+          const record = recordPosPrintAttempt({
+            billId: bill.id,
+            billNumber: bill.billNumber,
+            mutationId: bill.offlineMutationId,
+            status: 'PRINTED',
+            printedDirect: overrideRes.printedDirect,
+            isAutoPrint: options.isAutoPrint,
+          });
+          setCreatedBillPrintJob(record);
+          setPrintStatus({ type: 'ok', text: overrideRes.message });
+          return;
+        }
+
+        const formatted = formatPosBillReceipt(bill, { isReprint: options.isReprint });
+        const printedDirect = await printerService.printPosBillTicket(
+          formatted.title,
+          formatted.html,
+          [...formatted.lines],
+        );
+        const directErr = printerService.getLastError();
+
+        const record = recordPosPrintAttempt({
+          billId: bill.id,
+          billNumber: bill.billNumber,
+          mutationId: bill.offlineMutationId,
+          status: 'PRINTED',
+          printedDirect,
+          isAutoPrint: options.isAutoPrint,
+        });
+        setCreatedBillPrintJob(record);
+        setPrintStatus({
+          type: 'ok',
+          text: printedDirect
+            ? `58mm receipt ${bill.billNumber} printed automatically.`
+            : directErr
+              ? `${directErr} Opened 58mm print dialog for ${bill.billNumber}.`
+              : `Opened 58mm print dialog for ${bill.billNumber}.`,
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Printer unavailable. Bill saved safely — tap Retry Print.';
+        const record = recordPosPrintAttempt({
+          billId: bill.id,
+          billNumber: bill.billNumber,
+          mutationId: bill.offlineMutationId,
+          status: 'PRINT_PENDING',
+          printedDirect: false,
+          isAutoPrint: options.isAutoPrint,
+          errorMessage: message,
+        });
+        setCreatedBillPrintJob(record);
+        setPrintStatus({
+          type: 'pending',
+          text: `Print Pending: ${message}`,
+        });
+      } finally {
+        setIsPrintingReceipt(false);
+      }
+    },
+    [onAutoPrintOverride],
+  );
+
   const canSubmit =
     hasAuthoritativePricing
     && Boolean(calculatedPricing)
     && parsedPayment.isValid
+    && !offlineBlocksSelectedPayment
     && !isSubmitting
     && !unresolvedNotice;
 
@@ -440,7 +616,7 @@ export function PosBillBuilder({
     const requestMutationId = draftMutationIdRef.current;
 
     try {
-      const submission = await createPosBill({
+      const createPayload: PosBillCreateInput = {
         mutationId: requestMutationId,
         customerName: customerName.trim() || 'Walk-in Customer',
         customerPhone: customerPhone.trim() || null,
@@ -460,10 +636,20 @@ export function PosBillBuilder({
           upiAmountInr: parsedPayment.upiAmountInr,
           referenceNote: referenceNote.trim() || null,
         },
-      });
+      };
+
+      const submission = onCreateBillOverride
+        ? {
+            status: 'CONFIRMED' as const,
+            mutationId: requestMutationId,
+            bill: await onCreateBillOverride(createPayload),
+            message: null,
+          }
+        : await createPosBill(createPayload);
 
       if (submission.status === 'CONFIRMED' && submission.bill) {
-        setCreatedBill(submission.bill);
+        const savedBill = submission.bill;
+        setCreatedBill(savedBill);
         setSelectedLines({});
         setSelectedFoods({});
         setCustomerName('');
@@ -473,7 +659,9 @@ export function PosBillBuilder({
         setReferenceNote('');
         setUnresolvedNotice(null);
         draftMutationIdRef.current = generateDraftMutationId();
-        onBillCreated(submission.bill);
+        onBillCreated(savedBill);
+        // Automatic 58mm thermal print immediately after confirmed save (deduplicated per Bill ID / mutation ID)
+        void executeReceiptPrint(savedBill, { isAutoPrint: true, isReprint: false });
       } else {
         setUnresolvedNotice({
           mutationId: submission.mutationId,
@@ -515,6 +703,7 @@ export function PosBillBuilder({
       setUnresolvedNotice(null);
       draftMutationIdRef.current = generateDraftMutationId();
       onBillCreated(result.bill);
+      void executeReceiptPrint(result.bill, { isAutoPrint: true, isReprint: false });
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Retry could not confirm bill creation yet.');
     } finally {
@@ -522,850 +711,656 @@ export function PosBillBuilder({
     }
   };
 
-  const handlePrintCreatedReceipt = async (bill: PosBill) => {
-    if (isPrintingReceipt) return;
-    setIsPrintingReceipt(true);
-    setPrintStatus(null);
-    try {
-      const formatted = formatPosBillReceipt(bill, { isReprint: false });
-      const printedDirect = await printerService.printPosBillTicket(
-        formatted.title,
-        formatted.html,
-        [...formatted.lines],
-      );
-      if (printedDirect) {
-        setPrintStatus({
-          type: 'info',
-          text: `Receipt ${bill.billNumber} printed directly to KP206B-UB 58mm printer.`,
-        });
-      } else {
-        const directErr = printerService.getLastError();
-        setPrintStatus({
-          type: 'info',
-          text: directErr
-            ? `${directErr} Opened 58mm browser print dialog fallback.`
-            : `Opened 58mm browser print dialog for ${bill.billNumber}.`,
-        });
-      }
-    } catch (err) {
-      setPrintStatus({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to open receipt printer.',
-      });
-    } finally {
-      setIsPrintingReceipt(false);
-    }
-  };
+  const selectedSetupCodesSummary = useMemo(() => {
+    if (!calculatedPricing || calculatedPricing.lines.length === 0) return null;
+    return calculatedPricing.lines
+      .map((line) => `${line.setup.code} (${line.playerCount}P · ${line.initialHours}h${line.extensionCount > 0 ? `+${line.extensionCount * 30}m` : ''})`)
+      .join(' · ');
+  }, [calculatedPricing]);
 
-  const displayCatalog = setups.length > 0 ? setups : POS_SETUPS;
+  const step1FooterBar =
+    builderStage === 'select' && !createdBill ? (
+      <div
+        className="rd-pos-sticky-bar rd-pos-v3-footer"
+        role="region"
+        aria-label="Current bill total and next step"
+        data-testid="pos-step1-sticky-footer"
+      >
+        <div className="rd-pos-v3-footer-inner">
+          <div className="rd-pos-v3-footer-metrics">
+            <div className="rd-pos-v3-footer-counts">
+              <span className="rd-pos-v3-footer-chip tabular-nums" data-testid="pos-footer-setup-count">
+                <Gamepad2 size={13} aria-hidden="true" />
+                <span>
+                  {selectionSummary.selectedSetupCount}{' '}
+                  {selectionSummary.selectedSetupCount === 1 ? 'Setup' : 'Setups'}
+                </span>
+              </span>
+              <span className="rd-pos-v3-footer-chip tabular-nums" data-testid="pos-footer-food-count">
+                <UtensilsCrossed size={13} aria-hidden="true" />
+                <span>
+                  {selectionSummary.totalFoodUnits}{' '}
+                  {selectionSummary.totalFoodUnits === 1 ? 'Item' : 'Items'}
+                </span>
+              </span>
+            </div>
+
+            <div className="rd-pos-v3-footer-subtotals tabular-nums">
+              <span>Game ₹{selectionSummary.gamingSubtotalInr}</span>
+              <span aria-hidden="true">·</span>
+              <span>Food ₹{selectionSummary.foodSubtotalInr}</span>
+            </div>
+          </div>
+
+          <div className="rd-pos-v3-footer-right">
+            <div className="rd-pos-v3-footer-total-wrap">
+              <span className="rd-pos-v3-footer-total-lbl">Total</span>
+              <strong className="rd-pos-v3-footer-total-val tabular-nums" data-testid="pos-footer-total">
+                ₹{totalBillAmountInr}
+              </strong>
+            </div>
+
+            <button
+              type="button"
+              className="rd-pos-v3-next-btn"
+              disabled={!selectionSummary.canContinue}
+              onClick={handleNextStep}
+              data-testid="pos-next-step-btn"
+            >
+              <span>NEXT STEP</span>
+              <ArrowRight size={17} strokeWidth={2.5} />
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
 
   return (
-    <div className="pos-builder-grid">
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-        {!hasAuthoritativePricing && (
-          <div className="apple-error-banner" role="alert" style={{ justifyContent: 'space-between', marginBottom: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <AlertCircle size={16} />
-              <span>
-                {pricingLoading
-                  ? 'Loading authoritative POS pricing matrix from Supabase...'
-                  : pricingError || 'Database POS pricing is unavailable. Bill creation is disabled until rates load.'}
-              </span>
-            </div>
-            {!pricingLoading && (
-              <button type="button" className="btn btn-secondary compact" onClick={onRetryPricing}>
-                <RefreshCw size={13} />
-                <span>Retry</span>
-              </button>
-            )}
-          </div>
-        )}
-
-        <section className="pos-section-card" aria-label="Customer details">
-          <div className="pos-section-heading">
-            <h2>1. Customer Details (Optional)</h2>
-            <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-              Walk-in billing allowed without entry
-            </span>
-          </div>
-
-          <div className="booking-grid-2">
-            <div className="booking-field-group" style={{ marginBottom: 0 }}>
-              <label className="booking-field-label" htmlFor="pos-customer-name">
-                <User size={12} style={{ display: 'inline', marginRight: '0.3rem' }} />
-                Customer Name (Optional)
-              </label>
-              <input
-                id="pos-customer-name"
-                type="text"
-                className="apple-input"
-                value={customerName}
-                onChange={(e) => {
-                  setCustomerName(e.target.value);
-                  resetDraftLockAndMutationId();
-                }}
-                placeholder="Walk-in Customer (optional)"
-                maxLength={60}
-              />
-            </div>
-            <div className="booking-field-group" style={{ marginBottom: 0 }}>
-              <label className="booking-field-label" htmlFor="pos-customer-phone">
-                <Phone size={12} style={{ display: 'inline', marginRight: '0.3rem' }} />
-                Mobile Number (Optional)
-              </label>
-              <input
-                id="pos-customer-phone"
-                type="tel"
-                className="apple-input"
-                value={customerPhone}
-                onChange={(e) => {
-                  setCustomerPhone(e.target.value);
-                  resetDraftLockAndMutationId();
-                }}
-                placeholder="Optional 10-digit mobile"
-                maxLength={20}
-              />
-            </div>
-          </div>
-        </section>
-
-        <section className="pos-section-card" aria-label="Setup selection">
-          <div className="pos-section-heading">
-            <h2>2. Select Setups, Players &amp; Billing Hours</h2>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-              <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                {Object.keys(selectedLines).length} setup{Object.keys(selectedLines).length === 1 ? '' : 's'}
-                {Object.keys(selectedFoods).length > 0 ? ` · ${Object.values(selectedFoods).reduce((a, b) => a + b, 0)} food item(s)` : ''}
-              </span>
-              {(Object.keys(selectedLines).length > 0 || Object.keys(selectedFoods).length > 0) && (
-                <button type="button" className="btn btn-secondary compact" onClick={clearWholeDraft}>
-                  <Trash2 size={13} />
-                  <span>Clear Draft</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {POS_CATEGORY_SECTIONS.map((group) => {
-            const groupSetups = displayCatalog.filter((s) => s.category === group.category);
-            if (groupSetups.length === 0) return null;
-
-            return (
-              <div key={group.category} className="pos-category-group">
-                <div className="pos-category-group-header">
-                  <span>{group.label}</span>
-                  <span>Max {groupSetups[0].maxPlayers}P</span>
-                </div>
-
-                <div className="pos-setup-grid">
-                  {groupSetups.map((setup) => {
-                    const draft = selectedLines[setup.id];
-                    const isSelected = Boolean(draft);
-                    const playerCount = draft?.playerCount ?? 1;
-                    const rule = rulesBySetupAndPlayers.get(`${setup.id}::${playerCount}`);
-                    const lineTotalPreview = rule && draft
-                      ? rule.hourlyRateInr * draft.initialHours + rule.extensionRate30mInr * draft.extensionCount
-                      : null;
-
-                    return (
-                      <div
-                        key={setup.id}
-                        className={`pos-setup-tile ${isSelected ? 'is-selected' : ''}`}
-                      >
-                        <div className="pos-setup-tile-top">
-                          <div>
-                            <span className="pos-setup-code">{setup.code}</span>
-                            <span className="pos-setup-cap-tag"> · Max {setup.maxPlayers}P</span>
-                          </div>
-                          <span className="pos-setup-rate">
-                            {rule ? `₹${rule.hourlyRateInr}/h` : 'Rate —'}
-                          </span>
-                        </div>
-
-                        <button
-                          type="button"
-                          className={`btn compact ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                          style={{ width: '100%', padding: '0.35rem 0.5rem', fontSize: '0.74rem' }}
-                          disabled={!hasAuthoritativePricing}
-                          onClick={() => toggleSetup(setup)}
-                          aria-pressed={isSelected}
-                        >
-                          {isSelected ? (
-                            <>
-                              <Check size={13} />
-                              <span>Selected · ₹{lineTotalPreview ?? 0}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Plus size={13} />
-                              <span>Add Setup</span>
-                            </>
-                          )}
-                        </button>
-
-                        {isSelected && draft && (
-                          <div className="pos-line-controls">
-                            <div className="pos-control-row">
-                              <span>Players</span>
-                              <div className="pos-player-pills">
-                                {Array.from({ length: setup.maxPlayers }, (_, idx) => idx + 1).map((cnt) => (
-                                  <button
-                                    key={cnt}
-                                    type="button"
-                                    className={`pos-mini-pill ${draft.playerCount === cnt ? 'active' : ''}`}
-                                    onClick={() => updateLineDraft(setup.id, { playerCount: cnt })}
-                                  >
-                                    {cnt}P
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            <div className="pos-control-row">
-                              <span>Initial Hrs</span>
-                              <div className="pos-stepper">
-                                <button
-                                  type="button"
-                                  className="pos-stepper-btn"
-                                  aria-label={`Decrease initial hours for ${setup.code}`}
-                                  disabled={draft.initialHours <= 1}
-                                  onClick={() => updateLineDraft(setup.id, { initialHours: Math.max(1, draft.initialHours - 1) })}
-                                >
-                                  <Minus size={12} />
-                                </button>
-                                <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '28px', textAlign: 'center' }}>
-                                  {draft.initialHours}h
-                                </strong>
-                                <button
-                                  type="button"
-                                  className="pos-stepper-btn"
-                                  aria-label={`Increase initial hours for ${setup.code}`}
-                                  disabled={draft.initialHours >= 24}
-                                  onClick={() => updateLineDraft(setup.id, { initialHours: Math.min(24, draft.initialHours + 1) })}
-                                >
-                                  <Plus size={12} />
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="pos-control-row">
-                              <span>+30m Ext</span>
-                              <div className="pos-stepper">
-                                <button
-                                  type="button"
-                                  className="pos-stepper-btn"
-                                  aria-label={`Decrease extensions for ${setup.code}`}
-                                  disabled={draft.extensionCount <= 0}
-                                  onClick={() => updateLineDraft(setup.id, { extensionCount: Math.max(0, draft.extensionCount - 1) })}
-                                >
-                                  <Minus size={12} />
-                                </button>
-                                <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '28px', textAlign: 'center' }}>
-                                  {draft.extensionCount}×
-                                </strong>
-                                <button
-                                  type="button"
-                                  className="pos-stepper-btn"
-                                  aria-label={`Increase extensions for ${setup.code}`}
-                                  disabled={draft.extensionCount >= 24}
-                                  onClick={() => updateLineDraft(setup.id, { extensionCount: Math.min(24, draft.extensionCount + 1) })}
-                                >
-                                  <Plus size={12} />
-                                </button>
-                              </div>
-                            </div>
-
-                            {rule && (
-                              <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', paddingTop: '0.15rem' }}>
-                                <span>Base ₹{rule.hourlyRateInr * draft.initialHours} · Ext ₹{rule.extensionRate30mInr}/30m</span>
-                                <strong style={{ color: 'var(--text-primary)' }}>
-                                  {formatDurationHumanFriendly(draft.initialHours * 60 + draft.extensionCount * 30)}
-                                </strong>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </section>
-
-        <section className="pos-section-card" aria-label="Food menu selection">
-          <div className="pos-section-heading">
-            <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <UtensilsCrossed size={16} color="var(--accent-cyan)" />
-              <span>3. Food &amp; Add-ons Menu (Optional)</span>
-            </h2>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {pricingLoading
-                ? 'Loading live Supabase menu...'
-                : `${foodCatalog.length} active item${foodCatalog.length === 1 ? '' : 's'} · Independent from gaming sessions`}
-            </span>
-          </div>
-
-          {pricingLoading && foodCatalog.length === 0 ? (
-            <div className="pos-info-banner" role="status" style={{ marginBottom: 0 }}>
-              <span>Loading live food categories, items, and add-ons from Supabase...</span>
-            </div>
-          ) : pricingError && foodCatalog.length === 0 ? (
-            <div className="apple-error-banner" role="alert" style={{ justifyContent: 'space-between', marginBottom: 0 }}>
-              <span>{pricingError}</span>
-              <button type="button" className="btn btn-secondary compact" onClick={onRetryPricing}>
-                <RefreshCw size={13} />
-                <span>Retry Menu</span>
-              </button>
-            </div>
-          ) : foodCatalog.length === 0 ? (
-            <div className="empty-state-box" style={{ padding: '1.2rem' }}>
-              <p className="empty-state-description" style={{ marginBottom: 0 }}>
-                No active food or add-on items are currently configured in the menu catalogue.
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="pos-food-toolbar">
-                <div className="pos-food-search-wrap">
-                  <Search size={14} className="pos-food-search-icon" />
-                  <input
-                    type="search"
-                    className="apple-input pos-food-search-input"
-                    value={foodSearchQuery}
-                    onChange={(e) => setFoodSearchQuery(e.target.value)}
-                    placeholder="Search food items, categories, or add-ons..."
-                    aria-label="Search food items"
-                  />
-                </div>
-                <div className="filter-pill-group" role="tablist" aria-label="Filter food categories">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={foodCategoryFilter === 'ALL'}
-                    className={`filter-tab-pill ${foodCategoryFilter === 'ALL' ? 'active' : ''}`}
-                    onClick={() => setFoodCategoryFilter('ALL')}
-                  >
-                    All ({foodCatalog.length})
-                  </button>
-                  {visibleFoodCategories.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={foodCategoryFilter === cat.id}
-                      className={`filter-tab-pill ${foodCategoryFilter === cat.id ? 'active' : ''}`}
-                      onClick={() => setFoodCategoryFilter(cat.id)}
-                    >
-                      {cat.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {filteredRegularFoods.length === 0 && filteredAddOnFoods.length === 0 ? (
-                <div className="empty-state-box" style={{ padding: '1.25rem' }}>
-                  <p className="empty-state-description" style={{ marginBottom: 0 }}>
-                    No food items or add-ons match your current filter.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  {visibleFoodCategories
-                    .filter((cat) => foodCategoryFilter === 'ALL' || foodCategoryFilter === cat.id)
-                    .map((cat) => {
-                      const secFoods = filteredRegularFoods.filter(
-                        (f) => (f.categoryId || f.category) === cat.id,
-                      );
-                      if (secFoods.length === 0) return null;
-
-                      return (
-                        <div key={cat.id} className="pos-category-group">
-                          <div className="pos-category-group-header">
-                            <span>{cat.name}</span>
-                            <span>{secFoods.length} {secFoods.length === 1 ? 'item' : 'items'}</span>
-                          </div>
-
-                          <div className="pos-food-grid">
-                            {secFoods.map((food) => {
-                              const hasPrice = isConfiguredFoodPrice(food.priceInr);
-                              const qty = selectedFoods[food.id] ?? 0;
-                              const isSelected = hasPrice && qty > 0;
-                              const lineTotal = hasPrice && qty > 0 ? food.priceInr! * qty : 0;
-
-                              return (
-                                <div
-                                  key={food.id}
-                                  data-pos-food-id={food.id}
-                                  className={`pos-food-card ${isSelected ? 'is-selected' : ''} ${!hasPrice ? 'is-unconfigured' : ''}`}
-                                >
-                                  <div className="pos-food-card-head">
-                                    <div>
-                                      <div className="pos-food-name">{food.name}</div>
-                                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                                        {food.categoryName || food.categoryLabel}
-                                      </div>
-                                    </div>
-                                    {hasPrice ? (
-                                      <span className="pos-food-price">₹{food.priceInr}</span>
-                                    ) : (
-                                      <span className="pos-food-unconfigured-badge">Price not configured</span>
-                                    )}
-                                  </div>
-
-                                  {!hasPrice ? (
-                                    <button
-                                      type="button"
-                                      className="btn btn-secondary compact"
-                                      disabled
-                                      aria-disabled="true"
-                                      style={{ width: '100%', fontSize: '0.74rem' }}
-                                    >
-                                      <span>Price not configured</span>
-                                    </button>
-                                  ) : !isSelected ? (
-                                    <button
-                                      type="button"
-                                      className="btn btn-secondary compact"
-                                      disabled={!hasAuthoritativePricing}
-                                      onClick={() => setFoodQuantity(food, 1)}
-                                      style={{ width: '100%', fontSize: '0.76rem' }}
-                                      aria-label={`Add ${food.name}`}
-                                    >
-                                      <Plus size={13} />
-                                      <span>Add Item · ₹{food.priceInr}</span>
-                                    </button>
-                                  ) : (
-                                    <div className="pos-food-card-actions">
-                                      <div className="pos-stepper">
-                                        <button
-                                          type="button"
-                                          className="pos-stepper-btn"
-                                          aria-label={`Decrease quantity for ${food.name}`}
-                                          onClick={() => setFoodQuantity(food, qty - 1)}
-                                        >
-                                          <Minus size={12} />
-                                        </button>
-                                        <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '24px', textAlign: 'center' }}>
-                                          {qty}
-                                        </strong>
-                                        <button
-                                          type="button"
-                                          className="pos-stepper-btn"
-                                          aria-label={`Increase quantity for ${food.name}`}
-                                          disabled={qty >= 100}
-                                          onClick={() => setFoodQuantity(food, qty + 1)}
-                                        >
-                                          <Plus size={12} />
-                                        </button>
-                                      </div>
-                                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                                        <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-primary)' }}>
-                                          ₹{lineTotal}
-                                        </strong>
-                                        <button
-                                          type="button"
-                                          className="btn btn-danger compact"
-                                          aria-label={`Remove ${food.name}`}
-                                          onClick={() => setFoodQuantity(food, 0)}
-                                          style={{ padding: '0.25rem 0.45rem' }}
-                                        >
-                                          <Trash2 size={12} />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                  {filteredAddOnFoods.length > 0 && (
-                    <div className="pos-category-group pos-addons-group" aria-label="Extra Add-ons">
-                      <div className="pos-category-group-header">
-                        <span>Optional Extra Add-ons</span>
-                        <span>{filteredAddOnFoods.length} add-on{filteredAddOnFoods.length === 1 ? '' : 's'}</span>
-                      </div>
-
-                      <div className="pos-food-grid">
-                        {filteredAddOnFoods.map((food) => {
-                          const hasPrice = isConfiguredFoodPrice(food.priceInr);
-                          const qty = selectedFoods[food.id] ?? 0;
-                          const isSelected = hasPrice && qty > 0;
-                          const lineTotal = hasPrice && qty > 0 ? food.priceInr! * qty : 0;
-
-                          return (
-                            <div
-                              key={food.id}
-                              data-pos-food-id={food.id}
-                              className={`pos-food-card is-addon ${isSelected ? 'is-selected' : ''} ${!hasPrice ? 'is-unconfigured' : ''}`}
-                            >
-                              <div className="pos-food-card-head">
-                                <div>
-                                  <div className="pos-food-name">
-                                    {food.name}{' '}
-                                    <span className="pos-addon-badge">Add-on</span>
-                                  </div>
-                                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                                    {food.categoryName || food.categoryLabel}
-                                  </div>
-                                </div>
-                                {hasPrice ? (
-                                  <span className="pos-food-price">₹{food.priceInr}</span>
-                                ) : (
-                                  <span className="pos-food-unconfigured-badge">Price not configured</span>
-                                )}
-                              </div>
-
-                              {!hasPrice ? (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary compact"
-                                  disabled
-                                  aria-disabled="true"
-                                  style={{ width: '100%', fontSize: '0.74rem' }}
-                                >
-                                  <span>Price not configured</span>
-                                </button>
-                              ) : !isSelected ? (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary compact"
-                                  disabled={!hasAuthoritativePricing}
-                                  onClick={() => setFoodQuantity(food, 1)}
-                                  style={{ width: '100%', fontSize: '0.76rem' }}
-                                  aria-label={`Add ${food.name}`}
-                                >
-                                  <Plus size={13} />
-                                  <span>Add Extra · ₹{food.priceInr}</span>
-                                </button>
-                              ) : (
-                                <div className="pos-food-card-actions">
-                                  <div className="pos-stepper">
-                                    <button
-                                      type="button"
-                                      className="pos-stepper-btn"
-                                      aria-label={`Decrease quantity for ${food.name}`}
-                                      onClick={() => setFoodQuantity(food, qty - 1)}
-                                    >
-                                      <Minus size={12} />
-                                    </button>
-                                    <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '24px', textAlign: 'center' }}>
-                                      {qty}
-                                    </strong>
-                                    <button
-                                      type="button"
-                                      className="pos-stepper-btn"
-                                      aria-label={`Increase quantity for ${food.name}`}
-                                      disabled={qty >= 100}
-                                      onClick={() => setFoodQuantity(food, qty + 1)}
-                                    >
-                                      <Plus size={12} />
-                                    </button>
-                                  </div>
-                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-primary)' }}>
-                                      ₹{lineTotal}
-                                    </strong>
-                                    <button
-                                      type="button"
-                                      className="btn btn-danger compact"
-                                      aria-label={`Remove ${food.name}`}
-                                      onClick={() => setFoodQuantity(food, 0)}
-                                      style={{ padding: '0.25rem 0.45rem' }}
-                                    >
-                                      <Trash2 size={12} />
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </>
+    <div
+      className={`rd-pos-builder-root rd-pos-v3-root ${builderStage === 'select' && !createdBill ? 'has-sticky-footer' : ''}`}
+      data-builder-stage={builderStage}
+      data-active-category={activeCategoryId}
+      data-testid="pos-new-sale-view"
+    >
+      {/* Focused Counter Top Bar + Strictly 2-Step Indicator */}
+      <header className="rd-pos-newsale-topbar rd-pos-v3-topbar">
+        <div className="rd-pos-newsale-topbar-left">
+          {onBackToPosHome && (
+            <button
+              type="button"
+              className="rd-pos-newsale-back-btn"
+              onClick={onBackToPosHome}
+              data-testid="pos-newsale-back-btn"
+            >
+              <ArrowLeft size={16} />
+              <span>POS Home</span>
+            </button>
           )}
-        </section>
-      </div>
-
-      <aside className="pos-section-card pos-summary-sticky" aria-label="POS bill summary">
-        <div className="pos-section-heading">
-          <h2>4. Combined Bill Summary</h2>
-          {calculatedPricing && (
-            <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '1.2rem', color: 'var(--accent-cyan)' }}>
-              ₹{calculatedPricing.totalAmountInr}
-            </strong>
-          )}
+          <div className="rd-pos-newsale-title-group">
+            <span className="rd-pos-eyebrow">RD COUNTER POS</span>
+            <h1>New Sale</h1>
+          </div>
         </div>
 
-        {createdBill && (
-          <div className="pos-payment-panel" style={{ borderColor: 'rgba(158, 188, 168, 0.55)' }} role="status">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <strong style={{ color: 'var(--accent-emerald)', fontSize: '0.9rem' }}>
-                BILL SAVED · {createdBill.billNumber}
-              </strong>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                {formatIstReportDate(createdBill.businessDate)}
-              </span>
+        {/* Strictly TWO Billing Steps: 1. Select Items -> 2. Payment */}
+        <nav className="rd-pos-v3-stepper" aria-label="POS billing steps" data-testid="pos-two-step-indicator">
+          <button
+            type="button"
+            className={`rd-pos-v3-step ${builderStage === 'select' ? 'is-current' : 'is-done'}`}
+            onClick={() => !createdBill && setBuilderStage('select')}
+            aria-current={builderStage === 'select' ? 'step' : undefined}
+            data-testid="pos-step-1-btn"
+          >
+            <span className="rd-pos-v3-step-num">1</span>
+            <span>Select Items</span>
+          </button>
+          <span className="rd-pos-v3-step-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={`rd-pos-v3-step ${builderStage === 'payment' ? 'is-current' : ''}`}
+            disabled={!selectionSummary.canContinue && !createdBill}
+            onClick={() => selectionSummary.canContinue && setBuilderStage('payment')}
+            aria-current={builderStage === 'payment' ? 'step' : undefined}
+            data-testid="pos-step-2-btn"
+          >
+            <span className="rd-pos-v3-step-num">2</span>
+            <span>Payment</span>
+          </button>
+        </nav>
+
+        <div className="rd-pos-newsale-topbar-actions">
+          {isOffline && (
+            <span className="rd-pos-v3-offline-pill" title="Offline Counter Mode">
+              <WifiOff size={13} />
+              <span>Offline</span>
+            </span>
+          )}
+          {selectionSummary.hasSelection && !createdBill && (
+            <button
+              type="button"
+              className="rd-pos-newsale-clear-btn"
+              onClick={clearWholeDraft}
+              data-testid="pos-newsale-clear-btn"
+            >
+              <Trash2 size={14} />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {!hasAuthoritativePricing && (
+        <div className="apple-error-banner" role="alert" style={{ justifyContent: 'space-between', marginBottom: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <AlertCircle size={16} />
+            <span>
+              {pricingLoading
+                ? 'Loading authoritative POS pricing matrix...'
+                : pricingError || 'Database POS pricing is unavailable. Bill creation is disabled until rates load.'}
+            </span>
+          </div>
+          {!pricingLoading && (
+            <button type="button" className="btn btn-secondary compact" onClick={onRetryPricing}>
+              <RefreshCw size={13} />
+              <span>Retry</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* =================================================================
+          STEP 1 — UNIFIED DARK SPLIT-PANE (LEFT CATEGORIES, RIGHT ITEMS)
+         ================================================================= */}
+      {builderStage === 'select' && !createdBill && (
+        <section
+          className="rd-pos-v3-split"
+          aria-label="POS category and item selection"
+          data-testid="pos-split-selector"
+        >
+          {/* LEFT PANEL — Locked 8 Categories */}
+          <aside
+            className="rd-pos-v3-cat-rail"
+            aria-label="POS categories"
+            role="tablist"
+            aria-orientation="vertical"
+            data-testid="pos-category-sidebar"
+          >
+            {sidebarCategories.map((cat) => {
+              const isActive = cat.id === activeCategoryId;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className={`rd-pos-v3-cat-btn ${isActive ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setActiveCategoryId(cat.id);
+                    setFoodSearchQuery('');
+                  }}
+                  data-testid={`pos-cat-${cat.id}`}
+                >
+                  <span className="rd-pos-v3-cat-ico" aria-hidden="true">
+                    <PosSidebarCategoryIcon id={cat.id} />
+                  </span>
+                  <span className="rd-pos-v3-cat-copy">
+                    <span className="rd-pos-v3-cat-label">{cat.label}</span>
+                    <span className="rd-pos-v3-cat-meta tabular-nums">
+                      {cat.totalItemCount} {cat.kind === 'GAMING' ? (cat.totalItemCount === 1 ? 'station' : 'stations') : (cat.totalItemCount === 1 ? 'item' : 'items')}
+                    </span>
+                  </span>
+                  {cat.selectedCount > 0 && (
+                    <span
+                      className="rd-pos-v3-cat-selected-badge tabular-nums"
+                      aria-label={`${cat.selectedCount} selected in ${cat.label}`}
+                    >
+                      {cat.selectedCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </aside>
+
+          {/* RIGHT PANEL — Dynamic Stations or Food/Beverage Items */}
+          <div
+            className="rd-pos-v3-items-pane"
+            role="tabpanel"
+            aria-label={activeCategoryDef.label}
+            data-testid="pos-items-panel"
+          >
+            <div className="rd-pos-v3-items-head">
+              <div className="rd-pos-v3-items-title-wrap">
+                <span className="rd-pos-v3-items-kicker">
+                  {activeCategoryDef.kind === 'GAMING' ? 'GAMING STATIONS' : 'LOUNGE MENU'}
+                </span>
+                <h2 className="rd-pos-v3-items-title">{activeCategoryDef.label}</h2>
+              </div>
+
+              <div className="rd-pos-v3-items-actions">
+                {activeCategoryDef.kind === 'GAMING' && onManageRates && (
+                  <button
+                    type="button"
+                    className="rd-pos-dark-ghost-btn"
+                    onClick={onManageRates}
+                  >
+                    <SlidersHorizontal size={14} />
+                    <span>Edit Rates</span>
+                  </button>
+                )}
+                {activeCategoryDef.kind === 'FOOD' && onManageMenu && (
+                  <button
+                    type="button"
+                    className="rd-pos-dark-ghost-btn"
+                    onClick={onManageMenu}
+                  >
+                    <SlidersHorizontal size={14} />
+                    <span>Manage Menu</span>
+                  </button>
+                )}
+              </div>
             </div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-              Total: <strong>₹{createdBill.totalAmountInr}</strong> · Cash: ₹{createdBill.cashAmountInr} · UPI: ₹{createdBill.upiAmountInr}
-            </div>
-            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-primary compact"
-                disabled={isPrintingReceipt}
-                onClick={() => void handlePrintCreatedReceipt(createdBill)}
-              >
-                <Printer size={13} />
-                <span>{isPrintingReceipt ? 'Printing...' : 'Print Receipt'}</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary compact"
-                onClick={() => onViewBill(createdBill)}
-              >
-                <Eye size={13} />
-                <span>View Bill</span>
-              </button>
-              <button type="button" className="btn btn-secondary compact" onClick={onOpenAllBills}>
-                All Bills
-              </button>
-            </div>
-            {printStatus && (
-              <div
-                style={{
-                  fontSize: '0.73rem',
-                  color: printStatus.type === 'error' ? 'var(--accent-red)' : 'var(--text-secondary)',
-                }}
-              >
-                {printStatus.text}
+
+            {activeCategoryDef.kind === 'GAMING' ? (
+              <div className="rd-pos-v3-station-grid" data-testid="pos-gaming-station-grid">
+                {activeCategorySetups.length === 0 ? (
+                  <div className="rd-pos-v3-empty-pane">
+                    <strong>No stations configured in {activeCategoryDef.label}</strong>
+                    <span>Check Gaming Setup Management in Settings to add or enable stations.</span>
+                  </div>
+                ) : (
+                  activeCategorySetups.map((setup) => {
+                    const draft = selectedLines[setup.id];
+                    const effectivePlayers = draft ? draft.playerCount : 1;
+                    const rule = rulesBySetupAndPlayers.get(`${setup.id}::${effectivePlayers}`);
+                    return (
+                      <PosSetupSelectCard
+                        key={setup.id}
+                        setup={setup}
+                        draft={draft}
+                        rule={rule}
+                        disabled={!hasAuthoritativePricing}
+                        surface="dark"
+                        onToggle={toggleSetup}
+                        onUpdateDraft={updateLineDraft}
+                      />
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <div className="rd-pos-v3-food-wrap" data-testid="pos-food-items-panel">
+                <div className="rd-pos-v3-search-wrap">
+                  <Search size={15} className="rd-pos-v3-search-ico" aria-hidden="true" />
+                  <input
+                    type="search"
+                    className="rd-pos-v3-search-input"
+                    value={foodSearchQuery}
+                    onChange={(e) => setFoodSearchQuery(e.target.value)}
+                    placeholder={`Search ${activeCategoryDef.label.toLowerCase()}...`}
+                    aria-label={`Search ${activeCategoryDef.label}`}
+                  />
+                </div>
+
+                {activeCategoryFoods.length === 0 ? (
+                  <div className="rd-pos-v3-empty-pane">
+                    <strong>
+                      {foodSearchQuery.trim()
+                        ? `No items match "${foodSearchQuery.trim()}"`
+                        : `No active items in ${activeCategoryDef.label}`}
+                    </strong>
+                    <span>
+                      {foodSearchQuery.trim()
+                        ? 'Try a different keyword or clear the search box.'
+                        : 'Add items in Food Menu Management to show them here.'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="rd-pos-v3-food-grid">
+                    {activeCategoryFoods.map((food) => {
+                      const qty = selectedFoods[food.id] ?? 0;
+                      const priceOk = isConfiguredFoodPrice(food.priceInr);
+                      return (
+                        <FoodProductCard
+                          key={food.id}
+                          item={{
+                            id: food.id,
+                            name: food.name,
+                            description: food.description,
+                            imageUrl: food.imageUrl,
+                            imagePosition: food.imagePosition,
+                            imageFit: food.imageFit,
+                            categoryName: food.categoryName || food.categoryLabel,
+                            itemType: food.itemType,
+                            priceInr: priceOk ? food.priceInr : null,
+                            isActive: food.isActive,
+                            stockQuantity: food.stockQuantity,
+                          }}
+                          quantity={qty}
+                          surface="dark"
+                          hideOrdinaryAvailability
+                          disabled={!hasAuthoritativePricing}
+                          canIncrement={qty < 100}
+                          testIdAttr={`pos-food-card-${food.id}`}
+                          onAdd={() => setFoodQuantity(food, 1)}
+                          onIncrement={() => setFoodQuantity(food, qty + 1)}
+                          onDecrement={() => setFoodQuantity(food, qty - 1)}
+                          onRemove={() => setFoodQuantity(food, 0)}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
+        </section>
+      )}
 
-        {unresolvedNotice && (
-          <div className="pos-sync-banner" role="alert">
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', width: '100%' }}>
-              <div>
-                <strong>Uncertain Cloud Save ({unresolvedNotice.mutationId})</strong>
-                <div style={{ fontSize: '0.75rem', marginTop: '0.2rem', color: 'var(--text-secondary)' }}>
-                  {unresolvedNotice.message}
+      {/* =================================================================
+          STEP 2 — COMPACT PAYMENT SCREEN + SAVED BILL CONFIRMATION
+         ================================================================= */}
+      {(builderStage === 'payment' || Boolean(createdBill)) && (
+        <section
+          className="rd-pos-v3-payment-stage"
+          aria-label="POS payment and confirmation"
+          data-testid="pos-payment-stage"
+        >
+          {createdBill ? (
+            <div className="rd-pos-v3-confirmed-card" role="status" data-testid="pos-bill-saved-card">
+              <div className="rd-pos-v3-confirmed-head">
+                <div className="rd-pos-v3-confirmed-badge-row">
+                  <CheckCircle2 size={22} color="#22C55E" />
+                  <div>
+                    <span className="rd-pos-v3-confirmed-eyebrow">
+                      {createdBill.syncStatus === 'PENDING_SYNC'
+                        ? 'SAVED OFFLINE · PENDING SYNC'
+                        : 'BILL CREATED & PAID'}
+                    </span>
+                    <h2 className="rd-pos-v3-confirmed-id">{createdBill.billNumber}</h2>
+                  </div>
+                </div>
+                <div className="rd-pos-v3-confirmed-total tabular-nums">
+                  <span>Total Settled</span>
+                  <strong>₹{createdBill.totalAmountInr}</strong>
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+
+              <div className="rd-pos-v3-confirmed-meta-strip">
+                <span>{createdBill.customerName || 'Walk-in Customer'}</span>
+                <span aria-hidden="true">·</span>
+                <span>{formatIstReportDate(createdBill.businessDate)}</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">
+                  Cash ₹{createdBill.cashAmountInr} · UPI ₹{createdBill.upiAmountInr}
+                </span>
+              </div>
+
+              <div className="rd-pos-v3-confirmed-badges">
+                <span className="rd-pos-status-pill is-paid">Paid</span>
+                {createdBill.syncStatus === 'PENDING_SYNC' && (
+                  <span className="rd-pos-status-pill is-pending-sync">
+                    <Clock size={12} />
+                    <span>Pending Sync</span>
+                  </span>
+                )}
+                {createdBillPrintJob?.status === 'PRINTED' && (
+                  <span className="rd-pos-status-pill is-printed" data-testid="pos-print-job-status">
+                    <Printer size={12} />
+                    <span>Receipt Printed</span>
+                  </span>
+                )}
+                {(createdBillPrintJob?.status === 'PRINT_PENDING' || createdBillPrintJob?.status === 'PRINT_FAILED') && (
+                  <span className="rd-pos-status-pill is-print-pending" data-testid="pos-print-job-status">
+                    <Printer size={12} />
+                    <span>Print Pending</span>
+                  </span>
+                )}
+              </div>
+
+              {printStatus && (
+                <div
+                  className={`rd-pos-v3-print-banner ${
+                    printStatus.type === 'pending' || printStatus.type === 'error' ? 'is-warn' : 'is-ok'
+                  }`}
+                  data-testid="pos-print-status-banner"
+                >
+                  <Printer size={15} />
+                  <span>{printStatus.text}</span>
+                </div>
+              )}
+
+              <div className="rd-pos-v3-confirmed-actions">
                 <button
                   type="button"
-                  className="btn btn-primary compact"
-                  disabled={isRetryingUnresolved}
-                  onClick={() => void handleRetryUnresolved()}
+                  className="rd-pos-orange-cta"
+                  disabled={isPrintingReceipt}
+                  onClick={() =>
+                    void executeReceiptPrint(createdBill, {
+                      isAutoPrint: false,
+                      isReprint: createdBillPrintJob?.status === 'PRINTED',
+                    })
+                  }
+                  data-testid="pos-reprint-receipt-btn"
                 >
-                  <RefreshCw size={13} />
-                  <span>{isRetryingUnresolved ? 'Verifying...' : 'Verify & Retry Safely'}</span>
-                </button>
-                <button type="button" className="btn btn-secondary compact" onClick={onOpenAllBills}>
-                  Verify All Bills
-                </button>
-                <button type="button" className="btn btn-secondary compact" onClick={clearWholeDraft}>
-                  Discard Draft
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {!calculatedPricing ? (
-          <div className="empty-state-box" style={{ padding: '1.8rem 1rem' }}>
-            <p className="empty-state-description" style={{ marginBottom: 0 }}>
-              Select one or more gaming setups or configured food items on the left to calculate setup, food, and Cash/UPI totals.
-            </p>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            {calculatedPricing.lines.length > 0 && (
-              <div className="pos-itemized-table-wrap">
-                <table className="pos-itemized-table" aria-label="Itemized setup summary">
-                  <thead>
-                    <tr>
-                      <th>Setup</th>
-                      <th>Pl</th>
-                      <th>Hrs</th>
-                      <th>Ext</th>
-                      <th>Base</th>
-                      <th>Ext Amt</th>
-                      <th>Total</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {calculatedPricing.lines.map((line) => (
-                      <tr key={line.setup.id}>
-                        <td>
-                          <strong>{line.setup.code}</strong>
-                          <span className="pos-itemized-cat-sub">{line.setup.categoryLabel}</span>
-                        </td>
-                        <td>{line.playerCount}P</td>
-                        <td>{line.initialHours}h</td>
-                        <td>{line.extensionCount > 0 ? `${line.extensionCount}×30m` : '—'}</td>
-                        <td>₹{line.initialAmountInr}</td>
-                        <td>₹{line.extensionAmountInr}</td>
-                        <td><strong>₹{line.lineTotalInr}</strong></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {calculatedPricing.foodLines.length > 0 && (
-              <div className="pos-itemized-table-wrap">
-                <table className="pos-itemized-table" aria-label="Itemized food summary">
-                  <thead>
-                    <tr>
-                      <th>Food Item</th>
-                      <th>Qty</th>
-                      <th>Rate</th>
-                      <th>Total</th>
-                      <th style={{ textAlign: 'right' }}>Remove</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {calculatedPricing.foodLines.map((line) => (
-                      <tr key={line.foodItem.id}>
-                        <td>
-                          <strong>
-                            {line.foodItem.name}
-                            {line.foodItem.itemType === 'ADD_ON' ? ' [Add-on]' : ''}
-                          </strong>
-                          <span className="pos-itemized-cat-sub">{line.foodItem.categoryName || line.foodItem.categoryLabel}</span>
-                        </td>
-                        <td>{line.quantity}×</td>
-                        <td>₹{line.unitPriceInr}</td>
-                        <td><strong>₹{line.lineTotalInr}</strong></td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn-danger compact"
-                            aria-label={`Remove ${line.foodItem.name} from bill`}
-                            onClick={() => setFoodQuantity(line.foodItem, 0)}
-                            style={{ padding: '0.2rem 0.45rem' }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {calculatedPricing.categorySubtotals.length > 1 && (
-              <div className="pos-breakdown-group">
-                <div className="pos-breakdown-cat-row">
-                  <span>Category Subtotals</span>
-                  <span>{calculatedPricing.lines.length} setups</span>
-                </div>
-                {calculatedPricing.categorySubtotals.map((cat) => (
-                  <div key={cat.category} className="pos-breakdown-item-main" style={{ fontSize: '0.76rem' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>
-                      {cat.categoryLabel} ({cat.setupCount})
-                    </span>
-                    <span style={{ fontFamily: 'var(--font-mono)' }}>₹{cat.subtotalInr}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="booking-summary-card">
-              {calculatedPricing.lines.length > 0 && (
-                <>
-                  <div className="summary-card-row">
-                    <span className="summary-card-label">Initial Subtotal</span>
-                    <span className="summary-card-value">₹{calculatedPricing.initialSubtotalInr}</span>
-                  </div>
-                  <div className="summary-card-row">
-                    <span className="summary-card-label">Extension Subtotal (+30m)</span>
-                    <span className="summary-card-value">₹{calculatedPricing.extensionSubtotalInr}</span>
-                  </div>
-                  <div className="summary-card-row">
-                    <span className="summary-card-label">Setup Subtotal</span>
-                    <span className="summary-card-value">₹{calculatedPricing.setupSubtotalInr}</span>
-                  </div>
-                </>
-              )}
-              {calculatedPricing.foodLines.length > 0 && (
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Food Subtotal</span>
-                  <span className="summary-card-value" style={{ color: 'var(--accent-cyan)' }}>
-                    ₹{calculatedPricing.foodSubtotalInr}
+                  <Printer size={16} />
+                  <span>
+                    {isPrintingReceipt
+                      ? 'Printing...'
+                      : createdBillPrintJob?.status === 'PRINT_PENDING'
+                        ? 'Retry Print'
+                        : 'Reprint 58mm Receipt'}
                   </span>
-                </div>
-              )}
-              <div className="summary-card-row" style={{ fontSize: '1rem' }}>
-                <span className="summary-card-label" style={{ color: 'var(--text-primary)', fontWeight: 800 }}>
-                  Total Bill Amount
-                </span>
-                <span className="summary-card-value" style={{ fontSize: '1.15rem', color: 'var(--accent-cyan)' }}>
-                  ₹{calculatedPricing.totalAmountInr}
-                </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="rd-pos-v3-sec-btn"
+                  onClick={() => onViewBill(createdBill)}
+                >
+                  <Eye size={15} />
+                  <span>View Bill</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="rd-pos-v3-sec-btn"
+                  onClick={clearWholeDraft}
+                  data-testid="pos-new-sale-after-save-btn"
+                >
+                  <Plus size={15} />
+                  <span>New Sale</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="rd-pos-v3-sec-btn"
+                  onClick={onBackToPosHome ?? onOpenAllBills}
+                  data-testid="pos-return-home-btn"
+                >
+                  <span>{onBackToPosHome ? 'POS Home' : 'All Bills'}</span>
+                </button>
               </div>
             </div>
+          ) : (
+            <div className="rd-pos-v3-payment-card">
+              {/* Compact Financial Summary Panel (NO long repeated itemized list) */}
+              <div className="rd-pos-v3-pay-summary-hero" data-testid="pos-step2-compact-summary">
+                <div className="rd-pos-v3-pay-hero-top">
+                  <div>
+                    <span className="rd-pos-v3-pay-kicker">STEP 2 · COLLECT PAYMENT</span>
+                    <h2 className="rd-pos-v3-pay-heading">Bill Total</h2>
+                  </div>
+                  <strong className="rd-pos-v3-pay-grand tabular-nums" data-testid="pos-step2-bill-total">
+                    ₹{totalBillAmountInr}
+                  </strong>
+                </div>
 
-            <PosPaymentSplitPanel
-              totalAmountInr={calculatedPricing.totalAmountInr}
-              mode={paymentMode}
-              cashAmountStr={cashAmountStr}
-              upiAmountStr={upiAmountStr}
-              referenceNote={referenceNote}
-              disabled={isSubmitting || Boolean(unresolvedNotice)}
-              idPrefix="pos-builder"
-              onChangeMode={handlePaymentModeChange}
-              onChangeCash={handleCashInputChange}
-              onChangeUpi={handleUpiInputChange}
-              onChangeReferenceNote={(val) => {
-                setReferenceNote(val);
-                resetDraftLockAndMutationId();
-              }}
-            />
-          </div>
-        )}
+                <div className="rd-pos-v3-pay-summary-chips">
+                  <div className="rd-pos-v3-pay-chip">
+                    <span className="rd-pos-v3-pay-chip-lbl">Gaming Setups</span>
+                    <strong className="tabular-nums">
+                      {selectionSummary.selectedSetupCount} · ₹{selectionSummary.gamingSubtotalInr}
+                    </strong>
+                  </div>
+                  <div className="rd-pos-v3-pay-chip">
+                    <span className="rd-pos-v3-pay-chip-lbl">Food &amp; Drinks</span>
+                    <strong className="tabular-nums">
+                      {selectionSummary.totalFoodUnits} · ₹{selectionSummary.foodSubtotalInr}
+                    </strong>
+                  </div>
+                </div>
 
-        {pricingCalculation?.error && (
-          <div className="apple-error-banner" role="alert" style={{ marginBottom: 0 }}>
-            <span>{pricingCalculation.error}</span>
-          </div>
-        )}
+                {selectedSetupCodesSummary && (
+                  <div className="rd-pos-v3-pay-setup-line">
+                    <Gamepad2 size={13} aria-hidden="true" />
+                    <span>{selectedSetupCodesSummary}</span>
+                  </div>
+                )}
+              </div>
 
-        {submitError && (
-          <div className="apple-error-banner" role="alert" style={{ marginBottom: 0 }}>
-            <span>{submitError}</span>
-          </div>
-        )}
+              {/* Compact Optional Customer Details */}
+              <div className="rd-pos-v3-customer-box" aria-label="Customer details">
+                <div className="rd-pos-v3-customer-head">
+                  <h3>Customer / Walk-in (Optional)</h3>
+                  <span>Defaults to Walk-in Customer</span>
+                </div>
+                <div className="rd-pos-customer-grid">
+                  <div className="rd-pos-field">
+                    <label htmlFor="pos-pay-customer-name">
+                      <User size={12} />
+                      <span>Customer Name</span>
+                    </label>
+                    <input
+                      id="pos-pay-customer-name"
+                      type="text"
+                      className="apple-input"
+                      value={customerName}
+                      onChange={(e) => {
+                        setCustomerName(e.target.value);
+                        resetDraftLockAndMutationId();
+                      }}
+                      placeholder="Walk-in Customer"
+                      maxLength={60}
+                    />
+                  </div>
+                  <div className="rd-pos-field">
+                    <label htmlFor="pos-pay-customer-phone">
+                      <Phone size={12} />
+                      <span>Mobile Number</span>
+                    </label>
+                    <input
+                      id="pos-pay-customer-phone"
+                      type="tel"
+                      className="apple-input"
+                      value={customerPhone}
+                      onChange={(e) => {
+                        setCustomerPhone(e.target.value);
+                        resetDraftLockAndMutationId();
+                      }}
+                      placeholder="Optional 10-digit mobile"
+                      maxLength={20}
+                    />
+                  </div>
+                </div>
+              </div>
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          style={{ width: '100%' }}
-          disabled={!canSubmit}
-          onClick={() => void handleCreateBill()}
-        >
-          {isSubmitting
-            ? 'Saving Bill & Payment...'
-            : calculatedPricing
-              ? `Create Paid Bill (₹${calculatedPricing.totalAmountInr})`
-              : 'Select Setup or Food to Create Bill'}
-        </button>
-      </aside>
+              {/* Payment Mode & Split Breakdown */}
+              <PosPaymentSplitPanel
+                totalAmountInr={totalBillAmountInr}
+                mode={paymentMode}
+                cashAmountStr={cashAmountStr}
+                upiAmountStr={upiAmountStr}
+                referenceNote={referenceNote}
+                disabled={isSubmitting}
+                isOffline={isOffline}
+                idPrefix="pos-step2"
+                onChangeMode={handlePaymentModeChange}
+                onChangeCash={handleCashInputChange}
+                onChangeUpi={handleUpiInputChange}
+                onChangeReferenceNote={setReferenceNote}
+              />
+
+              {pricingCalculation?.error && (
+                <div className="apple-error-banner" role="alert" style={{ marginBottom: 0 }}>
+                  <span>{pricingCalculation.error}</span>
+                </div>
+              )}
+
+              {submitError && (
+                <div className="apple-error-banner" role="alert" style={{ marginBottom: 0 }}>
+                  <span>{submitError}</span>
+                </div>
+              )}
+
+              {unresolvedNotice && (
+                <div className="pos-sync-banner" role="alert">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', width: '100%' }}>
+                    <div>
+                      <strong>Uncertain Cloud Save ({unresolvedNotice.mutationId})</strong>
+                      <div style={{ fontSize: '0.75rem', marginTop: '0.2rem', color: 'var(--text-secondary)' }}>
+                        {unresolvedNotice.message}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary compact"
+                        disabled={isRetryingUnresolved}
+                        onClick={() => void handleRetryUnresolved()}
+                      >
+                        <RefreshCw size={13} />
+                        <span>{isRetryingUnresolved ? 'Verifying...' : 'Verify & Retry Safely'}</span>
+                      </button>
+                      <button type="button" className="btn btn-secondary compact" onClick={onOpenAllBills}>
+                        Verify All Bills
+                      </button>
+                      <button type="button" className="btn btn-secondary compact" onClick={clearWholeDraft}>
+                        Discard Draft
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Step 2 Action Bar */}
+              <div className="rd-pos-v3-pay-actions">
+                <button
+                  type="button"
+                  className="rd-pos-v3-back-btn"
+                  disabled={isSubmitting}
+                  onClick={handleBackToSelection}
+                  data-testid="pos-back-to-selection-btn"
+                >
+                  <ArrowLeft size={16} />
+                  <span>Back to Selection</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="rd-pos-orange-cta rd-pos-v3-confirm-btn"
+                  disabled={!canSubmit}
+                  onClick={() => void handleCreateBill()}
+                  data-testid="pos-confirm-payment-btn"
+                >
+                  <CreditCard size={17} />
+                  <span>
+                    {isSubmitting
+                      ? 'Saving & Printing...'
+                      : isOffline
+                        ? `Save Offline Cash & Print · ₹${totalBillAmountInr}`
+                        : `Confirm Payment & Print · ₹${totalBillAmountInr}`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {step1FooterBar && typeof document !== 'undefined' && document.body
+        ? createPortal(step1FooterBar, document.body)
+        : step1FooterBar}
     </div>
   );
 }

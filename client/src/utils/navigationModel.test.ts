@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildPathForRoute,
+  getAccountDisplayLabel,
+  getAccountInitials,
+  getActiveMobileTab,
+  getMobileFabConfig,
+  parseRouteTarget,
+  shouldHideGlobalMobileNav,
+} from './navigationModel';
+
+test('parseRouteTarget resolves dedicated Settings, Profile Edit, Add Card, Hardware, and Session Details routes', () => {
+  assert.deepEqual(parseRouteTarget('/tools', ''), { view: 'settings' });
+  assert.deepEqual(parseRouteTarget('/more', ''), { view: 'settings' });
+  assert.deepEqual(parseRouteTarget('/settings', ''), { view: 'settings' });
+  assert.deepEqual(parseRouteTarget('/profile', ''), { view: 'profile' });
+  assert.deepEqual(parseRouteTarget('/profile/edit', ''), { view: 'profile-edit' });
+  assert.deepEqual(parseRouteTarget('/settings/notifications', ''), { view: 'settings-notifications' });
+  assert.deepEqual(parseRouteTarget('/settings/preferences', ''), { view: 'settings-preferences' });
+  assert.deepEqual(parseRouteTarget('/settings/security', ''), { view: 'settings-security' });
+  assert.deepEqual(parseRouteTarget('/settings/payments', ''), { view: 'settings-payments' });
+  assert.deepEqual(parseRouteTarget('/settings/payments/add-card', ''), { view: 'settings-add-card' });
+  assert.deepEqual(parseRouteTarget('/settings/setups', ''), { view: 'settings-setups' });
+  assert.deepEqual(parseRouteTarget('/settings/devices', ''), { view: 'settings-devices' });
+  assert.deepEqual(parseRouteTarget('/settings/help', ''), { view: 'settings-help' });
+  assert.deepEqual(parseRouteTarget('/settings/about', ''), { view: 'settings-about' });
+  assert.deepEqual(parseRouteTarget('/settings/hardware', ''), { view: 'settings-hardware' });
+  assert.deepEqual(parseRouteTarget('/settings/food-menu', ''), { view: 'food-menu' });
+  assert.deepEqual(parseRouteTarget('/sessions/sess-42', ''), { view: 'session-detail', sessionId: 'sess-42' });
+  assert.deepEqual(parseRouteTarget('/sessions/sess-42/food', ''), { view: 'session-food', sessionId: 'sess-42' });
+  assert.deepEqual(parseRouteTarget('/sessions/new', ''), { view: 'new-session' });
+  assert.deepEqual(parseRouteTarget('/history', ''), { view: 'history' });
+  assert.deepEqual(parseRouteTarget('/history/sessions/sess-101', ''), {
+    view: 'history-session-detail',
+    sessionId: 'sess-101',
+  });
+  assert.deepEqual(parseRouteTarget('/history/food-orders', ''), { view: 'history-food-orders' });
+  assert.deepEqual(parseRouteTarget('/history/food-orders/sfo-bill-101', ''), {
+    view: 'history-food-order-detail',
+    orderId: 'sfo-bill-101',
+  });
+  assert.deepEqual(parseRouteTarget('/pos', ''), { view: 'pos-bills' });
+  assert.deepEqual(parseRouteTarget('/pos/new', ''), { view: 'pos-new-sale' });
+  assert.deepEqual(parseRouteTarget('/pos/bills', ''), { view: 'pos-all-bills' });
+  assert.deepEqual(parseRouteTarget('/pos/bills/bill-501', ''), { view: 'pos-bill-detail', billId: 'bill-501' });
+  assert.deepEqual(parseRouteTarget('/pos/food', ''), { view: 'pos-food' });
+  assert.deepEqual(parseRouteTarget('/pos/cart', ''), { view: 'pos-cart' });
+  assert.deepEqual(parseRouteTarget('/pos/checkout', ''), { view: 'pos-checkout' });
+  assert.deepEqual(parseRouteTarget('/pos/financials', ''), { view: 'pos-financials' });
+  assert.deepEqual(parseRouteTarget('/pos/financials/food-revenue', ''), { view: 'pos-financials-food' });
+  assert.deepEqual(parseRouteTarget('/pos/financials/setup-revenue', ''), { view: 'pos-financials-setup' });
+  assert.deepEqual(parseRouteTarget('/pos/financials/exports', ''), { view: 'pos-financials-exports' });
+  assert.deepEqual(parseRouteTarget('/bookings/bk-108', ''), {
+    view: 'booking-detail',
+    bookingId: 'bk-108',
+  });
+  assert.deepEqual(parseRouteTarget('/bookings/bk-108/edit', ''), {
+    view: 'booking-edit',
+    bookingId: 'bk-108',
+  });
+  assert.deepEqual(parseRouteTarget('/bookings/new', ''), { view: 'new-booking' });
+});
+
+test('buildPathForRoute produces stable canonical paths for browser history', () => {
+  assert.equal(buildPathForRoute('dashboard'), '/');
+  assert.equal(buildPathForRoute('tools'), '/settings');
+  assert.equal(buildPathForRoute('settings'), '/settings');
+  assert.equal(buildPathForRoute('profile'), '/profile');
+  assert.equal(buildPathForRoute('profile-edit'), '/profile/edit');
+  assert.equal(buildPathForRoute('settings-payments'), '/settings/payments');
+  assert.equal(buildPathForRoute('settings-add-card'), '/settings/payments/add-card');
+  assert.equal(buildPathForRoute('settings-hardware'), '/settings/hardware');
+  assert.equal(buildPathForRoute('food-menu'), '/settings/food-menu');
+  assert.equal(buildPathForRoute('session-detail', 'abc-1'), '/sessions/abc-1');
+  assert.equal(buildPathForRoute('history'), '/history');
+  assert.equal(buildPathForRoute('history-session-detail', 'sess-101'), '/history/sessions/sess-101');
+  assert.equal(buildPathForRoute('history-food-orders'), '/history/food-orders');
+  assert.equal(buildPathForRoute('history-food-order-detail', 'sfo-bill-101'), '/history/food-orders/sfo-bill-101');
+  assert.equal(buildPathForRoute('pos-bills'), '/pos');
+  assert.equal(buildPathForRoute('pos-new-sale'), '/pos/new');
+  assert.equal(buildPathForRoute('pos-all-bills'), '/pos/bills');
+  assert.equal(buildPathForRoute('pos-bill-detail', 'bill-501'), '/pos/bills/bill-501');
+  assert.equal(buildPathForRoute('pos-food'), '/pos/food');
+  assert.equal(buildPathForRoute('pos-cart'), '/pos/cart');
+  assert.equal(buildPathForRoute('pos-checkout'), '/pos/checkout');
+  assert.equal(buildPathForRoute('pos-financials'), '/pos/financials');
+  assert.equal(buildPathForRoute('pos-financials-food'), '/pos/financials/food-revenue');
+  assert.equal(buildPathForRoute('pos-financials-setup'), '/pos/financials/setup-revenue');
+  assert.equal(buildPathForRoute('pos-financials-exports'), '/pos/financials/exports');
+  assert.equal(buildPathForRoute('booking-detail', 'bk-108'), '/bookings/bk-108');
+  assert.equal(buildPathForRoute('booking-edit', 'bk-108'), '/bookings/bk-108/edit');
+});
+
+test('getMobileFabConfig hides quick action button on Home, form, checkout, history, settings, and profile routes', () => {
+  assert.equal(getMobileFabConfig('dashboard').visible, false);
+  assert.equal(getMobileFabConfig('sessions').visible, true);
+  assert.equal(getMobileFabConfig('sessions').target, 'new-session');
+  assert.equal(getMobileFabConfig('bookings').visible, true);
+  assert.equal(getMobileFabConfig('bookings').target, 'new-booking');
+  assert.equal(getMobileFabConfig('new-session').visible, false);
+  assert.equal(getMobileFabConfig('session-food').visible, false);
+  assert.equal(getMobileFabConfig('pos-bills').visible, false);
+  assert.equal(getMobileFabConfig('pos-new-sale').visible, false);
+  assert.equal(getMobileFabConfig('pos-all-bills').visible, false);
+  assert.equal(getMobileFabConfig('pos-bill-detail').visible, false);
+  assert.equal(getMobileFabConfig('pos-financials').visible, false);
+  assert.equal(getMobileFabConfig('pos-financials-food').visible, false);
+  assert.equal(getMobileFabConfig('pos-financials-setup').visible, false);
+  assert.equal(getMobileFabConfig('pos-financials-exports').visible, false);
+  assert.equal(getMobileFabConfig('session-detail').visible, false);
+  assert.equal(getMobileFabConfig('history').visible, false);
+  assert.equal(getMobileFabConfig('history-session-detail').visible, false);
+  assert.equal(getMobileFabConfig('history-food-orders').visible, false);
+  assert.equal(getMobileFabConfig('history-food-order-detail').visible, false);
+  assert.equal(getMobileFabConfig('settings').visible, false);
+  assert.equal(getMobileFabConfig('profile-edit').visible, false);
+  assert.equal(getMobileFabConfig('settings-add-card').visible, false);
+  assert.equal(getMobileFabConfig('booking-detail').visible, false);
+  assert.equal(getMobileFabConfig('booking-edit').visible, false);
+});
+
+test('getActiveMobileTab maps sub-routes consistently to the 5 bottom tabs', () => {
+  assert.equal(getActiveMobileTab('dashboard'), 'dashboard');
+  assert.equal(getActiveMobileTab('session-detail'), 'sessions');
+  assert.equal(getActiveMobileTab('new-session'), 'sessions');
+  assert.equal(getActiveMobileTab('availability'), 'availability');
+  assert.equal(getActiveMobileTab('pos-bills'), 'pos-bills');
+  assert.equal(getActiveMobileTab('pos-new-sale'), 'pos-bills');
+  assert.equal(getActiveMobileTab('pos-all-bills'), 'settings');
+  assert.equal(getActiveMobileTab('pos-bill-detail'), 'pos-bills');
+  assert.equal(getActiveMobileTab('pos-financials'), 'settings');
+  assert.equal(getActiveMobileTab('pos-financials-food'), 'settings');
+  assert.equal(getActiveMobileTab('pos-financials-setup'), 'settings');
+  assert.equal(getActiveMobileTab('pos-financials-exports'), 'settings');
+  assert.equal(getActiveMobileTab('history'), 'settings');
+  assert.equal(getActiveMobileTab('history-session-detail'), 'settings');
+  assert.equal(getActiveMobileTab('history-food-orders'), 'settings');
+  assert.equal(getActiveMobileTab('history-food-order-detail'), 'settings');
+  assert.equal(getActiveMobileTab('settings'), 'settings');
+  assert.equal(getActiveMobileTab('settings-hardware'), 'settings');
+  assert.equal(getActiveMobileTab('settings-add-card'), 'settings');
+  assert.equal(getActiveMobileTab('profile-edit'), 'settings');
+  assert.equal(getActiveMobileTab('profile'), 'settings');
+  assert.equal(getActiveMobileTab('analytics'), 'settings');
+});
+
+test('shouldHideGlobalMobileNav hides global nav on focused New Sale, food/cart/checkout, and booking routes only', () => {
+  assert.equal(shouldHideGlobalMobileNav('pos-new-sale'), true);
+  assert.equal(shouldHideGlobalMobileNav('pos-food'), true);
+  assert.equal(shouldHideGlobalMobileNav('pos-cart'), true);
+  assert.equal(shouldHideGlobalMobileNav('pos-checkout'), true);
+  assert.equal(shouldHideGlobalMobileNav('new-booking'), true);
+  assert.equal(shouldHideGlobalMobileNav('booking-edit'), true);
+  assert.equal(shouldHideGlobalMobileNav('session-food'), true);
+
+  assert.equal(shouldHideGlobalMobileNav('dashboard'), false);
+  assert.equal(shouldHideGlobalMobileNav('bookings'), false);
+  assert.equal(shouldHideGlobalMobileNav('booking-detail'), false);
+  assert.equal(shouldHideGlobalMobileNav('food-menu'), false);
+  assert.equal(shouldHideGlobalMobileNav('pos-bills'), false);
+  assert.equal(shouldHideGlobalMobileNav('pos-all-bills'), false);
+  assert.equal(shouldHideGlobalMobileNav('pos-bill-detail'), false);
+  assert.equal(shouldHideGlobalMobileNav('pos-financials'), false);
+  assert.equal(shouldHideGlobalMobileNav('history'), false);
+  assert.equal(shouldHideGlobalMobileNav('history-food-orders'), false);
+});
+
+test('account initials and display label derive cleanly from real user info', () => {
+  assert.equal(getAccountInitials('Aarav Sharma', 'aarav@rdtime.in'), 'AS');
+  assert.equal(getAccountInitials('', 'counter.desk@rdtime.in'), 'CD');
+  assert.equal(getAccountInitials(null, null), 'RD');
+  assert.equal(getAccountDisplayLabel('', 'staff@rdtime.in'), 'staff');
+  assert.equal(getAccountDisplayLabel(null, null), 'Staff Counter');
+});

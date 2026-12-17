@@ -15,7 +15,7 @@ import { getSocket } from '../../services/socket.ts';
 import { formatClockTime12, formatDurationHuman, formatHHMMSS, formatMMSS, formatSlot12 } from '../../utils/timeFormat.js';
 import { getSessionTiming } from '../../utils/sessionTiming.ts';
 
-type SetupCategory = 'ALL' | '32_ps4' | '50_ps5' | '65_ps5' | 'pc';
+type SetupCategory = 'ALL' | '32_ps4' | '50_ps4' | '50_ps5' | '65_ps5' | 'pc';
 type TimelineType = 'CURRENT' | 'FREE' | 'BOOKED' | 'CLOSING';
 
 interface StationScheduleItem {
@@ -72,7 +72,7 @@ const ALL_16_STATIONS: BoardStation[] = [
   { id: '32-ps4-c', name: '32 C PS4', category: '32_ps4', displayCategory: '32" PS4' },
   { id: '50-ps5-a', name: '50 A PS5', category: '50_ps5', displayCategory: '50" PS5' },
   { id: '50-ps5-b', name: '50 B PS5', category: '50_ps5', displayCategory: '50" PS5' },
-  { id: '32-ps4-d', name: '50 C PS5', category: '50_ps5', displayCategory: '50" PS5' },
+  { id: '32-ps4-d', name: '50 C PS4', category: '50_ps4', displayCategory: '50" PS4' },
   { id: '65-ps5-a', name: '65 A PS5', category: '65_ps5', displayCategory: '65" PS5' },
   { id: '65-ps5-b', name: '65 B PS5', category: '65_ps5', displayCategory: '65" PS5' },
   { id: 'pc-01', name: 'PRO PC 01', category: 'pc', displayCategory: 'PC Arena' },
@@ -153,23 +153,23 @@ function presentGap(activeSession: GameSession | undefined, nextBooking: Booking
   const safe = (badgeText: string, subText: string): GapPresentation => ({
     badgeText,
     subText,
-    color: '#a9c8b2',
-    background: 'rgba(143, 179, 157, 0.12)',
-    border: 'rgba(143, 179, 157, 0.3)',
+    color: '#15803D',
+    background: '#DCFCE7',
+    border: 'rgba(21, 128, 61, 0.28)',
   });
   const neutral = (badgeText: string, subText: string): GapPresentation => ({
     badgeText,
     subText,
-    color: '#c4d2df',
-    background: 'rgba(159, 181, 201, 0.12)',
-    border: 'rgba(159, 181, 201, 0.3)',
+    color: '#006780',
+    background: '#DEF4FF',
+    border: 'rgba(0, 103, 128, 0.28)',
   });
   const warning = (badgeText: string, subText: string, urgent = false): GapPresentation => ({
     badgeText,
     subText,
-    color: urgent ? '#e1a09a' : '#dcb680',
-    background: urgent ? 'rgba(209, 123, 118, 0.15)' : 'rgba(209, 154, 109, 0.15)',
-    border: urgent ? 'rgba(209, 123, 118, 0.4)' : 'rgba(209, 154, 109, 0.4)',
+    color: urgent ? '#BA1A1A' : '#B45309',
+    background: urgent ? '#FFDAD6' : '#FEF3C7',
+    border: urgent ? 'rgba(186, 26, 26, 0.32)' : 'rgba(180, 83, 9, 0.32)',
   });
 
   const operatingWindow = indiaOperatingWindow(now);
@@ -178,9 +178,9 @@ function presentGap(activeSession: GameSession | undefined, nextBooking: Booking
     return {
       badgeText: 'SHOP CLOSED',
       subText: 'Opens at 10:00 AM',
-      color: '#9fb5c9',
-      background: 'rgba(159, 181, 201, 0.12)',
-      border: 'rgba(159, 181, 201, 0.3)',
+      color: '#58423A',
+      background: 'rgba(255, 213, 182, 0.35)',
+      border: 'rgba(224, 192, 181, 0.72)',
     };
   }
 
@@ -502,7 +502,8 @@ export function OperationsBoardView({ onNavigate }: OperationsBoardViewProps = {
         {[
           { id: 'ALL', label: 'All · 16' },
           { id: '32_ps4', label: '32" PS4 · 3' },
-          { id: '50_ps5', label: '50" PS5 · 3' },
+          { id: '50_ps4', label: '50" PS4 · 1' },
+          { id: '50_ps5', label: '50" PS5 · 2' },
           { id: '65_ps5', label: '65" PS5 · 2' },
           { id: 'pc', label: 'PC Arena · 8' },
         ].map((category) => (

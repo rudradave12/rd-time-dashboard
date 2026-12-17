@@ -25,6 +25,7 @@ const CATEGORY_TABS = [
   { id: 'ALL', label: 'All 16' },
   { id: '32_ps4', label: '32" PS4' },
   { id: '50_ps5', label: '50" PS5' },
+  { id: '50_ps4', label: '50" PS4' },
   { id: '65_ps5', label: '65" PS5' },
   { id: 'pc', label: 'PC Arena' },
 ];
@@ -147,12 +148,12 @@ export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({ onNa
       {/* ─── 1. TOP HEADER: TITLE & STATUS SUMMARY ─── */}
       <header className="avail-compact-header">
         <div className="avail-header-titles">
-          <span className="avail-kicker">PHYSICAL SETUP MONITORING</span>
-          <h1 className="avail-main-title">LIVE SETUP AVAILABILITY</h1>
+          <span className="avail-kicker">Floor Overview</span>
+          <h1 className="avail-main-title">Live Setup Availability</h1>
           <p className="avail-meta-sub">
             {closed
-              ? '16 setups · 16 free'
-              : `${counts.available} Available · ${counts.occupied} Occupied • 16 Setups`}
+              ? '16 setups · Lounge closed'
+              : `${counts.available} available · ${counts.occupied} occupied · 16 setups`}
           </p>
         </div>
 
@@ -160,7 +161,7 @@ export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({ onNa
           <div className="avail-summary-pills">
             {closed ? (
               <span className="summary-pill pill-shop-closed">
-                SHOP CLOSED · OPENS 10:00 AM
+                Lounge Closed · Opens 10:00 AM
               </span>
             ) : (
               <>
@@ -189,10 +190,10 @@ export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({ onNa
             className="btn btn-secondary compact"
             onClick={() => void loadData(true)}
             disabled={refreshing}
-            title="Refresh live data from database"
+            title="Refresh live floor status"
           >
             <RefreshCw size={14} className={refreshing ? 'spinning' : ''} />
-            <span>{refreshing ? 'Syncing...' : 'Refresh'}</span>
+            <span>{refreshing ? 'Syncing…' : 'Refresh'}</span>
           </button>
         </div>
       </header>
@@ -215,10 +216,10 @@ export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({ onNa
                 style={{
                   fontSize: '0.72rem',
                   fontWeight: 800,
-                  padding: '1px 6px',
-                  borderRadius: '10px',
-                  background: activeCategory === tab.id ? 'rgba(56, 189, 248, 0.3)' : 'rgba(255, 255, 255, 0.08)',
-                  color: activeCategory === tab.id ? '#38bdf8' : '#94a3b8',
+                  padding: '2px 7px',
+                  borderRadius: '999px',
+                  background: activeCategory === tab.id ? 'rgba(255, 255, 255, 0.25)' : 'rgba(241, 107, 54, 0.1)',
+                  color: activeCategory === tab.id ? '#FFFFFF' : '#A93800',
                 }}
               >
                 {count}
@@ -228,7 +229,7 @@ export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({ onNa
         })}
       </div>
 
-      {/* ─── 3. RESPONSIVE SETUP CARDS GRID (4 cols desktop, 2 cols mobile, 1 col narrow) ─── */}
+      {/* ─── 3. RESPONSIVE SETUP CARDS GRID ─── */}
       <div className="avail-card-grid">
         {filteredCards.map((card) => (
           <div
@@ -254,20 +255,21 @@ export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({ onNa
               style={{
                 fontSize: '0.92rem',
                 fontWeight: 800,
-                letterSpacing: '0.02em',
+                letterSpacing: '0.01em',
                 margin: '0.45rem 0 0.6rem 0',
+                fontVariantNumeric: 'tabular-nums',
                 color:
                   card.statusKey === 'available'
-                    ? '#34d399'
+                    ? '#15803D'
                     : card.statusKey === 'active'
-                    ? '#fbbf24'
+                    ? '#A93800'
                     : card.statusKey === 'time-over'
-                    ? '#fb7185'
+                    ? '#BA1A1A'
                     : card.statusKey === 'open-timer'
-                    ? '#c084fc'
+                    ? '#B45309'
                     : card.statusKey === 'booked'
-                    ? '#f87171'
-                    : '#94a3b8',
+                    ? '#006780'
+                    : '#58423A',
               }}
             >
               {card.timingText}

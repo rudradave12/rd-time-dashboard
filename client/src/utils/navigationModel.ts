@@ -1,0 +1,408 @@
+export type PrimaryNavRoute =
+  | 'dashboard'
+  | 'sessions'
+  | 'availability'
+  | 'bookings'
+  | 'operations'
+  | 'conflicts'
+  | 'pos-bills'
+  | 'history'
+  | 'analytics'
+  | 'tools'
+  | 'display'
+  | 'settings'
+  | 'profile';
+
+export type FullAppRoute =
+  | PrimaryNavRoute
+  | 'session-detail'
+  | 'new-session'
+  | 'new-booking'
+  | 'booking-detail'
+  | 'booking-edit'
+  | 'session-food'
+  | 'history-session-detail'
+  | 'history-food-orders'
+  | 'history-food-order-detail'
+  | 'pos-new-sale'
+  | 'pos-all-bills'
+  | 'pos-bill-detail'
+  | 'pos-food'
+  | 'pos-cart'
+  | 'pos-checkout'
+  | 'pos-financials'
+  | 'pos-financials-food'
+  | 'pos-financials-setup'
+  | 'pos-financials-exports'
+  | 'food-menu'
+  | 'settings-hardware'
+  | 'profile-edit'
+  | 'settings-notifications'
+  | 'settings-preferences'
+  | 'settings-security'
+  | 'settings-payments'
+  | 'settings-add-card'
+  | 'settings-setups'
+  | 'settings-devices'
+  | 'settings-help'
+  | 'settings-about';
+
+export interface MobileFabAction {
+  visible: boolean;
+  target: FullAppRoute;
+  label: string;
+}
+
+const FAB_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
+  'dashboard',
+  'new-session',
+  'new-booking',
+  'booking-detail',
+  'booking-edit',
+  'session-food',
+  'session-detail',
+  'history',
+  'history-session-detail',
+  'history-food-orders',
+  'history-food-order-detail',
+  'food-menu',
+  'pos-bills',
+  'pos-new-sale',
+  'pos-all-bills',
+  'pos-bill-detail',
+  'pos-food',
+  'pos-cart',
+  'pos-checkout',
+  'pos-financials',
+  'pos-financials-food',
+  'pos-financials-setup',
+  'pos-financials-exports',
+  'settings',
+  'tools',
+  'profile',
+  'profile-edit',
+  'settings-hardware',
+  'settings-notifications',
+  'settings-preferences',
+  'settings-security',
+  'settings-payments',
+  'settings-add-card',
+  'settings-setups',
+  'settings-devices',
+  'settings-help',
+  'settings-about',
+]);
+
+/**
+ * Resolves the context-aware mobile quick-action button behavior.
+ * Hidden on form, checkout, detail, and profile/settings routes so controls never overlap.
+ */
+export function getMobileFabConfig(view: FullAppRoute): MobileFabAction {
+  if (FAB_HIDDEN_ROUTES.has(view)) {
+    return { visible: false, target: 'new-session', label: 'New Session' };
+  }
+
+  if (view === 'bookings') {
+    return { visible: true, target: 'new-booking', label: 'New Booking' };
+  }
+
+  return { visible: true, target: 'new-session', label: 'New Session' };
+}
+
+const GLOBAL_MOBILE_NAV_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
+  'pos-new-sale',
+  'pos-food',
+  'pos-cart',
+  'pos-checkout',
+  'new-booking',
+  'booking-edit',
+  'session-food',
+]);
+
+/**
+ * Returns true on focused POS New Sale, food selection, cart, checkout, and booking flows where
+ * a context-specific bottom dock replaces the global 5-tab mobile navigation bar.
+ * Keeps global navigation visible on POS Home, POS Bills (history), POS Financials,
+ * Bill Details, Food Menu Manager, Bookings overview, History, and Booking Details.
+ */
+export function shouldHideGlobalMobileNav(view: FullAppRoute): boolean {
+  return GLOBAL_MOBILE_NAV_HIDDEN_ROUTES.has(view);
+}
+
+/**
+ * Maps any full app route to the corresponding active bottom navigation tab.
+ */
+export function getActiveMobileTab(
+  view: FullAppRoute,
+): 'dashboard' | 'sessions' | 'availability' | 'pos-bills' | 'settings' {
+  if (view === 'dashboard') return 'dashboard';
+  if (view === 'sessions' || view === 'session-detail' || view === 'new-session' || view === 'session-food') {
+    return 'sessions';
+  }
+  if (view === 'availability') return 'availability';
+  if (
+    view === 'pos-bills' ||
+    view === 'pos-new-sale' ||
+    view === 'pos-bill-detail' ||
+    view === 'pos-food' ||
+    view === 'pos-cart' ||
+    view === 'pos-checkout'
+  ) {
+    return 'pos-bills';
+  }
+  return 'settings';
+}
+
+/**
+ * Computes clean 1-2 character initials from a real display name or email without inventing data.
+ */
+export function getAccountInitials(displayName?: string | null, email?: string | null): string {
+  const cleanName = String(displayName || '').trim();
+  if (cleanName) {
+    const parts = cleanName.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return cleanName.slice(0, 2).toUpperCase();
+  }
+
+  const cleanEmail = String(email || '').trim();
+  if (cleanEmail) {
+    const local = cleanEmail.split('@')[0] || cleanEmail;
+    const chunks = local.split(/[._-]+/).filter(Boolean);
+    if (chunks.length >= 2) {
+      return `${chunks[0][0]}${chunks[1][0]}`.toUpperCase();
+    }
+    return local.slice(0, 2).toUpperCase();
+  }
+
+  return 'RD';
+}
+
+/**
+ * Formats an account display label from real Firebase user metadata.
+ */
+export function getAccountDisplayLabel(displayName?: string | null, email?: string | null): string {
+  const cleanName = String(displayName || '').trim();
+  if (cleanName) return cleanName;
+  const cleanEmail = String(email || '').trim();
+  if (cleanEmail) return cleanEmail.split('@')[0] || cleanEmail;
+  return 'Staff Counter';
+}
+
+/**
+ * Parses any browser pathname/hash into a structured route + optional entity ID.
+ */
+export function parseRouteTarget(pathname: string, hash: string): {
+  view: FullAppRoute;
+  sessionId?: string;
+  orderId?: string;
+  bookingId?: string;
+  billId?: string;
+} {
+  const cleanPath = pathname.toLowerCase().replace(/^\//, '').replace(/\/+$/, '');
+  const cleanHash = hash.toLowerCase().replace(/^#\/?/, '').replace(/\/+$/, '');
+  const rawPath = pathname.replace(/^\//, '').replace(/\/+$/, '');
+  const rawHash = hash.replace(/^#\/?/, '').replace(/\/+$/, '');
+
+  const target = cleanHash || cleanPath;
+  const rawTarget = rawHash || rawPath;
+
+  if (target === '' || target === 'dashboard' || target === 'login') return { view: 'dashboard' };
+  if (target === 'sessions/new' || target === 'new-session') return { view: 'new-session' };
+  if (target === 'bookings/new' || target === 'new-booking' || target === 'advanced-booking') return { view: 'new-booking' };
+  if (target === 'availability' || target === 'live-availability') return { view: 'availability' };
+  if (target === 'sessions' || target === 'active-sessions') return { view: 'sessions' };
+  if (target === 'bookings') return { view: 'bookings' };
+  if (target === 'operations' || target === 'operations-board') return { view: 'operations' };
+  if (target === 'conflicts') return { view: 'conflicts' };
+  if (target === 'history') return { view: 'history' };
+  if (target === 'history/food-orders') return { view: 'history-food-orders' };
+  if (target === 'analytics' || target === 'business-analytics') return { view: 'analytics' };
+  if (target === 'pos-bills' || target === 'pos') return { view: 'pos-bills' };
+  if (target === 'pos/new' || target === 'pos/new-sale' || target === 'pos-new-sale') {
+    return { view: 'pos-new-sale' };
+  }
+  if (target === 'pos/bills' || target === 'pos/all-bills' || target === 'pos-all-bills') {
+    return { view: 'pos-all-bills' };
+  }
+  if (target === 'pos/food' || target === 'pos-food') return { view: 'pos-food' };
+  if (target === 'pos/cart' || target === 'pos-cart') return { view: 'pos-cart' };
+  if (target === 'pos/checkout' || target === 'pos-checkout') return { view: 'pos-checkout' };
+  if (target === 'pos/financials' || target === 'pos-financials') return { view: 'pos-financials' };
+  if (target === 'pos/financials/food-revenue' || target === 'pos-financials-food') {
+    return { view: 'pos-financials-food' };
+  }
+  if (target === 'pos/financials/setup-revenue' || target === 'pos-financials-setup') {
+    return { view: 'pos-financials-setup' };
+  }
+  if (target === 'pos/financials/exports' || target === 'pos-financials-exports') {
+    return { view: 'pos-financials-exports' };
+  }
+  if (target === 'tools' || target === 'more' || target === 'settings') return { view: 'settings' };
+  if (target === 'profile/edit' || target === 'account/edit' || target === 'profile-edit') {
+    return { view: 'profile-edit' };
+  }
+  if (target === 'profile' || target === 'account') return { view: 'profile' };
+  if (target === 'display' || target === 'tv-display') return { view: 'display' };
+  if (target === 'settings/food-menu' || target === 'food-menu') return { view: 'food-menu' };
+  if (target === 'settings/hardware' || target === 'settings/printer' || target === 'hardware') {
+    return { view: 'settings-hardware' };
+  }
+  if (target === 'settings/notifications') return { view: 'settings-notifications' };
+  if (target === 'settings/preferences') return { view: 'settings-preferences' };
+  if (target === 'settings/security') return { view: 'settings-security' };
+  if (target === 'settings/payments/add-card' || target === 'settings/add-card') {
+    return { view: 'settings-add-card' };
+  }
+  if (target === 'settings/payments') return { view: 'settings-payments' };
+  if (target === 'settings/setups') return { view: 'settings-setups' };
+  if (target === 'settings/devices') return { view: 'settings-devices' };
+  if (target === 'settings/help') return { view: 'settings-help' };
+  if (target === 'settings/about') return { view: 'settings-about' };
+
+  const posBillDetailMatch = rawTarget.match(/^pos\/bills\/([^/]+)$/i);
+  if (posBillDetailMatch && posBillDetailMatch[1]) {
+    try {
+      return { view: 'pos-bill-detail', billId: decodeURIComponent(posBillDetailMatch[1]) };
+    } catch {
+      return { view: 'pos-bill-detail', billId: posBillDetailMatch[1] };
+    }
+  }
+
+  const historySessionMatch = rawTarget.match(/^history\/sessions\/([^/]+)$/i);
+  if (historySessionMatch && historySessionMatch[1]) {
+    try {
+      return { view: 'history-session-detail', sessionId: decodeURIComponent(historySessionMatch[1]) };
+    } catch {
+      return { view: 'history-session-detail', sessionId: historySessionMatch[1] };
+    }
+  }
+
+  const historyFoodOrderMatch = rawTarget.match(/^history\/food-orders\/([^/]+)$/i);
+  if (historyFoodOrderMatch && historyFoodOrderMatch[1]) {
+    try {
+      return { view: 'history-food-order-detail', orderId: decodeURIComponent(historyFoodOrderMatch[1]) };
+    } catch {
+      return { view: 'history-food-order-detail', orderId: historyFoodOrderMatch[1] };
+    }
+  }
+
+  const foodMatch = rawTarget.match(/^sessions\/([^/]+)\/food$/i);
+  if (foodMatch && foodMatch[1]) {
+    try {
+      return { view: 'session-food', sessionId: decodeURIComponent(foodMatch[1]) };
+    } catch {
+      return { view: 'session-food', sessionId: foodMatch[1] };
+    }
+  }
+  if (target === 'session-food') return { view: 'session-food' };
+
+  const bookingEditMatch = rawTarget.match(/^bookings\/([^/]+)\/edit$/i);
+  if (bookingEditMatch && bookingEditMatch[1] && bookingEditMatch[1].toLowerCase() !== 'new') {
+    try {
+      return { view: 'booking-edit', bookingId: decodeURIComponent(bookingEditMatch[1]) };
+    } catch {
+      return { view: 'booking-edit', bookingId: bookingEditMatch[1] };
+    }
+  }
+
+  const bookingDetailMatch = rawTarget.match(/^bookings\/([^/]+)$/i);
+  if (bookingDetailMatch && bookingDetailMatch[1] && bookingDetailMatch[1].toLowerCase() !== 'new') {
+    try {
+      return { view: 'booking-detail', bookingId: decodeURIComponent(bookingDetailMatch[1]) };
+    } catch {
+      return { view: 'booking-detail', bookingId: bookingDetailMatch[1] };
+    }
+  }
+
+  const detailMatch = rawTarget.match(/^(?:sessions|setups)\/([^/]+)$/i);
+  if (detailMatch && detailMatch[1] && detailMatch[1].toLowerCase() !== 'new') {
+    try {
+      return { view: 'session-detail', sessionId: decodeURIComponent(detailMatch[1]) };
+    } catch {
+      return { view: 'session-detail', sessionId: detailMatch[1] };
+    }
+  }
+
+  return { view: 'dashboard' };
+}
+
+export function buildPathForRoute(view: FullAppRoute, entityId?: string): string {
+  switch (view) {
+    case 'dashboard':
+      return '/';
+    case 'new-session':
+      return '/sessions/new';
+    case 'new-booking':
+      return '/bookings/new';
+    case 'booking-detail':
+      return entityId ? `/bookings/${encodeURIComponent(entityId)}` : '/bookings';
+    case 'booking-edit':
+      return entityId ? `/bookings/${encodeURIComponent(entityId)}/edit` : '/bookings';
+    case 'session-detail':
+      return entityId ? `/sessions/${encodeURIComponent(entityId)}` : '/sessions';
+    case 'session-food':
+      return entityId ? `/sessions/${encodeURIComponent(entityId)}/food` : '/session-food';
+    case 'history':
+      return '/history';
+    case 'history-session-detail':
+      return entityId ? `/history/sessions/${encodeURIComponent(entityId)}` : '/history';
+    case 'history-food-orders':
+      return '/history/food-orders';
+    case 'history-food-order-detail':
+      return entityId ? `/history/food-orders/${encodeURIComponent(entityId)}` : '/history/food-orders';
+    case 'pos-bills':
+      return '/pos';
+    case 'pos-new-sale':
+      return '/pos/new';
+    case 'pos-all-bills':
+      return '/pos/bills';
+    case 'pos-bill-detail':
+      return entityId ? `/pos/bills/${encodeURIComponent(entityId)}` : '/pos/bills';
+    case 'pos-food':
+      return '/pos/food';
+    case 'pos-cart':
+      return '/pos/cart';
+    case 'pos-checkout':
+      return '/pos/checkout';
+    case 'pos-financials':
+      return '/pos/financials';
+    case 'pos-financials-food':
+      return '/pos/financials/food-revenue';
+    case 'pos-financials-setup':
+      return '/pos/financials/setup-revenue';
+    case 'pos-financials-exports':
+      return '/pos/financials/exports';
+    case 'display':
+      return '/tv-display';
+    case 'food-menu':
+      return '/settings/food-menu';
+    case 'settings-hardware':
+      return '/settings/hardware';
+    case 'profile-edit':
+      return '/profile/edit';
+    case 'settings-notifications':
+      return '/settings/notifications';
+    case 'settings-preferences':
+      return '/settings/preferences';
+    case 'settings-security':
+      return '/settings/security';
+    case 'settings-payments':
+      return '/settings/payments';
+    case 'settings-add-card':
+      return '/settings/payments/add-card';
+    case 'settings-setups':
+      return '/settings/setups';
+    case 'settings-devices':
+      return '/settings/devices';
+    case 'settings-help':
+      return '/settings/help';
+    case 'settings-about':
+      return '/settings/about';
+    case 'tools':
+      return '/settings';
+    default:
+      return `/${view}`;
+  }
+}

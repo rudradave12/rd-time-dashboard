@@ -16,6 +16,10 @@ interface UseLiveSessionsOptions {
    * Defaults to false so non-timer screens avoid unnecessary renders and network polling.
    */
   enableClockTick?: boolean;
+  /**
+   * Skip live backend fetches and realtime subscriptions (used only in non-production design previews).
+   */
+  disabled?: boolean;
 }
 
 const PUBLIC_DISPLAY_REFRESH_MS = 5000;
@@ -23,15 +27,19 @@ const PUBLIC_DISPLAY_REFRESH_MS = 5000;
 // self-healing after a temporary mobile-network or browser channel hiccup.
 const STAFF_RECONCILE_MS = 15000;
 
-export function useLiveSessions({ publicDisplay = false, enableClockTick = false }: UseLiveSessionsOptions = {}) {
+export function useLiveSessions({ publicDisplay = false, enableClockTick = false, disabled = false }: UseLiveSessionsOptions = {}) {
   const [sessions, setSessions] = useState<GameSession[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(!disabled);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState<number>(Date.now());
   const endingSessionIds = useRef<Set<string>>(new Set());
-  const shouldTick = publicDisplay || enableClockTick;
+  const shouldTick = !disabled && (publicDisplay || enableClockTick);
 
   const refreshSessions = useCallback(async () => {
+    if (disabled) {
+      setLoading(false);
+      return;
+    }
     try {
       const data = publicDisplay ? await fetchPublicLiveSessions() : await fetchActiveSessions();
       setSessions(data);
@@ -44,7 +52,7 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
     } finally {
       setLoading(false);
     }
-  }, [publicDisplay]);
+  }, [publicDisplay, disabled]);
 
   // 1s client-side clock tick ONLY on timer screens; this does not issue network requests.
   useEffect(() => {
@@ -57,6 +65,10 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
 
   // Supabase Realtime synchronization and safe reconnect refresh.
   useEffect(() => {
+    if (disabled) {
+      setLoading(false);
+      return;
+    }
     if (publicDisplay) {
       void refreshSessions();
       const refreshTimer = window.setInterval(() => {
@@ -173,7 +185,7 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
   // has expired (reached 11:30 PM or +12:00 overtime), automatically trigger endSessionApi
   // Checks on a calm 5-second interval without forcing React state updates on every hook caller.
   useEffect(() => {
-    if (publicDisplay) return;
+    if (publicDisplay || disabled) return;
     const checkExpired = () => {
       const currentNow = Date.now();
       const expired = (sessions ?? []).filter(

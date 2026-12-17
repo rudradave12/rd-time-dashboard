@@ -191,20 +191,22 @@ function parseBookingStatus(value: unknown): BookingRecord['status'] {
 
 function parseCategory(value: unknown): PhysicalStationInfo['category'] {
   const category = stringValue(value, 'pc');
-  return ['32_ps4', '50_ps5', '65_ps5', 'pc'].includes(category)
+  return ['32_ps4', '50_ps5', '50_ps4', '65_ps5', 'pc'].includes(category)
     ? category as PhysicalStationInfo['category']
     : 'pc';
 }
 
 function mapStation(raw: JsonRecord): PhysicalStationInfo {
+  const id = stringValue(raw.id);
   const setupTypeId = stringValue(raw.setupTypeId ?? raw.setup_type_id);
+  const isFiftyPs4Unit = id === '32-ps4-d';
   return {
-    id: stringValue(raw.id),
+    id,
     setupTypeId,
-    name: stringValue(raw.name),
+    name: isFiftyPs4Unit ? '50 C PS4' : stringValue(raw.name),
     label: stringValue(raw.label),
     type: stringValue(raw.type),
-    category: parseCategory(raw.category),
+    category: isFiftyPs4Unit ? '50_ps4' : parseCategory(raw.category),
     tier: nullableString(raw.tier) as PhysicalStationInfo['tier'],
     status: ['available', 'active', 'maintenance'].includes(stringValue(raw.status))
       ? stringValue(raw.status) as PhysicalStationInfo['status']
@@ -212,9 +214,9 @@ function mapStation(raw: JsonRecord): PhysicalStationInfo {
     // Kept only for backwards-compatible component typing. Cloud storage and
     // the new UI never use a price or billing value.
     hourlyRate: 0,
-    setupTitle: stringValue(raw.setupTitle ?? raw.setup_title),
-    displaySize: stringValue(raw.displaySize ?? raw.display_size),
-    platform: stringValue(raw.platform),
+    setupTitle: isFiftyPs4Unit ? '50" TV • PS4' : stringValue(raw.setupTitle ?? raw.setup_title),
+    displaySize: isFiftyPs4Unit ? '50"' : stringValue(raw.displaySize ?? raw.display_size),
+    platform: isFiftyPs4Unit ? 'PS4' : stringValue(raw.platform),
     allowedPlayerCounts: asArray(raw.allowedPlayerCounts ?? raw.allowed_player_counts)
       .map((count: unknown) => numberValue(count))
       .filter((count: number) => count > 0),
@@ -353,7 +355,7 @@ function mapBooking(raw: JsonRecord, station?: PhysicalStationInfo): BookingReco
     setupTitle: stringValue(raw.setupTitle ?? raw.setup_title),
     platform: stringValue(raw.platform),
     playerCount: numberValue(raw.playerCount ?? raw.player_count, 1),
-    customerName: stringValue(raw.customerName ?? raw.customer_name, 'Customer'),
+    customerName: stringValue(raw.customerName ?? raw.customer_name, 'Customer').trim() || 'Customer',
     customerPhone: nullableString(raw.customerPhone ?? raw.customer_phone) || undefined,
     scheduledDate: stringValue(raw.scheduledDate ?? raw.scheduled_date ?? raw.scheduledStartTime ?? raw.scheduled_start_time).slice(0, 10),
     scheduledStartTime: stringValue(raw.scheduledStartTime ?? raw.scheduled_start_time),
@@ -1410,23 +1412,41 @@ export async function fetchBookingFoodCatalog(): Promise<BookingFoodCatalogResul
   const rawItems = asRecords(rec.items);
 
   return {
-    catalogVersion: stringValue(rec.catalogVersion, 'booking-food-catalog'),
+    catalogVersion: stringValue(rec.catalogVersion ?? rec.catalog_version, 'booking-food-catalog'),
     categories: rawCategories.map((c) => ({
       id: stringValue(c.id).trim(),
-      name: stringValue(c.name),
-      sortOrder: Math.trunc(numberValue(c.sortOrder, 0)),
-      isActive: booleanValue(c.isActive, true),
+      name: stringValue(c.name ?? c.display_name),
+      sortOrder: Math.trunc(numberValue(c.sortOrder ?? c.sort_order, 0)),
+      isActive: booleanValue(c.isActive ?? c.is_active, true),
     })),
-    items: rawItems.map((item) => ({
-      id: stringValue(item.id).trim().toLowerCase(),
-      name: stringValue(item.name),
-      categoryId: stringValue(item.categoryId).trim(),
-      categoryName: stringValue(item.categoryName),
-      categorySortOrder: Math.trunc(numberValue(item.categorySortOrder, 0)),
-      itemType: stringValue(item.itemType, 'FOOD').toUpperCase() === 'ADD_ON' ? 'ADD_ON' : 'FOOD',
-      sortOrder: Math.trunc(numberValue(item.sortOrder, 0)),
-      priceConfigured: booleanValue(item.priceConfigured, false),
-    })),
+    items: rawItems.map((item) => {
+      const rawPriceInr = item.priceInr ?? item.price_inr;
+      const parsedPrice =
+        rawPriceInr !== null && rawPriceInr !== undefined && rawPriceInr !== ''
+          ? Number(rawPriceInr)
+          : NaN;
+      const hasPositivePrice = Number.isFinite(parsedPrice) && parsedPrice > 0;
+      const rawConfigured = item.priceConfigured ?? item.price_configured;
+      const explicitConfigured =
+        typeof rawConfigured === 'boolean'
+          ? rawConfigured
+          : hasPositivePrice
+            ? true
+            : true;
+      return {
+        id: stringValue(item.id).trim().toLowerCase(),
+        name: stringValue(item.name ?? item.display_name),
+        categoryId: stringValue(item.categoryId ?? item.category_id).trim(),
+        categoryName: stringValue(item.categoryName ?? item.category_name),
+        categorySortOrder: Math.trunc(numberValue(item.categorySortOrder ?? item.category_sort_order, 0)),
+        itemType:
+          stringValue(item.itemType ?? item.item_type, 'FOOD').toUpperCase() === 'ADD_ON'
+            ? 'ADD_ON'
+            : 'FOOD',
+        sortOrder: Math.trunc(numberValue(item.sortOrder ?? item.sort_order, 0)),
+        priceConfigured: explicitConfigured || hasPositivePrice,
+      };
+    }),
   };
 }
 
@@ -1552,13 +1572,13 @@ export async function createBookingBatchApi(
       const mutationPayload: JsonRecord = {
         stationId: allocation.stationId,
         playerCount: allocation.playerCount,
-        customerName: source.customerName || 'Customer',
-        customerPhone: source.customerPhone || '',
+        customerName: (source.customerName || '').trim() || 'Customer',
+        customerPhone: (source.customerPhone || '').trim(),
         scheduledStartTime: source.scheduledStartTime,
         durationMinutes: source.durationMinutes,
         allowConflict: Boolean(source.allowConflict),
         groupId: groupId || '',
-        groupName: groupId ? (source.customerName || 'Customer') : '',
+        groupName: groupId ? ((source.customerName || '').trim() || 'Customer') : '',
         foodItems: foodValidation.items,
       };
       if (source.paymentStatus !== undefined) {
@@ -1597,7 +1617,7 @@ export async function updateBookingApi(bookingId: string, dto: UpdateBookingDTO)
   if (dto.stationId !== undefined) payload.stationId = dto.stationId;
   if (dto.scheduledStartTime !== undefined) payload.scheduledStartTime = dto.scheduledStartTime;
   if (dto.durationMinutes !== undefined) payload.durationMinutes = dto.durationMinutes;
-  if (dto.customerName !== undefined) payload.customerName = dto.customerName;
+  if (dto.customerName !== undefined) payload.customerName = dto.customerName.trim() || 'Customer';
   if (dto.customerPhone !== undefined) payload.customerPhone = dto.customerPhone;
   if (dto.playerCount !== undefined) payload.playerCount = dto.playerCount;
 

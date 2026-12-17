@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "StaffProfile": {
+      "title": "StaffProfile",
+      "description": "Non-PII staff workspace profile and preferences document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the staff member."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown inside the staff dashboard."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9._-]*$",
+          "description": "Optional staff handle displayed on profile views."
+        },
+        "statusTag": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Optional short shift status shown on the profile header."
+        },
+        "avatarKind": {
+          "type": "string",
+          "enum": ["preset", "custom", "initials"],
+          "description": "Selected avatar source mode."
+        },
+        "avatarPresetId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 48,
+          "pattern": "^[a-z0-9\\-]*$",
+          "description": "Identifier of a built-in RD SVG avatar preset."
+        },
+        "avatarDataUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 131072,
+          "description": "Sanitized base64 data URL for a custom cropped raster or SVG avatar."
+        },
+        "notificationsEnabled": {
+          "type": "boolean",
+          "description": "Whether counter alert cues are enabled for this staff account."
+        },
+        "compactMotion": {
+          "type": "boolean",
+          "description": "User preference for reduced UI transition motion."
+        },
+        "defaultPaymentView": {
+          "type": "string",
+          "enum": ["CASH_UPI", "UPI_FIRST", "CASH_FIRST"],
+          "description": "Preferred default settlement display order in POS workflows."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "StaffPrivateInfo": {
+      "title": "StaffPrivateInfo",
+      "description": "Isolated PII record for a staff member, readable and writable only by the owner or an admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the parent user document."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Staff email address."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the private record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the private record was last updated."
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-verified admin membership marker keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["uid", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/StaffProfile" },
+      "description": "Non-PII staff profiles and workspace preferences keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/StaffPrivateInfo" },
+      "description": "Isolated staff PII subcollection restricted to the owner or an admin."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role lookup collection."
+    }
+  }
+}

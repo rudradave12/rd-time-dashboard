@@ -138,6 +138,27 @@ export function DisplayConfigModal({ isOpen, onClose, onSaved }: DisplayConfigMo
                 </div>
               </div>
 
+              {/* 50" PS4 */}
+              <div className="filter-group">
+                <span className="filter-group-title">50" PS4</span>
+                <div className="filter-group-items">
+                  {stations.filter((s) => s.category === '50_ps4').map((s) => {
+                    const isChecked = selectedStationIds.includes(s.id);
+                    return (
+                      <label key={s.id} className={`filter-item-label ${isChecked ? 'checked' : ''}`}>
+                        <input
+                          id={`chk-station-${s.id}`}
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleStation(s.id)}
+                        />
+                        <span>{s.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* 50" PS5 */}
               <div className="filter-group">
                 <span className="filter-group-title">50" PS5</span>

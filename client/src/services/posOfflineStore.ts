@@ -165,6 +165,7 @@ export function createInMemoryPosOfflineStore(): PosOfflineStorageAdapter {
     async reconcileDateWindow(startDate, endDate, authoritativeBillIds) {
       let removed = 0;
       for (const [id, bill] of bills.entries()) {
+        if (bill.syncStatus === 'PENDING_SYNC') continue;
         if (isDateWithinWindow(bill.businessDate, startDate, endDate) && !authoritativeBillIds.has(id)) {
           bills.delete(id);
           removed += 1;
@@ -313,6 +314,7 @@ export const posOfflineStore: PosOfflineStorageAdapter = {
     const existing = await tx.store.getAll();
     let removed = 0;
     for (const bill of existing) {
+      if (bill.syncStatus === 'PENDING_SYNC') continue;
       if (isDateWithinWindow(bill.businessDate, startDate, endDate) && !authoritativeBillIds.has(bill.id)) {
         await tx.store.delete(bill.id);
         removed += 1;

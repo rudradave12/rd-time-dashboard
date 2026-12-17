@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  BarChart3,
+  ArrowLeft,
   CheckCircle2,
-  History,
-  PlusCircle,
+  Plus,
   RefreshCw,
-  UtensilsCrossed,
   Wifi,
   WifiOff,
   X,
@@ -15,30 +13,76 @@ import type {
   PosBillDeleteResult,
   PosFinancialsFilter,
   PosPricingMatrixResponse,
+  PosSetupCategory,
 } from '@rd-dashboard/shared';
 import {
+  createPosBill,
   dismissPendingPosOperation,
   fetchPosPricingRules,
   retryUnresolvedOperation,
 } from '../../services/posApi.ts';
+import {
+  hydrateFoodItemsWithMedia,
+  subscribeFoodCatalogChanged,
+} from '../../services/foodMediaStore.ts';
+import {
+  syncGamingRatesFromServerMatrix,
+  useLiveGamingRates,
+} from '../../services/gamingRatesStore.ts';
+import { mergeLiveRatesIntoPosMatrix } from '../../utils/gamingRatesModel.ts';
 import { usePosBills } from '../../hooks/usePosBills.ts';
+import type { FullAppRoute } from '../../utils/navigationModel.ts';
+import type { FoodCartQuantities } from '../../utils/foodCatalogModel.ts';
+import { shouldHideGlobalNavInPos } from '../../utils/posSelectionModel.ts';
 import { PosBillBuilder } from '../pos/PosBillBuilder.tsx';
 import { PosBillCorrectionModal } from '../pos/PosBillCorrectionModal.tsx';
 import { PosBillDeleteModal } from '../pos/PosBillDeleteModal.tsx';
 import { PosBillDetailModal } from '../pos/PosBillDetailModal.tsx';
+import { PosBillDetailView } from '../pos/PosBillDetailView.tsx';
 import { PosFinancialsView } from '../pos/PosFinancialsView.tsx';
+import { PosFoodRevenueView } from '../pos/PosFoodRevenueView.tsx';
+import { PosSetupRevenueView } from '../pos/PosSetupRevenueView.tsx';
+import { PosFinancialExportsView } from '../pos/PosFinancialExportsView.tsx';
+import {
+  PosFoodCartView,
+  PosFoodCatalogueView,
+  PosFoodCheckoutView,
+} from '../pos/PosFoodOrderingFlow.tsx';
 import { PosHistoryTable } from '../pos/PosHistoryTable.tsx';
+import { PosHomeView } from '../pos/PosHomeView.tsx';
 import '../../styles/pos-bills.css';
 
-type PosSectionTab = 'new-bill' | 'all-bills' | 'financials';
-
 export interface PosBillsViewProps {
-  readonly onNavigate?: (view: string) => void;
+  readonly activeRoute?: FullAppRoute;
+  readonly selectedBillId?: string;
+  readonly onNavigate?: (view: string, entityId?: string) => void;
+  readonly onFocusedFlowChange?: (focused: boolean) => void;
 }
 
-export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
-  const [section, setSection] = useState<PosSectionTab>('new-bill');
+export function PosBillsView({
+  activeRoute = 'pos-bills',
+  selectedBillId,
+  onNavigate,
+  onFocusedFlowChange,
+}: PosBillsViewProps) {
+  const isNewSaleRoute = activeRoute === 'pos-new-sale';
+  const isAllBillsRoute = activeRoute === 'pos-all-bills';
+  const isBillDetailRoute = activeRoute === 'pos-bill-detail';
+  const isFoodOrderingRoute =
+    activeRoute === 'pos-food' ||
+    activeRoute === 'pos-cart' ||
+    activeRoute === 'pos-checkout';
+  const isFinancialsSubRoute =
+    activeRoute === 'pos-financials-food' ||
+    activeRoute === 'pos-financials-setup' ||
+    activeRoute === 'pos-financials-exports';
+  const isFinancialsRoute = activeRoute === 'pos-financials' || isFinancialsSubRoute;
+  const isPosHomeRoute = activeRoute === 'pos-bills';
+
+  const [posFoodCart, setPosFoodCart] = useState<FoodCartQuantities>({});
+  const [billDetailReturnRoute, setBillDetailReturnRoute] = useState<'pos-bills' | 'pos-all-bills'>('pos-all-bills');
   const [selectedDetailBill, setSelectedDetailBill] = useState<PosBill | null>(null);
+  const [activeRouteBillSnapshot, setActiveRouteBillSnapshot] = useState<PosBill | null>(null);
   const [isFreshDetailPreview, setIsFreshDetailPreview] = useState<boolean>(false);
   const [correctingBill, setCorrectingBill] = useState<PosBill | null>(null);
   const [deletingBill, setDeletingBill] = useState<PosBill | null>(null);
@@ -50,6 +94,34 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
   const [pricingError, setPricingError] = useState<string | null>(null);
 
   const [financialFilter, setFinancialFilter] = useState<PosFinancialsFilter>({ dateRange: 'today' });
+  const [selectedFoodCategoryFilter, setSelectedFoodCategoryFilter] = useState<string | undefined>(
+    undefined,
+  );
+  const [selectedSetupCategoryFilter, setSelectedSetupCategoryFilter] = useState<
+    PosSetupCategory | undefined
+  >(undefined);
+
+  useEffect(() => {
+    const isFocused = shouldHideGlobalNavInPos(
+      activeRoute,
+      isNewSaleRoute ? 'new-bill' : isAllBillsRoute ? 'all-bills' : isFinancialsRoute ? 'financials' : 'home',
+    );
+    onFocusedFlowChange?.(isFocused);
+    return () => {
+      onFocusedFlowChange?.(false);
+    };
+  }, [activeRoute, isNewSaleRoute, isAllBillsRoute, isFinancialsRoute, onFocusedFlowChange]);
+
+  const [foodMediaVersion, setFoodMediaVersion] = useState<number>(0);
+  const liveGamingRates = useLiveGamingRates();
+  const effectivePricingMatrix = useMemo(() => {
+    const merged = mergeLiveRatesIntoPosMatrix(pricingMatrix, liveGamingRates);
+    if (!merged) return null;
+    return {
+      ...merged,
+      foodItems: hydrateFoodItemsWithMedia(merged.foodItems ?? []),
+    };
+  }, [pricingMatrix, liveGamingRates, foodMediaVersion]);
 
   const loadPricing = useCallback(async (forceRefresh = false) => {
     setPricingLoading(true);
@@ -57,6 +129,7 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
     try {
       const matrix = await fetchPosPricingRules({ forceRefresh });
       setPricingMatrix(matrix);
+      syncGamingRatesFromServerMatrix(matrix);
     } catch (err) {
       setPricingMatrix(null);
       setPricingError(err instanceof Error ? err.message : 'Unable to fetch authoritative POS pricing matrix.');
@@ -96,6 +169,10 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
 
   useEffect(() => {
     void loadPricing(false);
+    return subscribeFoodCatalogChanged(() => {
+      setFoodMediaVersion((v) => v + 1);
+      void loadPricing(true);
+    });
   }, [loadPricing]);
 
   const refreshAllPosViews = useCallback(async () => {
@@ -118,6 +195,9 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
     if (selectedDetailBill?.id === updatedBill.id) {
       setSelectedDetailBill(updatedBill);
     }
+    if (activeRouteBillSnapshot?.id === updatedBill.id) {
+      setActiveRouteBillSnapshot(updatedBill);
+    }
     setActionToast({
       type: 'success',
       text: `Saved correction on ${updatedBill.billNumber} (v${updatedBill.version} · New Total ₹${updatedBill.totalAmountInr}).`,
@@ -129,6 +209,12 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
     setDeletingBill(null);
     if (selectedDetailBill?.id === result.deletedBillId) {
       setSelectedDetailBill(null);
+    }
+    if (activeRouteBillSnapshot?.id === result.deletedBillId) {
+      setActiveRouteBillSnapshot(null);
+      if (isBillDetailRoute) {
+        onNavigate?.(billDetailReturnRoute);
+      }
     }
     if (correctingBill?.id === result.deletedBillId) {
       setCorrectingBill(null);
@@ -166,6 +252,21 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
     }
   };
 
+  const handleOpenBillDetailPage = (bill: PosBill, returnRoute: 'pos-bills' | 'pos-all-bills' = 'pos-all-bills') => {
+    setActiveRouteBillSnapshot(bill);
+    setBillDetailReturnRoute(returnRoute);
+    if (onNavigate) {
+      onNavigate('pos-bill-detail', bill.id);
+    } else {
+      setIsFreshDetailPreview(false);
+      setSelectedDetailBill(bill);
+    }
+  };
+
+  const handleBackFromBillDetail = () => {
+    onNavigate?.(billDetailReturnRoute);
+  };
+
   const handleInspectDateBills = (businessDate: string) => {
     setFilter((prev) => ({
       ...prev,
@@ -178,97 +279,130 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
       setupId: 'ALL',
       page: 1,
     }));
-    setSection('all-bills');
+    onNavigate?.('pos-all-bills');
   };
+
+  if (activeRoute === 'pos-food') {
+    return (
+      <PosFoodCatalogueView
+        items={effectivePricingMatrix?.foodItems ?? []}
+        categories={effectivePricingMatrix?.foodCategories ?? []}
+        cart={posFoodCart}
+        onChangeCart={setPosFoodCart}
+        loading={pricingLoading}
+        error={pricingError}
+        onRetry={() => void loadPricing(true)}
+        onBackToPos={() => onNavigate?.('pos-bills')}
+        onOpenCart={() => onNavigate?.('pos-cart')}
+        onOpenCheckout={() => onNavigate?.('pos-checkout')}
+        onManageMenu={onNavigate ? () => onNavigate('food-menu') : undefined}
+      />
+    );
+  }
+
+  if (activeRoute === 'pos-cart') {
+    return (
+      <PosFoodCartView
+        items={effectivePricingMatrix?.foodItems ?? []}
+        cart={posFoodCart}
+        onChangeCart={setPosFoodCart}
+        onBackToCatalogue={() => onNavigate?.('pos-food')}
+        onProceedToCheckout={() => onNavigate?.('pos-checkout')}
+      />
+    );
+  }
+
+  if (activeRoute === 'pos-checkout') {
+    return (
+      <PosFoodCheckoutView
+        items={effectivePricingMatrix?.foodItems ?? []}
+        cart={posFoodCart}
+        onBackToCart={() => onNavigate?.('pos-cart')}
+        onBackToCatalogue={() => onNavigate?.('pos-food')}
+        onSubmitPosFoodBill={async (input) => {
+          const result = await createPosBill(input);
+          if (!result.bill) {
+            throw new Error(
+              'Unable to confirm POS bill immediately. Please check pending operations.',
+            );
+          }
+          return result.bill;
+        }}
+        onBillCompleted={(bill) => {
+          setPosFoodCart({});
+          void handleBillCreated(bill);
+          handleOpenBillDetailPage(bill);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="pos-bills-page view-container">
-      <header className="pos-header-bar">
-        <div className="pos-header-copy">
-          <span className="pos-kicker">INDEPENDENT POS BILLING &amp; ACCOUNTING</span>
-          <h1 className="pos-title">POS Bills &amp; Counter Register</h1>
-          <p className="pos-subtitle">
-            Multi-setup counter billing, +30m pricing extensions, atomic Cash/UPI splits, 58mm receipts, and financials exports.
-          </p>
-        </div>
-
-        <div className="pos-header-controls">
-          <div className="topbar-status-pill" style={{ background: 'rgba(5,7,10,0.4)' }}>
-            {realtimeConnected ? <Wifi size={13} color="var(--accent-emerald)" /> : <WifiOff size={13} color="var(--accent-amber)" />}
-            <span>{fromCache ? 'Offline Cache' : realtimeConnected ? 'Live Sync' : `Sync: ${syncStatus}`}</span>
+      {isAllBillsRoute && (
+        <header className="pos-header-bar">
+          <div className="pos-header-copy">
+            <span className="pos-kicker">SETTINGS · POS MANAGEMENT</span>
+            <h1 className="pos-title">POS Bills</h1>
+            <p className="pos-subtitle">
+              Standalone POS bill history, search, Cash &amp; UPI filters, and 58mm thermal printing.
+            </p>
           </div>
 
-          {_onNavigate && (
-            <button
-              type="button"
-              className="btn btn-secondary compact"
-              onClick={() => _onNavigate('food-menu')}
-              title="Open Dynamic Food Menu & Add-ons Manager"
-            >
-              <UtensilsCrossed size={14} />
-              <span>Manage Menu</span>
-            </button>
-          )}
+          <div className="pos-header-controls">
+            {(!realtimeConnected || fromCache) && (
+              <div className="topbar-status-pill" style={{ background: 'rgba(255, 255, 255, 0.76)', border: '1px solid rgba(224, 192, 181, 0.72)' }}>
+                {realtimeConnected ? <Wifi size={13} color="var(--accent-emerald)" /> : <WifiOff size={13} color="var(--accent-amber)" />}
+                <span>{fromCache ? 'Offline Cache' : `Sync: ${syncStatus}`}</span>
+              </div>
+            )}
+            {onNavigate && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary compact"
+                  onClick={() => onNavigate('settings')}
+                >
+                  <ArrowLeft size={14} />
+                  <span>Settings</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary compact"
+                  onClick={() => onNavigate('pos-new-sale')}
+                >
+                  <Plus size={14} />
+                  <span>Add Sale</span>
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+      )}
 
-          <div className="pos-mode-tabs" role="tablist" aria-label="POS Bills sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={section === 'new-bill'}
-              className={`pos-mode-tab ${section === 'new-bill' ? 'active' : ''}`}
-              onClick={() => setSection('new-bill')}
-            >
-              <PlusCircle size={15} />
-              <span>NEW BILL</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={section === 'all-bills'}
-              className={`pos-mode-tab ${section === 'all-bills' ? 'active' : ''}`}
-              onClick={() => setSection('all-bills')}
-            >
-              <History size={15} />
-              <span>ALL BILLS</span>
-              <span className="pos-tab-count">{totalCount}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={section === 'financials'}
-              className={`pos-mode-tab ${section === 'financials' ? 'active' : ''}`}
-              onClick={() => setSection('financials')}
-            >
-              <BarChart3 size={15} />
-              <span>FINANCIALS</span>
-            </button>
+      {isFinancialsRoute && !isFinancialsSubRoute && (
+        <header className="pos-header-bar">
+          <div className="pos-header-copy">
+            <span className="pos-kicker">SETTINGS · POS MANAGEMENT</span>
+            <h1 className="pos-title">POS Financials</h1>
+            <p className="pos-subtitle">
+              Standalone counter sales, Cash &amp; UPI reconciliation, setup &amp; food breakdowns, and reports.
+            </p>
           </div>
-        </div>
-      </header>
 
-      {section !== 'financials' && (
-        <section className="pos-kpi-row" aria-label="POS billing quick metrics">
-          <div className="pos-kpi-card">
-            <span className="pos-kpi-label">Bills ({filter.dateRange ?? 'today'})</span>
-            <strong className="pos-kpi-value">{summary?.totalBills ?? 0}</strong>
+          <div className="pos-header-controls">
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn btn-secondary compact"
+                onClick={() => onNavigate('settings')}
+              >
+                <ArrowLeft size={14} />
+                <span>Settings</span>
+              </button>
+            )}
           </div>
-          <div className="pos-kpi-card">
-            <span className="pos-kpi-label">Total Sales ({filter.dateRange ?? 'today'})</span>
-            <strong className="pos-kpi-value">₹{(summary?.totalBilledInr ?? 0).toLocaleString('en-IN')}</strong>
-          </div>
-          <div className="pos-kpi-card">
-            <span className="pos-kpi-label">Cash Collected ({filter.dateRange ?? 'today'})</span>
-            <strong className="pos-kpi-value" style={{ color: 'var(--accent-emerald)' }}>
-              ₹{(summary?.totalCashInr ?? 0).toLocaleString('en-IN')}
-            </strong>
-          </div>
-          <div className="pos-kpi-card">
-            <span className="pos-kpi-label">UPI Collected ({filter.dateRange ?? 'today'})</span>
-            <strong className="pos-kpi-value" style={{ color: 'var(--accent-cyan)' }}>
-              ₹{(summary?.totalUpiInr ?? 0).toLocaleString('en-IN')}
-            </strong>
-          </div>
-        </section>
+        </header>
       )}
 
       {actionToast && (
@@ -296,9 +430,9 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
       {pendingOperations.length > 0 && (
         <div className="pos-sync-banner" role="alert">
           <div style={{ flex: '1 1 320px' }}>
-            <strong>Unresolved Cloud Sync ({pendingOperations.length} pending)</strong>
+            <strong>Pending Cloud Sync ({pendingOperations.length} waiting)</strong>
             <div style={{ fontSize: '0.76rem', marginTop: '0.2rem', color: 'var(--text-secondary)' }}>
-              Financial requests interrupted over the network are never re-submitted automatically. Verify All Bills or use safe idempotent retry with original mutation ID.
+              Interrupted bills are paused safely so they are never double-charged. Check All Bills or retry safely below.
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.55rem' }}>
               {pendingOperations.map((op) => (
@@ -336,7 +470,7 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
         </div>
       )}
 
-      {error && section === 'all-bills' && (
+      {error && isAllBillsRoute && (
         <div className="apple-error-banner" role="alert" style={{ marginBottom: 0, justifyContent: 'space-between' }}>
           <span>{error}</span>
           <button type="button" className="btn btn-secondary compact" onClick={() => void refresh(false)}>
@@ -345,9 +479,45 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
         </div>
       )}
 
-      {section === 'new-bill' && (
+      {isBillDetailRoute && (
+        <PosBillDetailView
+          billId={selectedBillId || activeRouteBillSnapshot?.id || ''}
+          initialBill={
+            activeRouteBillSnapshot && (!selectedBillId || activeRouteBillSnapshot.id === selectedBillId)
+              ? activeRouteBillSnapshot
+              : bills.find((b) => b.id === selectedBillId) ?? null
+          }
+          onBack={handleBackFromBillDetail}
+          onCorrectBill={(b) => setCorrectingBill(b)}
+          onDeleteBill={(b) => setDeletingBill(b)}
+        />
+      )}
+
+      {isPosHomeRoute && !isBillDetailRoute && !isFoodOrderingRoute && (
+        <PosHomeView
+          bills={bills}
+          todaySummary={summary}
+          useServerTodaySummary={
+            filter.dateRange === 'today'
+            && Boolean(summary)
+            && !bills.some((b) => b.syncStatus === 'PENDING_SYNC')
+          }
+          loading={loading}
+          pendingOfflineSyncCount={
+            pendingOperations.filter((op) => op.state === 'pending_offline_sync').length
+          }
+          onSyncOfflineBills={async () => {
+            await reconcilePending();
+            await refreshAllPosViews();
+          }}
+          onAddSale={() => onNavigate?.('pos-new-sale')}
+          onSelectBill={(bill) => handleOpenBillDetailPage(bill, 'pos-bills')}
+        />
+      )}
+
+      {isNewSaleRoute && !isBillDetailRoute && (
         <PosBillBuilder
-          pricingMatrix={pricingMatrix}
+          pricingMatrix={effectivePricingMatrix}
           pricingLoading={pricingLoading}
           pricingError={pricingError}
           onRetryPricing={() => void loadPricing(true)}
@@ -356,31 +526,71 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
             setIsFreshDetailPreview(true);
             setSelectedDetailBill(bill);
           }}
-          onOpenAllBills={() => setSection('all-bills')}
+          onOpenAllBills={() => onNavigate?.('pos-all-bills')}
+          onBackToPosHome={() => onNavigate?.('pos-bills')}
+          onOpenFoodCounter={onNavigate ? () => onNavigate('pos-food') : undefined}
+          onManageMenu={onNavigate ? () => onNavigate('food-menu') : undefined}
+          onManageRates={onNavigate ? () => onNavigate('settings-setups') : undefined}
           onUnresolvedCreate={() => void refresh(true)}
         />
       )}
 
-      {section === 'all-bills' && (
+      {isAllBillsRoute && !isBillDetailRoute && (
         <PosHistoryTable
           bills={bills}
+          summary={summary}
           loading={loading}
           filter={filter}
           page={page}
           totalCount={totalCount}
           totalPages={totalPages}
           onChangeFilter={(patch) => setFilter((prev) => ({ ...prev, ...patch }))}
-          onSelectBill={(b) => {
-            setIsFreshDetailPreview(false);
-            setSelectedDetailBill(b);
-          }}
+          onSelectBill={(bill) => handleOpenBillDetailPage(bill, 'pos-all-bills')}
           onCorrectBill={(b) => setCorrectingBill(b)}
           onDeleteBill={(b) => setDeletingBill(b)}
           onStaleBillNotFound={() => void refreshAllPosViews()}
         />
       )}
 
-      {section === 'financials' && (
+      {activeRoute === 'pos-financials-food' && (
+        <PosFoodRevenueView
+          financials={financials}
+          loading={financialsLoading}
+          error={financialsError}
+          filter={financialFilter}
+          initialCategoryFilter={selectedFoodCategoryFilter}
+          onChangeFilter={(nextFilter) => setFinancialFilter(nextFilter)}
+          onRefresh={() => void refreshFinancials(false)}
+          onBack={() => onNavigate?.('pos-financials')}
+        />
+      )}
+
+      {activeRoute === 'pos-financials-setup' && (
+        <PosSetupRevenueView
+          financials={financials}
+          loading={financialsLoading}
+          error={financialsError}
+          filter={financialFilter}
+          initialCategory={selectedSetupCategoryFilter}
+          onChangeFilter={(nextFilter) => setFinancialFilter(nextFilter)}
+          onRefresh={() => void refreshFinancials(false)}
+          onBack={() => onNavigate?.('pos-financials')}
+        />
+      )}
+
+      {activeRoute === 'pos-financials-exports' && (
+        <PosFinancialExportsView
+          financials={financials}
+          loading={financialsLoading}
+          error={financialsError}
+          filter={financialFilter}
+          onChangeFilter={(nextFilter) => setFinancialFilter(nextFilter)}
+          onRefresh={() => void refreshFinancials(false)}
+          onBack={() => onNavigate?.('pos-financials')}
+        />
+      )}
+
+      {activeRoute === 'pos-financials' && (
         <PosFinancialsView
           financials={financials}
           loading={financialsLoading}
@@ -389,6 +599,16 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
           onChangeFilter={(nextFilter) => setFinancialFilter(nextFilter)}
           onRefresh={() => void refreshFinancials(false)}
           onInspectDateBills={handleInspectDateBills}
+          onOpenFoodRevenue={(catFilter) => {
+            setSelectedFoodCategoryFilter(catFilter);
+            onNavigate?.('pos-financials-food');
+          }}
+          onOpenSetupRevenue={(cat) => {
+            setSelectedSetupCategoryFilter(cat);
+            onNavigate?.('pos-financials-setup');
+          }}
+          onOpenExports={() => onNavigate?.('pos-financials-exports')}
+          onOpenAllBills={() => onNavigate?.('pos-all-bills')}
         />
       )}
 
@@ -408,7 +628,7 @@ export function PosBillsView({ onNavigate: _onNavigate }: PosBillsViewProps) {
 
       <PosBillCorrectionModal
         bill={correctingBill}
-        pricingMatrix={pricingMatrix}
+        pricingMatrix={effectivePricingMatrix}
         onClose={() => setCorrectingBill(null)}
         onCorrected={(updated) => void handleBillCorrected(updated)}
       />

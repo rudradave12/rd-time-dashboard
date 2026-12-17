@@ -1,17 +1,32 @@
-import { getSocket } from './services/socket.ts';
-import { SOCKET_EVENTS } from '@rd-dashboard/shared';
-import { resetSocket } from './services/socket.ts';
+import { getSocket, resetSocket } from './services/socket.ts';
+import { SOCKET_EVENTS, type HistoryRecord } from '@rd-dashboard/shared';
 import { useState, useEffect, lazy, Suspense } from 'react';
+import type { SessionFoodOrderRecord } from './utils/historyModel.ts';
 import { MainLayout } from './components/layout/MainLayout.tsx';
-import { NavItem } from './components/layout/Sidebar.tsx';
 import { DashboardView } from './components/views/DashboardView.tsx';
 import { NewSessionView } from './components/views/NewSessionView.tsx';
+import {
+  FullAppRoute,
+  buildPathForRoute,
+  parseRouteTarget,
+} from './utils/navigationModel.ts';
+import { useSystemStatus } from './hooks/useSystemStatus.ts';
+import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
+import { useLiveSessions } from './hooks/useLiveSessions.ts';
+import { fetchConflictsApi } from './services/api.ts';
+import { DashboardAccessGate } from './components/auth/DashboardAccessGate.tsx';
+import { signOutFromFirebase } from './services/firebase.ts';
+import { useOverlayScrollLock } from './hooks/useOverlayScrollLock.ts';
+import { printerService } from './services/printerService.ts';
 
 const CustomerDisplay = lazy(() =>
   import('./components/display/CustomerDisplay.tsx').then((m) => ({ default: m.CustomerDisplay }))
 );
 const ActiveSessionsView = lazy(() =>
   import('./components/views/ActiveSessionsView.tsx').then((m) => ({ default: m.ActiveSessionsView }))
+);
+const SessionDetailView = lazy(() =>
+  import('./components/views/SessionDetailView.tsx').then((m) => ({ default: m.SessionDetailView }))
 );
 const BookingsView = lazy(() =>
   import('./components/views/BookingsView.tsx').then((m) => ({ default: m.BookingsView }))
@@ -25,14 +40,68 @@ const ConflictsView = lazy(() =>
 const HistoryView = lazy(() =>
   import('./components/views/HistoryView.tsx').then((m) => ({ default: m.HistoryView }))
 );
+const HistorySessionDetailView = lazy(() =>
+  import('./components/views/HistorySessionDetailView.tsx').then((m) => ({
+    default: m.HistorySessionDetailView,
+  }))
+);
+const HistoryFoodOrdersView = lazy(() =>
+  import('./components/views/HistoryFoodOrdersView.tsx').then((m) => ({
+    default: m.HistoryFoodOrdersView,
+  }))
+);
+const HistoryFoodOrderDetailView = lazy(() =>
+  import('./components/views/HistoryFoodOrderDetailView.tsx').then((m) => ({
+    default: m.HistoryFoodOrderDetailView,
+  }))
+);
 const AvailabilityPlanningView = lazy(() =>
   import('./components/views/AvailabilityPlanningView.tsx').then((m) => ({ default: m.AvailabilityPlanningView }))
 );
 const NewBookingView = lazy(() =>
   import('./components/views/NewBookingView.tsx').then((m) => ({ default: m.NewBookingView }))
 );
+const BookingDetailView = lazy(() =>
+  import('./components/views/BookingDetailView.tsx').then((m) => ({ default: m.BookingDetailView }))
+);
 const SettingsView = lazy(() =>
   import('./components/views/SettingsView.tsx').then((m) => ({ default: m.SettingsView }))
+);
+const HardwareSettingsView = lazy(() =>
+  import('./components/views/HardwareSettingsView.tsx').then((m) => ({ default: m.HardwareSettingsView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/views/ProfileView.tsx').then((m) => ({ default: m.ProfileView }))
+);
+const ProfileEditView = lazy(() =>
+  import('./components/views/ProfileEditView.tsx').then((m) => ({ default: m.ProfileEditView }))
+);
+const AddCardView = lazy(() =>
+  import('./components/views/AddCardView.tsx').then((m) => ({ default: m.AddCardView }))
+);
+const NotificationsSettingsView = lazy(() =>
+  import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.NotificationsSettingsView }))
+);
+const PreferencesSettingsView = lazy(() =>
+  import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.PreferencesSettingsView }))
+);
+const SecuritySettingsView = lazy(() =>
+  import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.SecuritySettingsView }))
+);
+const PaymentMethodsView = lazy(() =>
+  import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.PaymentMethodsView }))
+);
+const GamingSetupsManageView = lazy(() =>
+  import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.GamingSetupsManageView }))
+);
+const DeviceLinksSyncView = lazy(() =>
+  import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.DeviceLinksSyncView }))
+);
+const HelpSupportView = lazy(() =>
+  import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.HelpSupportView }))
+);
+const AboutRdView = lazy(() =>
+  import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.AboutRdView }))
 );
 const DisplaySettingsView = lazy(() =>
   import('./components/views/DisplaySettingsView.tsx').then((m) => ({ default: m.DisplaySettingsView }))
@@ -46,18 +115,47 @@ const SessionFoodView = lazy(() =>
 const FoodMenuManagementView = lazy(() =>
   import('./components/views/FoodMenuManagementView.tsx').then((m) => ({ default: m.FoodMenuManagementView }))
 );
-import { useSystemStatus } from './hooks/useSystemStatus.ts';
-import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
-import { useLiveSessions } from './hooks/useLiveSessions.ts';
-import { fetchConflictsApi } from './services/api.ts';
-import { DashboardAccessGate } from './components/auth/DashboardAccessGate.tsx';
-import { signOutFromFirebase } from './services/firebase.ts';
-import { useOverlayScrollLock } from './hooks/useOverlayScrollLock.ts';
-import { printerService } from './services/printerService.ts';
+const AnalyticsView = lazy(() =>
+  import('./components/views/AnalyticsView.tsx').then((m) => ({ default: m.AnalyticsView }))
+);
+const DesignSystemPreview = lazy(() =>
+  import('./prototype/DesignSystemPreview.tsx').then((m) => ({ default: m.DesignSystemPreview }))
+);
 
-export type AppView = NavItem | 'new-session' | 'new-booking' | 'session-food' | 'food-menu';
+export type AppView = FullAppRoute;
+
+function isPrototypeRoute(): boolean {
+  const path = window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  const hash = window.location.hash.toLowerCase().replace(/^#\/?/, '').replace(/\/+$/, '');
+  return (
+    path === '/prototype' ||
+    path.startsWith('/prototype/') ||
+    hash === 'prototype' ||
+    hash.startsWith('prototype/')
+  );
+}
 
 export default function App() {
+  const [isPrototype, setIsPrototype] = useState<boolean>(isPrototypeRoute);
+
+  useEffect(() => {
+    const syncPrototypeRoute = () => setIsPrototype(isPrototypeRoute());
+    window.addEventListener('popstate', syncPrototypeRoute);
+    window.addEventListener('hashchange', syncPrototypeRoute);
+    return () => {
+      window.removeEventListener('popstate', syncPrototypeRoute);
+      window.removeEventListener('hashchange', syncPrototypeRoute);
+    };
+  }, []);
+
+  if (isPrototype) {
+    return (
+      <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#FFF6EE', color: '#24232B', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'system-ui, sans-serif' }}>Loading RD Time Design System…</div>}>
+        <DesignSystemPreview />
+      </Suspense>
+    );
+  }
+
   return (
     <DashboardAccessGate>
       <DashboardApplication />
@@ -98,58 +196,32 @@ function isCustomerDisplayRoute(): boolean {
   return path === '/display' || hash === 'display';
 }
 
-function getViewFromLocation(): AppView {
-  const path = window.location.pathname.toLowerCase().replace(/^\//, '').replace(/\/+$/, '');
-  const hash = window.location.hash.toLowerCase().replace(/^#\/?/, '').replace(/\/+$/, '');
-  const target = hash || path;
-
-  if (target === '' || target === 'dashboard' || target === 'login') return 'dashboard';
-  if (target === 'sessions/new' || target === 'new-session') return 'new-session';
-  if (target === 'bookings/new' || target === 'new-booking' || target === 'advanced-booking') return 'new-booking';
-  if (target === 'availability' || target === 'live-availability') return 'availability';
-  if (target === 'sessions' || target === 'active-sessions') return 'sessions';
-  if (target === 'bookings') return 'bookings';
-  if (target === 'operations' || target === 'operations-board') return 'operations';
-  if (target === 'conflicts') return 'conflicts';
-  if (target === 'history') return 'history';
-  if (target === 'pos-bills' || target === 'pos') return 'pos-bills';
-  if (target === 'display' || target === 'tv-display') return 'display';
-  if (target === 'settings/food-menu' || target === 'food-menu') return 'food-menu';
-  if (target === 'settings') return 'settings';
-  if (target === 'session-food' || /^sessions\/[^/]+\/food$/.test(target)) return 'session-food';
-  return 'dashboard';
+function getInitialLocationState(): {
+  view: FullAppRoute;
+  sessionId: string;
+  orderId: string;
+  bookingId: string;
+  billId: string;
+} {
+  const parsed = parseRouteTarget(window.location.pathname, window.location.hash);
+  const querySessionId = new URLSearchParams(window.location.search).get('sessionId') || '';
+  return {
+    view: parsed.view,
+    sessionId: parsed.sessionId || querySessionId,
+    orderId: parsed.orderId || '',
+    bookingId: parsed.bookingId || '',
+    billId: parsed.billId || '',
+  };
 }
 
-function getSessionFoodIdFromLocation(): string {
-  const path = window.location.pathname.replace(/^\//, '').replace(/\/+$/, '');
-  const hash = window.location.hash.replace(/^#\/?/, '').replace(/\/+$/, '');
-  const target = hash || path;
-  const match = target.match(/^sessions\/([^/]+)\/food$/i);
-  if (match && match[1]) {
+function updateBrowserUrl(view: FullAppRoute, entityId?: string) {
+  const targetPath = buildPathForRoute(view, entityId);
+  if (
+    window.location.pathname !== targetPath &&
+    window.location.pathname + window.location.hash !== targetPath
+  ) {
     try {
-      return decodeURIComponent(match[1]);
-    } catch {
-      return match[1];
-    }
-  }
-  const params = new URLSearchParams(window.location.search);
-  return params.get('sessionId') || '';
-}
-
-function updateBrowserUrl(view: AppView, sessionId?: string) {
-  let targetPath = '/';
-  if (view === 'new-session') targetPath = '/sessions/new';
-  else if (view === 'new-booking') targetPath = '/bookings/new';
-  else if (view === 'session-food') {
-    targetPath = sessionId ? `/sessions/${encodeURIComponent(sessionId)}/food` : '/session-food';
-  }
-  else if (view === 'display') targetPath = '/tv-display';
-  else if (view === 'food-menu') targetPath = '/settings/food-menu';
-  else if (view !== 'dashboard') targetPath = `/${view}`;
-
-  if (window.location.pathname !== targetPath && (window.location.pathname + window.location.hash) !== targetPath) {
-    try {
-      window.history.pushState({ view }, '', targetPath);
+      window.history.pushState({ view, entityId }, '', targetPath);
     } catch {
       window.location.hash = `#/${targetPath.replace(/^\//, '')}`;
     }
@@ -157,10 +229,17 @@ function updateBrowserUrl(view: AppView, sessionId?: string) {
 }
 
 function DashboardWorkspace() {
-  const [currentView, setCurrentView] = useState<AppView>(() => getViewFromLocation());
-  const [selectedSessionIdForFood, setSelectedSessionIdForFood] = useState<string>(() => getSessionFoodIdFromLocation());
+  const [initialState] = useState(getInitialLocationState);
+  const [currentView, setCurrentView] = useState<FullAppRoute>(initialState.view);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>(initialState.sessionId);
+  const [selectedHistoryOrderId, setSelectedHistoryOrderId] = useState<string>(initialState.orderId);
+  const [selectedBookingId, setSelectedBookingId] = useState<string>(initialState.bookingId);
+  const [selectedPosBillId, setSelectedPosBillId] = useState<string>(initialState.billId);
+  const [selectedHistoryRecord, setSelectedHistoryRecord] = useState<HistoryRecord | null>(null);
+  const [selectedFoodOrder, setSelectedFoodOrder] = useState<SessionFoodOrderRecord | null>(null);
   const [selectedStationForBooking, setSelectedStationForBooking] = useState<string | undefined>(undefined);
   const [conflictsCount, setConflictsCount] = useState<number>(0);
+  const [isPosFocusedFlow, setIsPosFocusedFlow] = useState<boolean>(false);
   const [bookingPrefill, setBookingPrefill] = useState<{
     stationId?: string;
     dateStr?: string;
@@ -175,12 +254,23 @@ function DashboardWorkspace() {
   const { sessions, refreshSessions } = useLiveSessions();
   useOverlayScrollLock();
 
-  // URL sync on back/forward
+  // URL sync on browser back/forward
   useEffect(() => {
     const handleUrlChange = () => {
-      setCurrentView(getViewFromLocation());
-      const nextFoodId = getSessionFoodIdFromLocation();
-      if (nextFoodId) setSelectedSessionIdForFood(nextFoodId);
+      const next = getInitialLocationState();
+      setCurrentView(next.view);
+      if (next.sessionId) {
+        setSelectedSessionId(next.sessionId);
+      }
+      if (next.orderId) {
+        setSelectedHistoryOrderId(next.orderId);
+      }
+      if (next.bookingId) {
+        setSelectedBookingId(next.bookingId);
+      }
+      if (next.billId) {
+        setSelectedPosBillId(next.billId);
+      }
     };
     window.addEventListener('popstate', handleUrlChange);
     window.addEventListener('hashchange', handleUrlChange);
@@ -190,14 +280,41 @@ function DashboardWorkspace() {
     };
   }, []);
 
-  const navigateTo = (view: AppView | string, sessionId?: string) => {
-    const target = view as AppView;
-    const resolvedSessionId = sessionId ?? selectedSessionIdForFood;
-    if (sessionId) {
-      setSelectedSessionIdForFood(sessionId);
+  const navigateTo = (view: FullAppRoute | string, entityId?: string) => {
+    const target = view as FullAppRoute;
+    const isOrderRoute = target === 'history-food-order-detail';
+    const isBookingRoute = target === 'booking-detail' || target === 'booking-edit';
+    const isPosBillRoute = target === 'pos-bill-detail';
+    const isSessionRoute =
+      target === 'session-food' ||
+      target === 'session-detail' ||
+      target === 'history-session-detail';
+
+    if (entityId) {
+      if (isOrderRoute) {
+        setSelectedHistoryOrderId(entityId);
+      } else if (isBookingRoute) {
+        setSelectedBookingId(entityId);
+      } else if (isPosBillRoute) {
+        setSelectedPosBillId(entityId);
+      } else {
+        setSelectedSessionId(entityId);
+      }
     }
+
+    const urlEntity = isOrderRoute
+      ? entityId ?? selectedHistoryOrderId
+      : isBookingRoute
+        ? entityId ?? selectedBookingId
+        : isPosBillRoute
+          ? entityId ?? selectedPosBillId
+          : isSessionRoute
+            ? entityId ?? selectedSessionId
+            : undefined;
+
     setCurrentView(target);
-    updateBrowserUrl(target, target === 'session-food' ? resolvedSessionId : undefined);
+    updateBrowserUrl(target, urlEntity);
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   // Supabase Realtime sync for the conflict count.
@@ -206,18 +323,18 @@ function DashboardWorkspace() {
       try {
         const list = await fetchConflictsApi();
         setConflictsCount(list.length);
-      } catch (err) {
+      } catch {
         // silent fail
       }
     };
 
-    syncConflicts();
+    void syncConflicts();
     const socket = getSocket();
     const onConflictsSync = (list: any[]) => {
       if (Array.isArray(list)) {
         setConflictsCount(list.length);
       } else {
-        syncConflicts();
+        void syncConflicts();
       }
     };
 
@@ -252,131 +369,224 @@ function DashboardWorkspace() {
     await signOutFromFirebase();
   };
 
-  const activeNavItem: NavItem = (
-    currentView === 'new-session' || currentView === 'session-food'
-      ? 'sessions'
-      : currentView === 'new-booking'
-      ? 'bookings'
-      : currentView === 'food-menu'
-      ? 'settings'
-      : (currentView as NavItem)
-  );
-
   return (
-    <>
-      <MainLayout
-        currentView={activeNavItem}
-        onSelectView={navigateTo}
-        isOnline={systemStatus.isOnline}
-        socketConnected={systemStatus.socketConnected}
-        activeSessionsCount={sessions.length}
-        conflictsCount={conflictsCount}
-        onSignOut={handleSignOut}
-      >
-        <Suspense fallback={<div className="view-loading-shell" style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}><span>Loading…</span></div>}>
-          {currentView === 'dashboard' && (
-            <DashboardView
-              systemStatus={systemStatus}
-              onNavigate={navigateTo}
-              onOpenBooking={handleOpenBooking}
-            />
-          )}
-          {currentView === 'sessions' && (
-            <ActiveSessionsView
-              onNavigate={navigateTo}
-              onOpenBooking={handleOpenBooking}
-              onOpenFoodItems={(session) => navigateTo('session-food', session.id)}
-            />
-          )}
-          {currentView === 'session-food' && (
-            <SessionFoodView
-              sessionId={selectedSessionIdForFood}
-              sessions={sessions}
-              onBackToSessions={() => navigateTo('sessions')}
-              onSessionFoodSaved={() => refreshSessions()}
-              onSessionFinalized={() => refreshSessions()}
-            />
-          )}
-          {currentView === 'new-session' && (
-            <NewSessionView
-              onNavigate={navigateTo}
-              preselectedStationId={selectedStationForBooking}
-              onSessionCreated={handleSessionStarted}
-            />
-          )}
-          {currentView === 'operations' && (
-            <OperationsBoardView onNavigate={navigateTo} />
-          )}
-          {currentView === 'availability' && (
-            <AvailabilityPlanningView
-              onNavigate={(view, prefill) => {
-                if (prefill?.stationId) {
-                  setSelectedStationForBooking(prefill.stationId);
-                }
-                if (prefill) {
-                  setBookingPrefill(prefill);
-                }
-                navigateTo(view);
-              }}
-              onSelectSetupForBooking={(stId, dStr, sIso, dur, pCount) => {
-                setBookingPrefill({
-                  stationId: stId,
-                  dateStr: dStr,
-                  startIso: sIso,
-                  durationMinutes: dur,
-                  players: pCount,
-                });
-                navigateTo('new-booking');
-              }}
-            />
-          )}
-          {currentView === 'bookings' && (
-            <BookingsView onNavigate={navigateTo} />
-          )}
-          {currentView === 'new-booking' && (
-            <NewBookingView
-              onNavigate={(view) => {
-                if (view !== 'new-booking') {
-                  setBookingPrefill(null);
-                }
-                navigateTo(view);
-              }}
-              initialStationId={bookingPrefill?.stationId}
-              initialDate={bookingPrefill?.dateStr}
-              initialStartIso={bookingPrefill?.startIso}
-              initialDuration={bookingPrefill?.durationMinutes}
-              initialPlayers={bookingPrefill?.players}
-              initialSelectedSetups={bookingPrefill?.selectedSetups}
-              onBookingCreated={() => reloadSummary()}
-              onPrintBooking={(b) => printerService.printBookingTicket(b)}
-            />
-          )}
-          {currentView === 'conflicts' && (
-            <ConflictsView onNavigate={navigateTo} onOpenBookingModal={() => handleOpenBooking()} />
-          )}
-          {currentView === 'history' && (
-            <HistoryView onNavigate={navigateTo} />
-          )}
-          {currentView === 'pos-bills' && (
-            <PosBillsView onNavigate={navigateTo} />
-          )}
-          {currentView === 'display' && (
-            <DisplaySettingsView onNavigate={navigateTo} />
-          )}
-          {currentView === 'settings' && (
-            <SettingsView onNavigate={navigateTo} systemStatus={systemStatus} />
-          )}
-          {currentView === 'food-menu' && (
-            <FoodMenuManagementView
-              onBack={() => navigateTo('settings')}
-              onOpenPos={() => navigateTo('pos-bills')}
-            />
-          )}
-        </Suspense>
-      </MainLayout>
-
-    </>
+    <MainLayout
+      currentView={currentView}
+      onSelectView={(view) => navigateTo(view)}
+      isOnline={systemStatus.isOnline}
+      socketConnected={systemStatus.socketConnected}
+      activeSessionsCount={sessions.length}
+      conflictsCount={conflictsCount}
+      onSignOut={handleSignOut}
+      forceHideMobileNav={isPosFocusedFlow}
+    >
+      <Suspense fallback={<div className="view-loading-shell" style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#856A5F' }}><span>Loading…</span></div>}>
+        {currentView === 'dashboard' && (
+          <DashboardView
+            systemStatus={systemStatus}
+            onNavigate={navigateTo}
+            onOpenBooking={handleOpenBooking}
+          />
+        )}
+        {currentView === 'sessions' && (
+          <ActiveSessionsView
+            onNavigate={navigateTo}
+            onOpenBooking={handleOpenBooking}
+            onOpenFoodItems={(session) => navigateTo('session-food', session.id)}
+            onSelectSessionDetail={(id) => navigateTo('session-detail', id)}
+          />
+        )}
+        {currentView === 'session-detail' && (
+          <SessionDetailView
+            sessionId={selectedSessionId}
+            onBack={() => navigateTo('sessions')}
+            onOpenFoodItems={(session) => navigateTo('session-food', session.id)}
+            onStartSessionForStation={(stationId) => handleOpenBooking(stationId)}
+            onBookStation={(stationId) => {
+              setBookingPrefill({ stationId });
+              navigateTo('new-booking');
+            }}
+          />
+        )}
+        {currentView === 'session-food' && (
+          <SessionFoodView
+            sessionId={selectedSessionId}
+            sessions={sessions}
+            onBackToSessions={() => navigateTo('sessions')}
+            onSessionFoodSaved={() => refreshSessions()}
+            onSessionFinalized={() => refreshSessions()}
+          />
+        )}
+        {currentView === 'new-session' && (
+          <NewSessionView
+            onNavigate={navigateTo}
+            preselectedStationId={selectedStationForBooking}
+            onSessionCreated={handleSessionStarted}
+          />
+        )}
+        {currentView === 'operations' && (
+          <OperationsBoardView onNavigate={navigateTo} />
+        )}
+        {currentView === 'availability' && (
+          <AvailabilityPlanningView
+            onNavigate={(view, prefill) => {
+              if (prefill?.stationId) {
+                setSelectedStationForBooking(prefill.stationId);
+              }
+              if (prefill) {
+                setBookingPrefill(prefill);
+              }
+              navigateTo(view);
+            }}
+            onSelectSetupForBooking={(stId, dStr, sIso, dur, pCount) => {
+              setBookingPrefill({
+                stationId: stId,
+                dateStr: dStr,
+                startIso: sIso,
+                durationMinutes: dur,
+                players: pCount,
+              });
+              navigateTo('new-booking');
+            }}
+          />
+        )}
+        {currentView === 'bookings' && (
+          <BookingsView onNavigate={navigateTo} />
+        )}
+        {currentView === 'booking-detail' && (
+          <BookingDetailView bookingId={selectedBookingId} onNavigate={navigateTo} />
+        )}
+        {(currentView === 'new-booking' || currentView === 'booking-edit') && (
+          <NewBookingView
+            onNavigate={(view, entityId) => {
+              if (view !== 'new-booking') {
+                setBookingPrefill(null);
+              }
+              navigateTo(view, entityId);
+            }}
+            editBookingId={currentView === 'booking-edit' ? selectedBookingId : undefined}
+            initialStationId={currentView === 'new-booking' ? bookingPrefill?.stationId : undefined}
+            initialDate={currentView === 'new-booking' ? bookingPrefill?.dateStr : undefined}
+            initialStartIso={currentView === 'new-booking' ? bookingPrefill?.startIso : undefined}
+            initialDuration={currentView === 'new-booking' ? bookingPrefill?.durationMinutes : undefined}
+            initialPlayers={currentView === 'new-booking' ? bookingPrefill?.players : undefined}
+            initialSelectedSetups={currentView === 'new-booking' ? bookingPrefill?.selectedSetups : undefined}
+            onBookingCreated={() => reloadSummary()}
+            onPrintBooking={(b) => printerService.printBookingTicket(b)}
+          />
+        )}
+        {currentView === 'conflicts' && (
+          <ConflictsView onNavigate={navigateTo} onOpenBookingModal={() => handleOpenBooking()} />
+        )}
+        {currentView === 'history' && (
+          <HistoryView
+            onNavigate={navigateTo}
+            onSelectSession={(record) => setSelectedHistoryRecord(record)}
+          />
+        )}
+        {currentView === 'history-session-detail' && (
+          <HistorySessionDetailView
+            sessionId={selectedSessionId}
+            initialRecord={selectedHistoryRecord}
+            onNavigate={navigateTo}
+          />
+        )}
+        {currentView === 'history-food-orders' && (
+          <HistoryFoodOrdersView
+            onNavigate={navigateTo}
+            onSelectOrder={(order, record) => {
+              setSelectedFoodOrder(order);
+              if (record) setSelectedHistoryRecord(record);
+            }}
+          />
+        )}
+        {currentView === 'history-food-order-detail' && (
+          <HistoryFoodOrderDetailView
+            orderId={selectedHistoryOrderId}
+            initialOrder={selectedFoodOrder}
+            initialRecord={selectedHistoryRecord}
+            onNavigate={navigateTo}
+          />
+        )}
+        {currentView === 'analytics' && (
+          <AnalyticsView onNavigate={navigateTo} />
+        )}
+        {(currentView === 'pos-bills' ||
+          currentView === 'pos-new-sale' ||
+          currentView === 'pos-all-bills' ||
+          currentView === 'pos-bill-detail' ||
+          currentView === 'pos-food' ||
+          currentView === 'pos-cart' ||
+          currentView === 'pos-checkout' ||
+          currentView === 'pos-financials' ||
+          currentView === 'pos-financials-food' ||
+          currentView === 'pos-financials-setup' ||
+          currentView === 'pos-financials-exports') && (
+          <PosBillsView
+            activeRoute={currentView}
+            selectedBillId={selectedPosBillId}
+            onNavigate={navigateTo}
+            onFocusedFlowChange={setIsPosFocusedFlow}
+          />
+        )}
+        {(currentView === 'settings' || currentView === 'tools') && (
+          <SettingsView
+            onNavigate={navigateTo}
+            systemStatus={systemStatus}
+            onSignOut={handleSignOut}
+            conflictsCount={conflictsCount}
+          />
+        )}
+        {currentView === 'profile' && (
+          <ProfileView
+            onNavigate={navigateTo}
+            onSignOut={handleSignOut}
+            isOnline={systemStatus.isOnline}
+          />
+        )}
+        {currentView === 'profile-edit' && (
+          <ProfileEditView onNavigate={navigateTo} />
+        )}
+        {currentView === 'settings-notifications' && (
+          <NotificationsSettingsView onNavigate={navigateTo} />
+        )}
+        {currentView === 'settings-preferences' && (
+          <PreferencesSettingsView onNavigate={navigateTo} />
+        )}
+        {currentView === 'settings-security' && (
+          <SecuritySettingsView onNavigate={navigateTo} onSignOut={handleSignOut} />
+        )}
+        {currentView === 'settings-payments' && (
+          <PaymentMethodsView onNavigate={navigateTo} />
+        )}
+        {currentView === 'settings-add-card' && (
+          <AddCardView onNavigate={navigateTo} />
+        )}
+        {currentView === 'settings-setups' && (
+          <GamingSetupsManageView onNavigate={navigateTo} />
+        )}
+        {currentView === 'settings-devices' && (
+          <DeviceLinksSyncView onNavigate={navigateTo} systemStatus={systemStatus} />
+        )}
+        {currentView === 'settings-help' && (
+          <HelpSupportView onNavigate={navigateTo} />
+        )}
+        {currentView === 'settings-about' && (
+          <AboutRdView onNavigate={navigateTo} />
+        )}
+        {currentView === 'display' && (
+          <DisplaySettingsView onNavigate={navigateTo} />
+        )}
+        {currentView === 'settings-hardware' && (
+          <HardwareSettingsView onNavigate={navigateTo} />
+        )}
+        {currentView === 'food-menu' && (
+          <FoodMenuManagementView
+            onBack={() => navigateTo('settings')}
+            onOpenPos={() => navigateTo('pos-bills')}
+          />
+        )}
+      </Suspense>
+    </MainLayout>
   );
 }
-
-

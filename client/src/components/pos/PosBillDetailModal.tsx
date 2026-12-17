@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Edit3, Printer, Receipt, Trash2, User, X } from 'lucide-react';
+import { Download, Edit3, Eye, Printer, Receipt, Trash2, User, X } from 'lucide-react';
 import type { PosBill } from '@rd-dashboard/shared';
 import { fetchPosBillDetails } from '../../services/posApi.ts';
 import { printerService } from '../../services/printerService.ts';
 import { formatPosBillReceipt } from '../../utils/posReceiptFormatter.ts';
+import { buildDownloadablePosReceiptDocument } from '../../utils/posAllBillsModel.ts';
 import { formatIstReportDate } from '../../utils/posReportExporter.ts';
 import { formatDurationHumanFriendly } from '../../utils/timeFormat.ts';
 
@@ -49,6 +50,12 @@ export function PosBillDetailModal({
   const [detailError, setDetailError] = useState<string | null>(null);
   const [printMessage, setPrintMessage] = useState<string | null>(null);
   const [isPrinting, setIsPrinting] = useState(false);
+  const [showReceiptPreview, setShowReceiptPreview] = useState(false);
+
+  const formattedReceipt = useMemo(
+    () => (detailBill ? formatPosBillReceipt(detailBill, { isReprint: false }) : null),
+    [detailBill],
+  );
 
   useEffect(() => {
     setDetailBill(bill);
@@ -114,13 +121,32 @@ export function PosBillDetailModal({
         setPrintMessage(
           directErr
             ? `${directErr} Opened 58mm browser print dialog fallback.`
-            : `Opened 58mm browser print dialog (${isReprint ? '*** REPRINT ***' : 'Original'}).`,
+            : `Opened 58mm browser print dialog for ${detailBill.billNumber}.`,
         );
       }
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : 'Failed to print receipt.');
     } finally {
       setIsPrinting(false);
+    }
+  };
+
+  const handleDownload = () => {
+    if (!detailBill || !formattedReceipt) return;
+    try {
+      const htmlDoc = buildDownloadablePosReceiptDocument(detailBill, formattedReceipt.html);
+      const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `RD-Game-Zone-${detailBill.billNumber}.html`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setPrintMessage(`Downloaded 58mm receipt for ${detailBill.billNumber}.`);
+    } catch {
+      setDetailError('Unable to download receipt file on this browser.');
     }
   };
 
@@ -303,6 +329,16 @@ export function PosBillDetailModal({
             </div>
           )}
 
+          {showReceiptPreview && formattedReceipt && (
+            <div className="pos-bd-receipt-paper-wrap" style={{ borderRadius: '16px' }}>
+              <div
+                className="thermal-preview-paper pos-receipt-preview-paper"
+                data-testid="pos-modal-receipt-paper"
+                dangerouslySetInnerHTML={{ __html: formattedReceipt.html }}
+              />
+            </div>
+          )}
+
           <div className="apple-sheet-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
               <button
@@ -324,6 +360,22 @@ export function PosBillDetailModal({
             </div>
 
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary compact"
+                onClick={() => setShowReceiptPreview((prev) => !prev)}
+              >
+                <Eye size={14} />
+                <span>{showReceiptPreview ? 'Hide Receipt' : '58mm Preview'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary compact"
+                onClick={handleDownload}
+              >
+                <Download size={14} />
+                <span>Download</span>
+              </button>
               <button type="button" className="btn btn-secondary" onClick={onClose}>
                 Close
               </button>
@@ -345,7 +397,7 @@ export function PosBillDetailModal({
                 disabled={isPrinting}
               >
                 <Printer size={15} />
-                <span>{isPrinting ? 'Printing...' : 'Print *** REPRINT ***'}</span>
+                <span>{isPrinting ? 'Printing...' : 'Print Receipt'}</span>
               </button>
             </div>
           </div>

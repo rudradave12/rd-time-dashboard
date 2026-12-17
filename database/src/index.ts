@@ -88,6 +88,7 @@ export function seedPricingAndStations(db: Database.Database): void {
   const setupTypes = [
     { id: 'tv32_ps4', title: '32" TV • PS4', platform: 'PS4', display_size: '32"', allowed: [1] },
     { id: 'tv50_ps5', title: '50" TV • PS5', platform: 'PS5', display_size: '50"', allowed: [1, 2] },
+    { id: 'tv50_ps4', title: '50" TV • PS4', platform: 'PS4', display_size: '50"', allowed: [1, 2] },
     { id: 'tv65_ps5', title: '65" TV • PS5', platform: 'PS5', display_size: '65"', allowed: [1, 2, 3, 4] },
     { id: 'pc_reg', title: 'PC Arena • Regular', platform: 'PC', display_size: '27"', allowed: [1] },
     { id: 'pc_pro', title: 'PC Arena • Pro', platform: 'PC', display_size: '27"', allowed: [1] }
@@ -95,23 +96,25 @@ export function seedPricingAndStations(db: Database.Database): void {
 
   const pricingRules = [
     { id: 'pr_ps4_1p', setup_id: 'tv32_ps4', count: 1, rate: 100.0 },
-    { id: 'pr_ps5_50_1p', setup_id: 'tv50_ps5', count: 1, rate: 150.0 },
+    { id: 'pr_ps5_50_1p', setup_id: 'tv50_ps5', count: 1, rate: 130.0 },
     { id: 'pr_ps5_50_2p', setup_id: 'tv50_ps5', count: 2, rate: 220.0 },
-    { id: 'pr_ps5_65_1p', setup_id: 'tv65_ps5', count: 1, rate: 180.0 },
+    { id: 'pr_ps4_50_1p', setup_id: 'tv50_ps4', count: 1, rate: 120.0 },
+    { id: 'pr_ps4_50_2p', setup_id: 'tv50_ps4', count: 2, rate: 200.0 },
+    { id: 'pr_ps5_65_1p', setup_id: 'tv65_ps5', count: 1, rate: 200.0 },
     { id: 'pr_ps5_65_2p', setup_id: 'tv65_ps5', count: 2, rate: 250.0 },
     { id: 'pr_ps5_65_3p', setup_id: 'tv65_ps5', count: 3, rate: 300.0 },
     { id: 'pr_ps5_65_4p', setup_id: 'tv65_ps5', count: 4, rate: 400.0 },
     { id: 'pr_pc_reg_1p', setup_id: 'pc_reg', count: 1, rate: 100.0 },
-    { id: 'pr_pc_pro_1p', setup_id: 'pc_pro', count: 1, rate: 140.0 }
+    { id: 'pr_pc_pro_1p', setup_id: 'pc_pro', count: 1, rate: 130.0 }
   ];
 
   const physicalStations = [
     { id: '32-ps4-a', setup_type_id: 'tv32_ps4', name: '32 A PS4', label: 'A', type: 'CONSOLE', category: '32_ps4', tier: null, rate: 100.0 },
     { id: '32-ps4-b', setup_type_id: 'tv32_ps4', name: '32 B PS4', label: 'B', type: 'CONSOLE', category: '32_ps4', tier: null, rate: 100.0 },
     { id: '32-ps4-c', setup_type_id: 'tv32_ps4', name: '32 C PS4', label: 'C', type: 'CONSOLE', category: '32_ps4', tier: null, rate: 100.0 },
-    { id: '50-ps5-a', setup_type_id: 'tv50_ps5', name: '50 A PS5', label: 'A', type: 'CONSOLE', category: '50_ps5', tier: null, rate: 150.0 },
-    { id: '50-ps5-b', setup_type_id: 'tv50_ps5', name: '50 B PS5', label: 'B', type: 'CONSOLE', category: '50_ps5', tier: null, rate: 150.0 },
-    { id: '32-ps4-d', setup_type_id: 'tv50_ps5', name: '50 C PS5', label: 'C', type: 'CONSOLE', category: '50_ps5', tier: null, rate: 130.0 },
+    { id: '50-ps5-a', setup_type_id: 'tv50_ps5', name: '50 A PS5', label: 'A', type: 'CONSOLE', category: '50_ps5', tier: null, rate: 130.0 },
+    { id: '50-ps5-b', setup_type_id: 'tv50_ps5', name: '50 B PS5', label: 'B', type: 'CONSOLE', category: '50_ps5', tier: null, rate: 130.0 },
+    { id: '32-ps4-d', setup_type_id: 'tv50_ps4', name: '50 C PS4', label: 'C', type: 'CONSOLE', category: '50_ps4', tier: null, rate: 120.0 },
 
     { id: '65-ps5-a', setup_type_id: 'tv65_ps5', name: '65 A PS5', label: 'A', type: 'CONSOLE', category: '65_ps5', tier: null, rate: 180.0 },
     { id: '65-ps5-b', setup_type_id: 'tv65_ps5', name: '65 B PS5', label: 'B', type: 'CONSOLE', category: '65_ps5', tier: null, rate: 180.0 },
@@ -221,14 +224,17 @@ export function initDatabase(options: DatabaseOptions = {}): Database.Database {
     if (!bCols.includes('start_method')) dbInstance.prepare("ALTER TABLE bookings ADD COLUMN start_method TEXT DEFAULT 'MANUAL'").run();
     if (!bCols.includes('actual_start_time')) dbInstance.prepare("ALTER TABLE bookings ADD COLUMN actual_start_time TEXT").run();
 
-    // Enforce 32" PS4 1P capacity and clean station names on existing database
+    // Enforce 32" PS4 1P capacity, separate 50" PS4 (1 setup) vs 50" PS5 (2 setups), and clean station names
     dbInstance.prepare("UPDATE setup_types SET allowed_player_counts = '[1]' WHERE id = 'tv32_ps4'").run();
+    dbInstance.prepare("INSERT OR IGNORE INTO setup_types (id, title, platform, display_size, allowed_player_counts) VALUES ('tv50_ps4', '50\" TV • PS4', 'PS4', '50\"', '[1,2]')").run();
+    dbInstance.prepare("INSERT OR IGNORE INTO pricing_rules (id, setup_type_id, player_count, hourly_rate) VALUES ('pr_ps4_50_1p', 'tv50_ps4', 1, 120.0)").run();
+    dbInstance.prepare("INSERT OR IGNORE INTO pricing_rules (id, setup_type_id, player_count, hourly_rate) VALUES ('pr_ps4_50_2p', 'tv50_ps4', 2, 200.0)").run();
     dbInstance.prepare("DELETE FROM pricing_rules WHERE setup_type_id = 'tv32_ps4' AND player_count > 1").run();
     const nameUpdates = {
       '32-ps4-a': '32 A PS4',
       '32-ps4-b': '32 B PS4',
       '32-ps4-c': '32 C PS4',
-      '32-ps4-d': '50 C PS5',
+      '32-ps4-d': '50 C PS4',
       '50-ps5-a': '50 A PS5',
       '50-ps5-b': '50 B PS5',
       '65-ps5-a': '65 A PS5',
@@ -245,7 +251,7 @@ export function initDatabase(options: DatabaseOptions = {}): Database.Database {
     for (const [sId, sName] of Object.entries(nameUpdates)) {
       dbInstance.prepare('UPDATE stations SET name = ? WHERE id = ?').run(sName, sId);
     }
-    dbInstance.prepare("UPDATE stations SET setup_type_id = 'tv50_ps5', label = 'C', type = 'CONSOLE', category = '50_ps5', hourly_rate = 130.0 WHERE id = '32-ps4-d'").run();
+    dbInstance.prepare("UPDATE stations SET setup_type_id = 'tv50_ps4', label = 'C', type = 'CONSOLE', category = '50_ps4', hourly_rate = 120.0 WHERE id = '32-ps4-d'").run();
     dbInstance.prepare("UPDATE stations SET setup_type_id = 'pc_pro', tier = 'PRO' WHERE id IN ('pc-01', 'pc-02')").run();
     dbInstance.prepare("UPDATE stations SET setup_type_id = 'pc_reg', tier = 'REG' WHERE id IN ('pc-03', 'pc-04', 'pc-05', 'pc-06', 'pc-07', 'pc-08')").run();
   } catch (err: any) {

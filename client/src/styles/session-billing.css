@@ -571,3 +571,247 @@
     justify-content: center;
   }
 }
+
+/* ============================================================================
+   58mm Thermal Receipt Preview & Print Alignment (scoped strictly to paper)
+   ============================================================================ */
+.thermal-preview-container {
+  align-items: flex-start !important;
+  max-height: 460px;
+}
+
+.thermal-preview-paper,
+#thermal-printable-ticket {
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #000000;
+  background: #ffffff;
+  height: max-content;
+  flex-shrink: 0;
+  padding: 12px 10px 14px;
+}
+
+.thermal-preview-paper .center,
+#thermal-printable-ticket .center {
+  text-align: center;
+}
+
+.thermal-preview-paper .right,
+#thermal-printable-ticket .right {
+  text-align: right;
+}
+
+.thermal-preview-paper .bold,
+#thermal-printable-ticket .bold {
+  font-weight: 700;
+}
+
+.thermal-preview-paper .large,
+#thermal-printable-ticket .large {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.thermal-preview-paper .divider,
+#thermal-printable-ticket .divider {
+  border-bottom: 1px dashed #000000;
+  margin: 6px 0;
+}
+
+.thermal-preview-paper .double-divider,
+#thermal-printable-ticket .double-divider {
+  border-bottom: 2px solid #000000;
+  margin: 6px 0;
+}
+
+.thermal-preview-paper .row,
+#thermal-printable-ticket .row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  margin: 2px 0;
+}
+
+.thermal-preview-paper .subtext,
+#thermal-printable-ticket .subtext {
+  font-size: 9.5px;
+  color: #222222;
+}
+
+.thermal-preview-paper .table,
+#thermal-printable-ticket .table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 3px 0;
+  table-layout: fixed;
+}
+
+.thermal-preview-paper .table th,
+.thermal-preview-paper .table td,
+#thermal-printable-ticket .table th,
+#thermal-printable-ticket .table td {
+  text-align: left;
+  padding: 2px 0;
+  font-size: 10px;
+  vertical-align: top;
+  color: #000000 !important;
+  background: transparent !important;
+}
+
+.thermal-preview-paper .table th.num,
+.thermal-preview-paper .table td.num,
+#thermal-printable-ticket .table th.num,
+#thermal-printable-ticket .table td.num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.thermal-preview-paper .rcpt,
+#thermal-printable-ticket .rcpt {
+  width: 100%;
+  color: #000000;
+}
+
+.thermal-preview-paper .rcpt-brand,
+#thermal-printable-ticket .rcpt-brand {
+  padding-bottom: 2px;
+}
+
+.thermal-preview-paper .rcpt-logo-wrap,
+#thermal-printable-ticket .rcpt-logo-wrap {
+  margin-bottom: 4px;
+}
+
+.thermal-preview-paper .rcpt-logo,
+#thermal-printable-ticket .rcpt-logo {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  border-radius: 5px;
+  filter: grayscale(1) contrast(1.25);
+  display: inline-block;
+}
+
+.thermal-preview-paper .rcpt-brand-name,
+#thermal-printable-ticket .rcpt-brand-name {
+  font-size: 13.5px;
+  letter-spacing: 0.6px;
+  line-height: 1.2;
+}
+
+.thermal-preview-paper .rcpt-tagline,
+#thermal-printable-ticket .rcpt-tagline {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  margin-top: 2px;
+}
+
+.thermal-preview-paper .rcpt-doc-type,
+#thermal-printable-ticket .rcpt-doc-type {
+  font-size: 10.5px;
+  letter-spacing: 0.8px;
+  margin-top: 4px;
+}
+
+.thermal-preview-paper .rcpt-section,
+#thermal-printable-ticket .rcpt-section {
+  margin: 2px 0;
+}
+
+.thermal-preview-paper .rcpt-sec-title,
+#thermal-printable-ticket .rcpt-sec-title {
+  font-size: 9.5px;
+  letter-spacing: 0.6px;
+  margin-bottom: 3px;
+}
+
+.thermal-preview-paper .rcpt-kv,
+#thermal-printable-ticket .rcpt-kv {
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.thermal-preview-paper .rcpt-k,
+#thermal-printable-ticket .rcpt-k {
+  flex-shrink: 0;
+}
+
+.thermal-preview-paper .rcpt-v,
+#thermal-printable-ticket .rcpt-v {
+  text-align: right;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.thermal-preview-paper .rcpt-items-table thead th,
+#thermal-printable-ticket .rcpt-items-table thead th {
+  border-bottom: 1px dotted #000000;
+  padding-bottom: 3px;
+  font-size: 9.5px;
+}
+
+.thermal-preview-paper .rcpt-items-table .rcpt-col-item,
+#thermal-printable-ticket .rcpt-items-table .rcpt-col-item {
+  width: 58%;
+  padding-right: 4px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.thermal-preview-paper .rcpt-items-table .rcpt-col-qty,
+#thermal-printable-ticket .rcpt-items-table .rcpt-col-qty {
+  width: 14%;
+}
+
+.thermal-preview-paper .rcpt-items-table .rcpt-col-amt,
+#thermal-printable-ticket .rcpt-items-table .rcpt-col-amt {
+  width: 28%;
+}
+
+.thermal-preview-paper .rcpt-item-row td,
+#thermal-printable-ticket .rcpt-item-row td {
+  padding-top: 3px;
+  padding-bottom: 3px;
+  border-bottom: 1px dotted #777777;
+}
+
+.thermal-preview-paper .rcpt-item-row:last-child td,
+#thermal-printable-ticket .rcpt-item-row:last-child td {
+  border-bottom: none;
+}
+
+.thermal-preview-paper .rcpt-item-name,
+#thermal-printable-ticket .rcpt-item-name {
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.thermal-preview-paper .rcpt-item-sub,
+#thermal-printable-ticket .rcpt-item-sub {
+  font-size: 9px;
+  margin-top: 1px;
+}
+
+.thermal-preview-paper .rcpt-empty-note,
+#thermal-printable-ticket .rcpt-empty-note {
+  padding: 2px 0;
+}
+
+.thermal-preview-paper .rcpt-total,
+#thermal-printable-ticket .rcpt-total {
+  font-size: 12.5px;
+  padding: 2px 0;
+}
+
+.thermal-preview-paper .rcpt-footer,
+#thermal-printable-ticket .rcpt-footer {
+  margin-top: 5px;
+  font-size: 10.5px;
+  letter-spacing: 0.4px;
+}
+

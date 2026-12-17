@@ -23,7 +23,7 @@ interface HistoryFilterBarProps {
   onChange: (updated: Partial<HistoryFilterParams>) => void;
 }
 
-type StationCategoryKey = 'ALL' | '32_ps4' | '50_ps5' | '65_ps5' | 'pc';
+type StationCategoryKey = 'ALL' | '32_ps4' | '50_ps4' | '50_ps5' | '65_ps5' | 'pc';
 
 export function HistoryFilterBar({ params, onChange }: HistoryFilterBarProps) {
   const [stations, setStations] = useState<PhysicalStationInfo[]>([]);
@@ -384,6 +384,18 @@ export function HistoryFilterBar({ params, onChange }: HistoryFilterBarProps) {
                     <Tv size={13} />
                     <span>32&quot; PS4</span>
                     {selectedCategory === '32_ps4' && <Check size={13} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`history-segmented-chip ${selectedCategory === '50_ps4' ? 'is-selected' : ''}`}
+                    onClick={() => {
+                      setSelectedCategory('50_ps4');
+                      onChange({ stationId: 'ALL', page: 1 });
+                    }}
+                  >
+                    <Tv size={13} />
+                    <span>50&quot; PS4</span>
+                    {selectedCategory === '50_ps4' && <Check size={13} />}
                   </button>
                   <button
                     type="button"

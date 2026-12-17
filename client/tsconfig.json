@@ -33,5 +33,8 @@
   "include": [
     "src",
     "../shared/src"
+  ],
+  "exclude": [
+    "src/**/*.test.ts"
   ]
 }

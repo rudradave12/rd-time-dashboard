@@ -34,6 +34,14 @@ import {
   type PosCachedFinancialsEntry,
   type PosOfflineStorageAdapter,
 } from './posOfflineStore.ts';
+import { hydrateFoodItemWithMedia } from './foodMediaStore.ts';
+import {
+  normalizeFoodImageFit,
+  normalizeFoodImagePosition,
+  sanitizePersistentFoodImageUrl,
+} from '../utils/foodCatalogModel.ts';
+import { getIstDateIsoFromMs } from '../utils/posAllBillsModel.ts';
+import { migratePosPrintJobAfterSync } from '../utils/posPrintJobStore.ts';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -300,10 +308,18 @@ function normalizePosFoodCatalogItem(raw: unknown): PosFoodItem {
   const parsedPrice = rawPrice !== null && rawPrice !== undefined && rawPrice !== '' ? Number(rawPrice) : NaN;
   const priceInr = Number.isFinite(parsedPrice) && parsedPrice > 0 ? Math.trunc(parsedPrice) : null;
 
-  return {
+  return hydrateFoodItemWithMedia({
     id: String(rec.id ?? '').trim().toLowerCase(),
     code: String(rec.code ?? String(rec.id ?? '').toUpperCase()),
     name: String(rec.name ?? rec.display_name ?? ''),
+    description: typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim() : null,
+    imageUrl: sanitizePersistentFoodImageUrl(rec.imageUrl ?? rec.image_url),
+    imagePosition: rec.imagePosition ?? rec.image_position
+      ? normalizeFoodImagePosition(rec.imagePosition ?? rec.image_position)
+      : undefined,
+    imageFit: rec.imageFit ?? rec.image_fit
+      ? normalizeFoodImageFit(rec.imageFit ?? rec.image_fit)
+      : undefined,
     category: categoryId,
     categoryLabel: categoryName,
     categoryId,
@@ -314,7 +330,7 @@ function normalizePosFoodCatalogItem(raw: unknown): PosFoodItem {
     priceInr,
     sortOrder: Number.isFinite(Number(rec.sortOrder ?? rec.sort_order)) ? Math.trunc(Number(rec.sortOrder ?? rec.sort_order)) : 0,
     isActive: typeof rec.isActive === 'boolean' ? rec.isActive : true,
-  };
+  });
 }
 
 function normalizePosBillFoodItem(raw: unknown): PosBillFoodItem {
@@ -742,15 +758,164 @@ export function createPosApi(deps: PosApiDeps) {
     const nowIso = getNowIso();
 
     if (!deps.isOnline()) {
-      throw new PosApiError(
-        'Creating a paid POS bill requires an active server connection so the RD Bill ID and Cash/UPI records persist atomically.',
-        {
-          code: 'OFFLINE_PAYMENT_BLOCKED',
-          mutationId,
-          isNetworkError: true,
-          isUnresolved: true,
-        },
+      const requestedMode = input.payment.mode ?? 'FULL_UPI';
+      const requestedUpi = input.payment.upiAmountInr ?? 0;
+      const isCashOnlyOffline = requestedMode === 'FULL_CASH' && requestedUpi <= 0;
+
+      if (!isCashOnlyOffline) {
+        throw new PosApiError(
+          'UPI payments cannot be verified offline. Switch to Full Cash to save and print offline, or reconnect to verify UPI.',
+          {
+            code: 'OFFLINE_PAYMENT_BLOCKED',
+            mutationId,
+            isNetworkError: true,
+            isUnresolved: false,
+          },
+        );
+      }
+
+      const cachedMatrix = await deps.storage.readPricingMatrix();
+      const matrixSetups = cachedMatrix?.setups?.length
+        ? cachedMatrix.setups
+            .filter((s) => s.isActive)
+            .map((s) => ({
+              id: s.id,
+              code: s.setupCode,
+              name: s.displayName,
+              category: s.category,
+              categoryLabel: s.categoryLabel,
+              platform: s.platform,
+              maxPlayers: s.maxPlayers,
+              sortOrder: s.sortOrder,
+            }))
+        : [];
+      const matrixRules = (cachedMatrix?.rules ?? [])
+        .filter((r) => r.isActive)
+        .map((r) => ({
+          id: r.id,
+          category: r.category,
+          categoryLabel: r.categoryLabel,
+          playerCount: r.playerCount,
+          hourlyRateInr: r.hourlyRateInr,
+          extensionRate30mInr: r.extensionRateInr,
+          currency: 'INR' as const,
+        }));
+
+      const calculated = calculatePosBillPricing(
+        input.lines ?? [],
+        matrixRules,
+        matrixSetups,
+        input.foodLines ?? [],
+        cachedMatrix?.foodItems ?? foodCatalog,
       );
+
+      const nowMs = Date.parse(nowIso);
+      const businessDate = getIstDateIsoFromMs(Number.isFinite(nowMs) ? nowMs : Date.now());
+      const offlineBillId = `offline_${mutationId}`;
+      const suffix = mutationId.replace(/[^a-zA-Z0-9]/g, '').slice(-5).toUpperCase().padStart(5, '0');
+      const provisionalBillNumber = `OFF-${suffix}`;
+
+      const offlineBill: PosBill = {
+        id: offlineBillId,
+        billNumber: provisionalBillNumber,
+        businessDate,
+        customerName: input.customerName?.trim() || 'Walk-in Customer',
+        customerPhone: input.customerPhone?.trim() || null,
+        items: calculated.lines.map((line, idx) => ({
+          id: `${offlineBillId}_i_${idx + 1}`,
+          billId: offlineBillId,
+          setupId: line.setup.id,
+          setupCodeSnapshot: line.setup.code,
+          setupNameSnapshot: line.setup.name,
+          categorySnapshot: line.setup.category,
+          categoryLabelSnapshot: line.setup.categoryLabel,
+          platformSnapshot: line.setup.platform,
+          playerCount: line.playerCount,
+          initialHours: line.initialHours,
+          initialDurationMinutes: line.initialDurationMinutes,
+          extensionCount: line.extensionCount,
+          extensionDurationMinutes: line.extensionDurationMinutes,
+          totalDurationMinutes: line.totalDurationMinutes,
+          hourlyRateSnapshotInr: line.hourlyRateInr,
+          extensionRate30mSnapshotInr: line.extensionRate30mInr,
+          initialAmountInr: line.initialAmountInr,
+          extensionAmountInr: line.extensionAmountInr,
+          lineTotalInr: line.lineTotalInr,
+          pricingVersionSnapshot: cachedMatrix?.pricingVersion || POS_PRICING_VERSION,
+          createdAtIso: nowIso,
+        })),
+        foodItems: calculated.foodLines.map((line, idx) => ({
+          id: `${offlineBillId}_f_${idx + 1}`,
+          billId: offlineBillId,
+          foodItemId: line.foodItem.id,
+          foodNameSnapshot: line.foodItem.name,
+          categorySnapshot: line.foodItem.category,
+          categoryLabelSnapshot: line.foodItem.categoryName || line.foodItem.categoryLabel,
+          categoryIdSnapshot: line.foodItem.categoryId,
+          itemTypeSnapshot: line.foodItem.itemType,
+          quantity: line.quantity,
+          unitPriceSnapshotInr: line.unitPriceInr,
+          lineTotalInr: line.lineTotalInr,
+          sortOrder: idx + 1,
+          createdAtIso: nowIso,
+        })),
+        categorySubtotals: calculated.categorySubtotals,
+        foodCategorySubtotals: calculated.foodCategorySubtotals,
+        initialSubtotalInr: calculated.initialSubtotalInr,
+        extensionSubtotalInr: calculated.extensionSubtotalInr,
+        setupSubtotalInr: calculated.setupSubtotalInr,
+        foodSubtotalInr: calculated.foodSubtotalInr,
+        totalAmountInr: calculated.totalAmountInr,
+        paymentMode: 'FULL_CASH',
+        paymentStatus: 'PAID',
+        cashAmountInr: calculated.totalAmountInr,
+        upiAmountInr: 0,
+        totalReceivedInr: calculated.totalAmountInr,
+        payments: [
+          {
+            id: `${offlineBillId}_p_cash`,
+            billId: offlineBillId,
+            entryType: 'INITIAL',
+            method: 'CASH',
+            amountInr: calculated.totalAmountInr,
+            received: true,
+            referenceNote: input.payment.referenceNote?.trim() || null,
+            createdAtIso: nowIso,
+          },
+        ],
+        correctionCount: 0,
+        currency: 'INR',
+        pricingVersion: cachedMatrix?.pricingVersion || POS_PRICING_VERSION,
+        version: 1,
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso,
+        syncStatus: 'PENDING_SYNC',
+        offlineMutationId: mutationId,
+      };
+
+      const op: PosPendingOperation = {
+        mutationId,
+        operation: 'pos_create_bill',
+        billId: offlineBillId,
+        payload,
+        state: 'pending_offline_sync',
+        isFinancialPayment: true,
+        attempts: 0,
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso,
+      };
+
+      await deps.storage.upsertBill(offlineBill);
+      await deps.storage.upsertPendingOp(op);
+      await deps.storage.clearFinancialsCache();
+
+      return {
+        status: 'CONFIRMED',
+        bill: offlineBill,
+        mutationId,
+        syncStatus: 'PENDING_SYNC',
+        message: 'Saved offline locally (Cash). Will sync automatically when connection returns.',
+      };
     }
 
     try {
@@ -984,16 +1149,35 @@ export function createPosApi(deps: PosApiDeps) {
       await deps.storage.cacheBills(items);
       await deps.storage.setMetadata('lastSyncedAtIso', getNowIso());
       const pendingOps = await deps.storage.readPendingOps();
+      const cachedAllAfter = await deps.storage.readBills();
+      const pendingOfflineBills = cachedAllAfter.filter((b) => b.syncStatus === 'PENDING_SYNC');
+      const nowMsMerge = Date.parse(getNowIso());
+      const matchingPendingOffline = pendingOfflineBills.length > 0
+        ? filterCachedBills(
+            pendingOfflineBills,
+            filter,
+            Number.isFinite(nowMsMerge) ? nowMsMerge : Date.now(),
+          )
+        : [];
+      const mergedItems = matchingPendingOffline.length > 0
+        ? [...matchingPendingOffline, ...items.filter((b) => !matchingPendingOffline.some((p) => p.id === b.id))]
+        : items;
 
       return {
-        items,
-        totalCount,
+        items: mergedItems,
+        totalCount: totalCount + matchingPendingOffline.length,
         page,
         limit: Number(rec.limit ?? filter.limit ?? 20),
         totalPages: Math.max(1, Number(rec.totalPages ?? 1)),
-        summary: normalizePosSummary(asRecord(rec.summary), items),
+        summary: matchingPendingOffline.length > 0
+          ? normalizePosSummary({}, mergedItems)
+          : normalizePosSummary(asRecord(rec.summary), items),
         fromCache: false,
-        syncStatus: pendingOps.length > 0 ? 'UNRESOLVED_PENDING' : 'SYNCED',
+        syncStatus: pendingOps.some((o) => o.state === 'pending_offline_sync')
+          ? 'PENDING_SYNC'
+          : pendingOps.length > 0
+            ? 'UNRESOLVED_PENDING'
+            : 'SYNCED',
       };
     } catch (error) {
       if (error instanceof PosApiError && error.isNetworkError) {
@@ -1221,17 +1405,69 @@ export function createPosApi(deps: PosApiDeps) {
     }
     if (!deps.isOnline()) {
       const unresolvedPayments = pending.filter((op) => op.isFinancialPayment).length;
+      const hasOfflineQueued = pending.some((op) => op.state === 'pending_offline_sync');
       return {
         resolved: 0,
         remaining: pending.length,
         unresolvedPayments,
-        syncStatus: 'UNRESOLVED_PENDING',
+        syncStatus: hasOfflineQueued ? 'PENDING_SYNC' : 'UNRESOLVED_PENDING',
       };
     }
 
-    // Never auto-replay financial creation/correction mutations after a timeout without explicit staff confirmation.
+    let resolvedCount = 0;
+
     for (const op of pending) {
-      if (op.state !== 'manual_confirmation_required') {
+      if (op.state === 'pending_offline_sync' && op.operation === 'pos_create_bill') {
+        const nowIso = getNowIso();
+        try {
+          const raw = await callRpc<unknown>(
+            'rd_pos_create_bill',
+            {
+              p_payload: op.payload,
+              p_mutation_id: op.mutationId,
+              p_client_timestamp: op.createdAtIso || nowIso,
+            },
+            op.mutationId,
+          );
+          const rec = asRecord(raw);
+          const confirmedBill: PosBill = {
+            ...normalizePosBill(rec.bill),
+            syncStatus: 'SYNCED',
+          };
+          const offlineId = op.billId || `offline_${op.mutationId}`;
+          await deps.storage.deleteBill(offlineId);
+          await deps.storage.upsertBill(confirmedBill);
+          await deps.storage.removePendingOp(op.mutationId);
+          await deps.storage.clearFinancialsCache();
+          await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+          migratePosPrintJobAfterSync(
+            offlineId,
+            confirmedBill.id,
+            confirmedBill.billNumber,
+            op.mutationId,
+          );
+          resolvedCount += 1;
+        } catch (error) {
+          const isNet = error instanceof PosApiError && error.isNetworkError;
+          await deps.storage.upsertPendingOp({
+            ...op,
+            state: isNet ? 'pending_offline_sync' : 'failed',
+            attempts: op.attempts + 1,
+            lastError: error instanceof Error ? error.message : String(error),
+            updatedAtIso: nowIso,
+          });
+          if (!isNet && op.billId) {
+            const existingOffline = await deps.storage.readBill(op.billId);
+            if (existingOffline) {
+              await deps.storage.upsertBill({ ...existingOffline, syncStatus: 'SYNC_FAILED' });
+            }
+          }
+        }
+        continue;
+      }
+
+      // Never auto-replay uncertain mid-flight timeout mutations without explicit staff confirmation.
+      if (op.state !== 'manual_confirmation_required' && op.state !== 'failed') {
         await deps.storage.upsertPendingOp({
           ...op,
           state: 'manual_confirmation_required',
@@ -1241,11 +1477,16 @@ export function createPosApi(deps: PosApiDeps) {
     }
 
     const remainingOps = await deps.storage.readPendingOps();
+    const hasOfflineQueued = remainingOps.some((op) => op.state === 'pending_offline_sync');
     return {
-      resolved: 0,
+      resolved: resolvedCount,
       remaining: remainingOps.length,
       unresolvedPayments: remainingOps.filter((op) => op.isFinancialPayment).length,
-      syncStatus: remainingOps.length > 0 ? 'UNRESOLVED_PENDING' : 'SYNCED',
+      syncStatus: remainingOps.length === 0
+        ? 'SYNCED'
+        : hasOfflineQueued
+          ? 'PENDING_SYNC'
+          : 'UNRESOLVED_PENDING',
     };
   }
 
@@ -1281,7 +1522,14 @@ export function createPosApi(deps: PosApiDeps) {
         target.mutationId,
       );
       const rec = asRecord(raw);
-      const bill = normalizePosBill(rec.bill);
+      const bill: PosBill = {
+        ...normalizePosBill(rec.bill),
+        syncStatus: 'SYNCED',
+      };
+      if (target.billId && target.billId.startsWith('offline_')) {
+        await deps.storage.deleteBill(target.billId);
+        migratePosPrintJobAfterSync(target.billId, bill.id, bill.billNumber, target.mutationId);
+      }
       await deps.storage.upsertBill(bill);
       await deps.storage.clearFinancialsCache();
       await deps.storage.removePendingOp(target.mutationId);

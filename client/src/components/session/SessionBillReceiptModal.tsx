@@ -59,7 +59,7 @@ export function SessionBillReceiptModal({
   const actionLabel = isReprintAction ? 'REPRINT BILL' : 'PRINT BILL';
   const previewHtml = formatSessionBillHtml(activeBill, {
     isReprint: isReprintAction,
-    includeLogo: false,
+    includeLogo: true,
   });
 
   const handleManualPrint = async () => {

@@ -138,10 +138,17 @@ export interface PosFoodCategoryRecord {
   readonly updatedAtIso?: string;
 }
 
+export type FoodImageFocalPosition = 'center' | 'top' | 'bottom' | 'left' | 'right';
+export type FoodImageFitMode = 'cover' | 'contain';
+
 export interface PosFoodItem {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string | null;
+  readonly imageUrl?: string | null;
+  readonly imagePosition?: FoodImageFocalPosition;
+  readonly imageFit?: FoodImageFitMode;
   readonly category: PosFoodCategory;
   readonly categoryLabel: string;
   readonly categoryId: string;
@@ -153,6 +160,7 @@ export interface PosFoodItem {
   readonly priceInr: number | null;
   readonly sortOrder: number;
   readonly isActive?: boolean;
+  readonly stockQuantity?: number | null;
   readonly createdAtIso?: string;
   readonly updatedAtIso?: string;
 }
@@ -233,6 +241,10 @@ export interface PosBill {
   readonly createdAtIso: string;
   readonly updatedBy?: string;
   readonly updatedAtIso: string;
+  /** Client-side durable offline sync state (undefined or SYNCED for server-confirmed bills) */
+  readonly syncStatus?: 'SYNCED' | 'PENDING_SYNC' | 'SYNC_FAILED';
+  /** Original client mutation ID linking an offline bill to its idempotent sync operation */
+  readonly offlineMutationId?: string;
 }
 
 export interface PosBillCreateLineInput {
@@ -471,6 +483,10 @@ export interface ArchiveFoodCategoryInput {
 export interface SaveFoodItemInput {
   readonly id?: string;
   readonly name: string;
+  readonly description?: string | null;
+  readonly imageUrl?: string | null;
+  readonly imagePosition?: FoodImageFocalPosition;
+  readonly imageFit?: FoodImageFitMode;
   readonly categoryId: string;
   readonly itemType: PosFoodItemType;
   readonly priceInr: number | null;
@@ -497,6 +513,7 @@ export interface PosBillsListResponse {
 export type PosSyncStatus =
   | 'SYNCED'
   | 'OFFLINE_CACHED'
+  | 'PENDING_SYNC'
   | 'UNRESOLVED_PENDING'
   | 'RECONCILING';
 
@@ -506,6 +523,7 @@ export type PosPendingOperationKind =
   | 'pos_delete_bill';
 
 export type PosPendingOperationState =
+  | 'pending_offline_sync'
   | 'uncertain_reconciling'
   | 'manual_confirmation_required'
   | 'failed';

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Info,
   Minus,
   Plus,
   Printer,
@@ -13,6 +15,7 @@ import {
   Square,
   Trash2,
   Utensils,
+  X,
 } from 'lucide-react';
 import {
   getPublicSetupName,
@@ -46,7 +49,13 @@ import {
 } from '../../utils/sessionBilling.ts';
 import { formatHHMMSS } from '../../utils/timeFormat.js';
 import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
+import { FoodProductCard } from '../food/FoodProductCard.tsx';
+import {
+  hydrateFoodItemsWithMedia,
+  subscribeFoodCatalogChanged,
+} from '../../services/foodMediaStore.ts';
 import '../../styles/session-billing.css';
+import '../../styles/food-catalogue.css';
 
 export interface SessionFoodViewProps {
   sessionId: string;
@@ -110,6 +119,7 @@ export function SessionFoodView({
   const [pendingSaveMutation, setPendingSaveMutation] = useState<{ signature: string; mutationId: string } | null>(null);
   const [pendingFinalizeMutation, setPendingFinalizeMutation] = useState<{ signature: string; mutationId: string } | null>(null);
   const [finalizedOutcome, setFinalizedOutcome] = useState<{ bill: SessionBill; errorMessage?: string | null } | null>(null);
+  const [selectedDetailItem, setSelectedDetailItem] = useState<SessionFoodCatalogItem | null>(null);
 
   const session = liveMatch ?? fetchedSession;
 
@@ -126,17 +136,25 @@ export function SessionFoodView({
   const refreshLiveMenuOnly = useCallback(async () => {
     try {
       const menuRes = await fetchSessionFoodMenu();
-      setCatalog(menuRes);
+      setCatalog(hydrateFoodItemsWithMedia(menuRes));
       setMenuError(null);
     } catch (err: any) {
-      setMenuError(err?.message || 'Unable to load live food menu from Supabase.');
+      setMenuError(err?.message || 'Unable to load live food menu.');
     }
   }, []);
 
   useEffect(() => {
-    return subscribeBookingFoodCatalogChanges(() => {
+    const unsubServer = subscribeBookingFoodCatalogChanges(() => {
       void refreshLiveMenuOnly();
     });
+    const unsubMedia = subscribeFoodCatalogChanged(() => {
+      setCatalog((prev) => hydrateFoodItemsWithMedia(prev));
+      void refreshLiveMenuOnly();
+    });
+    return () => {
+      unsubServer();
+      unsubMedia();
+    };
   }, [refreshLiveMenuOnly]);
 
   const loadInitialSessionBilling = useCallback(async () => {
@@ -156,7 +174,7 @@ export function SessionFoodView({
       ]);
 
       if (menuResult.ok) {
-        setCatalog(menuResult.items);
+        setCatalog(hydrateFoodItemsWithMedia(menuResult.items));
       } else {
         setCatalog([]);
         setMenuError(menuResult.message);
@@ -962,84 +980,56 @@ export function SessionFoodView({
           ) : (
             <>
               {regularFilteredItems.length > 0 && (
-                <div className="session-food-grid">
+                <div className="rd-food-catalogue-grid">
                   {regularFilteredItems.map((item) => {
                     const sessionQty = quantities[item.id] ?? 0;
                     const consolidatedLine = consolidatedPreview.lines.find((l) => l.foodItemId === item.id);
                     const bookingQty = consolidatedLine?.bookingQuantity ?? 0;
-                    const isSelected = sessionQty > 0;
                     const hasPrice = item.priceInr !== null && item.priceInr > 0;
 
                     return (
-                      <article
+                      <FoodProductCard
                         key={item.id}
-                        data-session-food-id={item.id}
-                        className={`session-food-card ${isSelected || bookingQty > 0 ? 'is-selected' : ''}`}
-                      >
-                        <div className="session-food-card-head">
-                          <div>
-                            <div className="session-food-card-name">{item.name}</div>
-                            <div className="session-food-card-cat">{item.categoryName || item.categoryLabel}</div>
-                            {bookingQty > 0 && (
-                              <span className="session-source-chip">Advance Booking: {bookingQty}</span>
-                            )}
-                          </div>
-                          {hasPrice ? (
-                            <span className="session-food-card-price">₹{item.priceInr}</span>
-                          ) : (
-                            <span className="session-food-price-pending">Price not configured</span>
-                          )}
-                        </div>
-
-                        <div className="session-food-card-controls">
-                          {isSelected ? (
-                            <>
-                              <div className="session-food-qty-stepper">
-                                <button
-                                  type="button"
-                                  className="session-food-qty-btn"
-                                  disabled={loading || sessionClosed || saving || finalizing}
-                                  aria-label={`Decrease ${item.name} quantity`}
-                                  onClick={() => setItemQuantity(item.id, sessionQty - 1)}
-                                >
-                                  <Minus size={15} />
-                                </button>
-                                <span className="session-food-qty-num" aria-live="polite">{sessionQty}</span>
-                                <button
-                                  type="button"
-                                  className="session-food-qty-btn"
-                                  disabled={loading || sessionClosed || saving || finalizing || !hasPrice || sessionQty >= 999}
-                                  aria-label={`Increase ${item.name} quantity`}
-                                  onClick={() => setItemQuantity(item.id, sessionQty + 1)}
-                                >
-                                  <Plus size={15} />
-                                </button>
-                              </div>
-                              <button
-                                type="button"
-                                className="session-food-qty-btn"
-                                disabled={loading || sessionClosed || saving || finalizing}
-                                aria-label={`Remove ${item.name}`}
-                                onClick={() => setItemQuantity(item.id, 0)}
-                                title={`Remove ${item.name} from running session`}
-                              >
-                                <Trash2 size={15} />
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-secondary compact"
-                              style={{ width: '100%', minHeight: '40px' }}
-                              disabled={loading || sessionClosed || saving || finalizing || !hasPrice}
-                              onClick={() => setItemQuantity(item.id, 1)}
-                            >
-                              <Plus size={14} />
-                              <span>{hasPrice ? 'Add Item' : 'Ordering Disabled (Unpriced)'}</span>
-                            </button>
-                          )}
-                        </div>
-                      </article>
+                        item={{
+                          id: item.id,
+                          name: item.name,
+                          description: item.description,
+                          imageUrl: item.imageUrl,
+                          imagePosition: item.imagePosition,
+                          imageFit: item.imageFit,
+                          categoryName: item.categoryName || item.categoryLabel,
+                          itemType: item.itemType,
+                          priceInr: item.priceInr,
+                          isActive: item.isActive,
+                          stockQuantity: item.stockQuantity,
+                        }}
+                        quantity={sessionQty}
+                        disabled={loading || sessionClosed || saving || finalizing}
+                        canIncrement={hasPrice && sessionQty < 999}
+                        unavailableLabel={!hasPrice ? 'Unpriced' : undefined}
+                        priceFallbackLabel="Price not configured"
+                        badgeNote={bookingQty > 0 ? `Advance Booking: ${bookingQty}` : null}
+                        onAdd={() => setItemQuantity(item.id, 1)}
+                        onIncrement={() => setItemQuantity(item.id, sessionQty + 1)}
+                        onDecrement={() => setItemQuantity(item.id, sessionQty - 1)}
+                        onRemove={() => setItemQuantity(item.id, 0)}
+                        testIdAttr={`session-food-card-${item.id}`}
+                        actionSlotExtra={
+                          <button
+                            type="button"
+                            className="session-food-qty-btn"
+                            style={{ minWidth: '30px', minHeight: '30px' }}
+                            aria-label={`View details for ${item.name}`}
+                            title="Item details"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedDetailItem(item);
+                            }}
+                          >
+                            <Info size={14} />
+                          </button>
+                        }
+                      />
                     );
                   })}
                 </div>
@@ -1053,86 +1043,56 @@ export function SessionFoodView({
                       {addOnFilteredItems.length} add-on{addOnFilteredItems.length === 1 ? '' : 's'}
                     </span>
                   </div>
-                  <div className="session-food-grid">
+                  <div className="rd-food-catalogue-grid">
                     {addOnFilteredItems.map((item) => {
                       const sessionQty = quantities[item.id] ?? 0;
                       const consolidatedLine = consolidatedPreview.lines.find((l) => l.foodItemId === item.id);
                       const bookingQty = consolidatedLine?.bookingQuantity ?? 0;
-                      const isSelected = sessionQty > 0;
                       const hasPrice = item.priceInr !== null && item.priceInr > 0;
 
                       return (
-                        <article
+                        <FoodProductCard
                           key={item.id}
-                          data-session-food-id={item.id}
-                          className={`session-food-card is-addon ${isSelected || bookingQty > 0 ? 'is-selected' : ''}`}
-                        >
-                          <div className="session-food-card-head">
-                            <div>
-                              <div className="session-food-card-name">
-                                {item.name} <span className="pos-addon-badge">Add-on</span>
-                              </div>
-                              <div className="session-food-card-cat">{item.categoryName || item.categoryLabel}</div>
-                              {bookingQty > 0 && (
-                                <span className="session-source-chip">Advance Booking: {bookingQty}</span>
-                              )}
-                            </div>
-                            {hasPrice ? (
-                              <span className="session-food-card-price">₹{item.priceInr}</span>
-                            ) : (
-                              <span className="session-food-price-pending">Price not configured</span>
-                            )}
-                          </div>
-
-                          <div className="session-food-card-controls">
-                            {isSelected ? (
-                              <>
-                                <div className="session-food-qty-stepper">
-                                  <button
-                                    type="button"
-                                    className="session-food-qty-btn"
-                                    disabled={loading || sessionClosed || saving || finalizing}
-                                    aria-label={`Decrease ${item.name} quantity`}
-                                    onClick={() => setItemQuantity(item.id, sessionQty - 1)}
-                                  >
-                                    <Minus size={15} />
-                                  </button>
-                                  <span className="session-food-qty-num" aria-live="polite">{sessionQty}</span>
-                                  <button
-                                    type="button"
-                                    className="session-food-qty-btn"
-                                    disabled={loading || sessionClosed || saving || finalizing || !hasPrice || sessionQty >= 999}
-                                    aria-label={`Increase ${item.name} quantity`}
-                                    onClick={() => setItemQuantity(item.id, sessionQty + 1)}
-                                  >
-                                    <Plus size={15} />
-                                  </button>
-                                </div>
-                                <button
-                                  type="button"
-                                  className="session-food-qty-btn"
-                                  disabled={loading || sessionClosed || saving || finalizing}
-                                  aria-label={`Remove ${item.name}`}
-                                  onClick={() => setItemQuantity(item.id, 0)}
-                                  title={`Remove ${item.name}`}
-                                >
-                                  <Trash2 size={15} />
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn-secondary compact"
-                                style={{ width: '100%', minHeight: '40px' }}
-                                disabled={loading || sessionClosed || saving || finalizing || !hasPrice}
-                                onClick={() => setItemQuantity(item.id, 1)}
-                              >
-                                <Plus size={14} />
-                                <span>{hasPrice ? 'Add Extra' : 'Ordering Disabled (Unpriced)'}</span>
-                              </button>
-                            )}
-                          </div>
-                        </article>
+                          item={{
+                            id: item.id,
+                            name: item.name,
+                            description: item.description,
+                            imageUrl: item.imageUrl,
+                            imagePosition: item.imagePosition,
+                            imageFit: item.imageFit,
+                            categoryName: item.categoryName || item.categoryLabel,
+                            itemType: 'ADD_ON',
+                            priceInr: item.priceInr,
+                            isActive: item.isActive,
+                            stockQuantity: item.stockQuantity,
+                          }}
+                          quantity={sessionQty}
+                          disabled={loading || sessionClosed || saving || finalizing}
+                          canIncrement={hasPrice && sessionQty < 999}
+                          unavailableLabel={!hasPrice ? 'Unpriced' : undefined}
+                          priceFallbackLabel="Price not configured"
+                          badgeNote={bookingQty > 0 ? `Advance Booking: ${bookingQty}` : null}
+                          onAdd={() => setItemQuantity(item.id, 1)}
+                          onIncrement={() => setItemQuantity(item.id, sessionQty + 1)}
+                          onDecrement={() => setItemQuantity(item.id, sessionQty - 1)}
+                          onRemove={() => setItemQuantity(item.id, 0)}
+                          testIdAttr={`session-food-card-${item.id}`}
+                          actionSlotExtra={
+                            <button
+                              type="button"
+                              className="session-food-qty-btn"
+                              style={{ minWidth: '30px', minHeight: '30px' }}
+                              aria-label={`View details for ${item.name}`}
+                              title="Item details"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedDetailItem(item);
+                              }}
+                            >
+                              <Info size={14} />
+                            </button>
+                          }
+                        />
                       );
                     })}
                   </div>
@@ -1358,6 +1318,109 @@ export function SessionFoodView({
           </div>
         </aside>
       </div>
+
+      {selectedDetailItem && createPortal((() => {
+        const detailSessionQty = quantities[selectedDetailItem.id] ?? 0;
+        const detailConsolidated = consolidatedPreview.lines.find((l) => l.foodItemId === selectedDetailItem.id);
+        const detailBookingQty = detailConsolidated?.bookingQuantity ?? 0;
+        const detailTotalQty = detailBookingQty + detailSessionQty;
+        const detailHasPrice = selectedDetailItem.priceInr !== null && selectedDetailItem.priceInr > 0;
+        const detailSubtotal = detailHasPrice ? (selectedDetailItem.priceInr ?? 0) * detailTotalQty : null;
+
+        return (
+          <div
+            className="apple-sheet-backdrop"
+            data-scroll-lock-overlay="true"
+            onClick={() => setSelectedDetailItem(null)}
+          >
+            <div
+              className="apple-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="food-detail-modal-title"
+              style={{ maxWidth: '440px' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="apple-sheet-header">
+                <div>
+                  <span className="apple-sheet-eyebrow">
+                    {selectedDetailItem.itemType === 'ADD_ON' ? 'OPTIONAL ADD-ON' : 'FOOD MENU ITEM'}
+                  </span>
+                  <h2 id="food-detail-modal-title" className="apple-sheet-title">
+                    {selectedDetailItem.name}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  className="apple-close-btn"
+                  aria-label="Close food item details"
+                  onClick={() => setSelectedDetailItem(null)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="apple-sheet-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                  <div className="session-food-context-card">
+                    <span className="session-food-context-label">Category</span>
+                    <strong className="session-food-context-value" style={{ fontSize: '0.96rem' }}>
+                      {selectedDetailItem.categoryName || selectedDetailItem.categoryLabel}
+                    </strong>
+                  </div>
+                  <div className="session-food-context-card">
+                    <span className="session-food-context-label">Unit Price</span>
+                    <strong className="session-food-context-value" style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-cyan)' }}>
+                      {detailHasPrice ? `₹${selectedDetailItem.priceInr}` : 'Not set'}
+                    </strong>
+                  </div>
+                  <div className="session-food-context-card">
+                    <span className="session-food-context-label">Advance Booking Qty</span>
+                    <strong className="session-food-context-value" style={{ fontFamily: 'var(--font-mono)' }}>
+                      {detailBookingQty}
+                    </strong>
+                  </div>
+                  <div className="session-food-context-card">
+                    <span className="session-food-context-label">Running Session Qty</span>
+                    <strong className="session-food-context-value" style={{ fontFamily: 'var(--font-mono)' }}>
+                      {detailSessionQty}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="session-final-total-card">
+                  <div className="session-final-total-row is-grand">
+                    <span>Line Subtotal ({detailTotalQty} qty)</span>
+                    <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-emerald)' }}>
+                      {detailSubtotal !== null ? `₹${detailSubtotal}` : '—'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="apple-sheet-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ flex: 1 }}
+                    onClick={() => setSelectedDetailItem(null)}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-action-primary"
+                    style={{ flex: 2 }}
+                    disabled={loading || sessionClosed || saving || finalizing || !detailHasPrice || detailSessionQty >= 999}
+                    onClick={() => setItemQuantity(selectedDetailItem.id, detailSessionQty + 1)}
+                  >
+                    <Plus size={15} />
+                    <span>{detailHasPrice ? 'Add +1 to Session' : 'Unpriced Item'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })(), document.body)}
     </div>
   );
 }

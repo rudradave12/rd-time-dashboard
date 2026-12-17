@@ -12,7 +12,8 @@ export function ShopInventoryGrid({ stations, sessions, now, onSelectStation }: 
   // Categorize stations
   const categories = [
     { key: '32_ps4', title: '32" PS4', badge: '3 Stations' },
-    { key: '50_ps5', title: '50" PS5', badge: '3 Stations' },
+    { key: '50_ps5', title: '50" PS5', badge: '2 Stations' },
+    { key: '50_ps4', title: '50" PS4', badge: '1 Station' },
     { key: '65_ps5', title: '65" PS5', badge: '2 Stations' },
     { key: 'pc', title: 'PC Arena', badge: '8 Stations' },
   ];

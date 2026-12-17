@@ -1,4 +1,4 @@
-import { Banknote, CreditCard, Split } from 'lucide-react';
+import { AlertTriangle, Banknote, CreditCard, Split, WifiOff } from 'lucide-react';
 import type { PosPaymentMode } from '@rd-dashboard/shared';
 import {
   calculatePosPaymentSplit,
@@ -14,6 +14,8 @@ export interface ParsedPosPaymentState {
   readonly mode: PosPaymentMode;
   readonly cashAmountInr: number;
   readonly upiAmountInr: number;
+  readonly totalReceivedInr: number;
+  readonly outstandingInr: number;
   readonly isValid: boolean;
   readonly error: string | null;
 }
@@ -96,18 +98,23 @@ export function parsePaymentSplitState(
       mode,
       cashAmountInr: 0,
       upiAmountInr: 0,
+      totalReceivedInr: 0,
+      outstandingInr: 0,
       isValid: false,
-      error: 'Select at least one setup to calculate payment.',
+      error: 'Select at least one setup or food item to calculate payment.',
     };
   }
 
   if (mode === 'FULL_CASH' || mode === 'FULL_UPI') {
     try {
       const calc = calculatePosPaymentSplit(totalAmountInr, mode);
+      const totalReceivedInr = calc.cashAmountInr + calc.upiAmountInr;
       return {
         mode: calc.mode,
         cashAmountInr: calc.cashAmountInr,
         upiAmountInr: calc.upiAmountInr,
+        totalReceivedInr,
+        outstandingInr: Math.max(0, totalAmountInr - totalReceivedInr),
         isValid: calc.isValid,
         error: null,
       };
@@ -116,6 +123,8 @@ export function parsePaymentSplitState(
         mode,
         cashAmountInr: 0,
         upiAmountInr: 0,
+        totalReceivedInr: 0,
+        outstandingInr: totalAmountInr,
         isValid: false,
         error: err instanceof Error ? err.message : 'Invalid payment mode.',
       };
@@ -128,7 +137,9 @@ export function parsePaymentSplitState(
     return {
       mode,
       cashAmountInr: 0,
-      upiAmountInr: 0,
+      upiAmountInr: parsedUpi ?? 0,
+      totalReceivedInr: Math.max(0, parsedUpi ?? 0),
+      outstandingInr: Math.max(0, totalAmountInr - Math.max(0, parsedUpi ?? 0)),
       isValid: false,
       error: 'Cash amount must be a whole integer INR number.',
     };
@@ -138,17 +149,23 @@ export function parsePaymentSplitState(
       mode,
       cashAmountInr: parsedCash,
       upiAmountInr: 0,
+      totalReceivedInr: Math.max(0, parsedCash),
+      outstandingInr: Math.max(0, totalAmountInr - Math.max(0, parsedCash)),
       isValid: false,
       error: 'UPI amount must be a whole integer INR number.',
     };
   }
 
+  const totalReceivedInr = Math.max(0, parsedCash) + Math.max(0, parsedUpi);
+  const outstandingInr = Math.max(0, totalAmountInr - totalReceivedInr);
   const check = validatePosPaymentAmounts(totalAmountInr, parsedCash, parsedUpi);
   if (!check.valid) {
     return {
       mode,
       cashAmountInr: parsedCash,
       upiAmountInr: parsedUpi,
+      totalReceivedInr,
+      outstandingInr,
       isValid: false,
       error: check.error || 'Cash + UPI must equal the exact bill total.',
     };
@@ -158,6 +175,8 @@ export function parsePaymentSplitState(
     mode,
     cashAmountInr: parsedCash,
     upiAmountInr: parsedUpi,
+    totalReceivedInr,
+    outstandingInr: 0,
     isValid: true,
     error: null,
   };
@@ -170,6 +189,7 @@ export interface PosPaymentSplitPanelProps {
   readonly upiAmountStr: string;
   readonly referenceNote: string;
   readonly disabled?: boolean;
+  readonly isOffline?: boolean;
   readonly idPrefix?: string;
   readonly onChangeMode: (mode: PosPaymentMode) => void;
   readonly onChangeCash: (value: string) => void;
@@ -184,6 +204,7 @@ export function PosPaymentSplitPanel({
   upiAmountStr,
   referenceNote,
   disabled = false,
+  isOffline = false,
   idPrefix = 'pos-builder',
   onChangeMode,
   onChangeCash,
@@ -191,53 +212,71 @@ export function PosPaymentSplitPanel({
   onChangeReferenceNote,
 }: PosPaymentSplitPanelProps) {
   const parsedState = parsePaymentSplitState(totalAmountInr, mode, cashAmountStr, upiAmountStr);
+  const cashVal = Math.max(0, parsedState.cashAmountInr);
+  const upiVal = Math.max(0, parsedState.upiAmountInr);
+  const offlineBlocksUpi = isOffline && (mode === 'FULL_UPI' || upiVal > 0);
 
   return (
-    <div className="pos-payment-panel">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem', gap: '0.5rem', flexWrap: 'wrap' }}>
-        <span style={{ fontWeight: 800, color: 'var(--text-secondary)', letterSpacing: '0.06em' }}>
-          PAYMENT METHOD (PAID AT BILLING)
-        </span>
-        <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, color: 'var(--text-primary)' }}>
-          Total: ₹{totalAmountInr}
-        </span>
+    <div className="pos-payment-panel rd-pos-pay-panel-v2">
+      <div className="rd-pos-pay-panel-head">
+        <span className="rd-pos-pay-panel-kicker">PAYMENT METHOD</span>
+        <span className="rd-pos-pay-panel-total tabular-nums">Bill Total: ₹{totalAmountInr}</span>
       </div>
 
-      <div className="pos-payment-mode-tabs" role="radiogroup" aria-label="Payment method">
-        <button
-          type="button"
-          role="radio"
-          aria-checked={mode === 'FULL_UPI'}
-          disabled={disabled}
-          className={`btn compact ${mode === 'FULL_UPI' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => onChangeMode('FULL_UPI')}
-        >
-          <CreditCard size={14} />
-          <span>Full UPI</span>
-        </button>
+      <div className="rd-pos-pay-mode-grid" role="radiogroup" aria-label="Payment method">
         <button
           type="button"
           role="radio"
           aria-checked={mode === 'FULL_CASH'}
           disabled={disabled}
-          className={`btn compact ${mode === 'FULL_CASH' ? 'btn-primary' : 'btn-secondary'}`}
+          className={`rd-pos-pay-mode-btn ${mode === 'FULL_CASH' ? 'is-active' : ''}`}
           onClick={() => onChangeMode('FULL_CASH')}
+          data-testid="pos-pay-mode-cash"
         >
-          <Banknote size={14} />
+          <Banknote size={16} />
           <span>Full Cash</span>
         </button>
+
+        <button
+          type="button"
+          role="radio"
+          aria-checked={mode === 'FULL_UPI'}
+          disabled={disabled}
+          className={`rd-pos-pay-mode-btn ${mode === 'FULL_UPI' ? 'is-active' : ''}`}
+          onClick={() => onChangeMode('FULL_UPI')}
+          data-testid="pos-pay-mode-upi"
+        >
+          <CreditCard size={16} />
+          <span>Full UPI</span>
+        </button>
+
         <button
           type="button"
           role="radio"
           aria-checked={mode === 'PARTIAL_CASH_UPI'}
           disabled={disabled}
-          className={`btn compact ${mode === 'PARTIAL_CASH_UPI' ? 'btn-primary' : 'btn-secondary'}`}
+          className={`rd-pos-pay-mode-btn ${mode === 'PARTIAL_CASH_UPI' ? 'is-active' : ''}`}
           onClick={() => onChangeMode('PARTIAL_CASH_UPI')}
+          data-testid="pos-pay-mode-split"
         >
-          <Split size={14} />
+          <Split size={16} />
           <span>Cash + UPI</span>
         </button>
       </div>
+
+      {isOffline && (
+        <div
+          className={`rd-pos-offline-pay-note ${offlineBlocksUpi ? 'is-warn' : 'is-info'}`}
+          role="status"
+        >
+          {offlineBlocksUpi ? <AlertTriangle size={15} /> : <WifiOff size={15} />}
+          <span>
+            {offlineBlocksUpi
+              ? 'Offline mode: UPI cannot be verified without internet. Switch to Full Cash to save & print now, or reconnect for UPI.'
+              : 'Offline mode: Full Cash bill will be saved locally with Pending Sync and synced automatically once back online.'}
+          </span>
+        </div>
+      )}
 
       {mode === 'PARTIAL_CASH_UPI' && (
         <div className="booking-grid-2">
@@ -278,24 +317,28 @@ export function PosPaymentSplitPanel({
         </div>
       )}
 
-      <div className="pos-payment-split-preview">
-        <div>
-          <span style={{ display: 'block', fontSize: '0.67rem', color: 'var(--text-muted)' }}>CASH COLLECTED</span>
-          <strong style={{ color: 'var(--accent-emerald)' }}>
-            ₹{parsedState.isValid ? parsedState.cashAmountInr : Math.max(0, parsedState.cashAmountInr)}
-          </strong>
+      <div className="rd-pos-pay-breakdown-grid">
+        <div className="rd-pos-pay-metric is-cash">
+          <span>Cash Received</span>
+          <strong className="tabular-nums">₹{cashVal}</strong>
         </div>
-        <div>
-          <span style={{ display: 'block', fontSize: '0.67rem', color: 'var(--text-muted)' }}>UPI COLLECTED</span>
-          <strong style={{ color: 'var(--accent-cyan)' }}>
-            ₹{parsedState.isValid ? parsedState.upiAmountInr : Math.max(0, parsedState.upiAmountInr)}
-          </strong>
+        <div className="rd-pos-pay-metric is-upi">
+          <span>UPI Received</span>
+          <strong className="tabular-nums">₹{upiVal}</strong>
+        </div>
+        <div className="rd-pos-pay-metric is-total">
+          <span>Total Received</span>
+          <strong className="tabular-nums">₹{parsedState.totalReceivedInr}</strong>
+        </div>
+        <div className={`rd-pos-pay-metric ${parsedState.outstandingInr > 0 ? 'is-outstanding' : 'is-settled'}`}>
+          <span>Outstanding</span>
+          <strong className="tabular-nums">₹{parsedState.outstandingInr}</strong>
         </div>
       </div>
 
       <div className="booking-field-group" style={{ marginBottom: 0 }}>
         <label className="booking-field-label" htmlFor={`${idPrefix}-pay-note`}>
-          Payment Reference Note (Optional)
+          Reference Note (Optional)
         </label>
         <input
           id={`${idPrefix}-pay-note`}
@@ -304,7 +347,7 @@ export function PosPaymentSplitPanel({
           className="apple-input"
           value={referenceNote}
           onChange={(e) => onChangeReferenceNote(e.target.value)}
-          placeholder="UPI txn reference or counter note"
+          placeholder="UPI reference or counter note"
           maxLength={80}
         />
       </div>

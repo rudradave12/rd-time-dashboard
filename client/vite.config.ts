@@ -7,9 +7,11 @@ export default defineConfig({
   envDir: path.resolve(__dirname, '..'),
   plugins: [react()],
   server: {
-    port: 5173,
+    port: 3000,
     strictPort: true,
     host: '0.0.0.0',
+    allowedHosts: true,
+    hmr: process.env.DISABLE_HMR !== 'true',
   },
   resolve: {
     alias: {

@@ -1,1206 +1,1522 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Calendar,
-  Zap,
-  ArrowLeft,
-  Check,
   AlertCircle,
-  Plus,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Gamepad2,
   Minus,
+  Phone,
+  Plus,
   Printer,
+  User,
+  Users,
+  UtensilsCrossed,
 } from 'lucide-react';
 import {
-  BookingRecord,
+  GamingSetupIcon,
+  resolveGamingPlatformKind,
+} from '../gaming/GamingPlatformIcons.tsx';
+import { useLiveGamingRates } from '../../services/gamingRatesStore.ts';
+import {
+  DURATION_OPTIONS,
+  INITIAL_STATIONS,
+  getPublicSetupName,
   type BookingFoodItemId,
-  type BookingFoodMenuItem,
   type BookingFoodSelection,
   type BookingPaymentStatus,
+  type BookingRecord,
+  type GameSession,
+  type PhysicalStationInfo,
 } from '@rd-dashboard/shared';
 import {
   createBookingBatchApi,
-  fetchBookingFoodCatalog,
-  subscribeBookingFoodCatalogChanges,
-  type BookingFoodCatalogCategory,
+  fetchActiveSessions,
+  fetchAllBookings,
+  fetchSetupsList,
+  updateBookingApi,
+  updateBookingGroupDetailsApi,
 } from '../../services/api.ts';
-import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
-import { useBookings } from '../../hooks/useBookings.ts';
-import { BookingFoodSelector } from '../booking/BookingFoodSelector.tsx';
-import { BookingPaymentFields } from '../booking/BookingPaymentFields.tsx';
+import {
+  SETUP_CAPACITY_REGISTRY,
+  SETUP_GROUPS,
+  type SetupCapacityRule,
+} from '../../utils/availabilityEngine.ts';
+import {
+  formatClockTime12,
+} from '../../utils/timeFormat.ts';
 import {
   formatBookingAmountDisplay,
   formatBookingPaymentStatusLabel,
+  normalizeBookingFoodSelections,
+  parseAndValidateBookingAmountInput,
   validateBookingFoodSelections,
   validateBookingPaymentInput,
 } from '../../utils/bookingEnhancements.ts';
 import {
-  SETUP_CAPACITY_REGISTRY,
-  SetupCapacityRule,
-  findNextAvailableSlot,
-  groupNextAvailableSlots,
-  NextAvailableSlotGroup,
-  checkSlotAvailability,
-  alignToNext5Minutes,
-  evaluateStationOperationalState,
-} from '../../utils/availabilityEngine.ts';
+  BOOKING_SETUP_CATEGORY_TABS,
+  buildBookingFoodSummary,
+  calculateSetupGamingChargeInr,
+  computeAutomaticTodayBookingSchedule,
+  findEarliestAvailableStartTodayForSetup,
+  formatInrAmount,
+  matchesBookingSetupCategory,
+  resolveBookingCustomerName,
+  resolveSetupHourlyRateInr,
+  type BookingSetupCategoryFilter,
+} from '../../utils/bookingsModel.ts';
 import {
-  formatClockTime12,
-  formatDurationHumanFriendly,
-  isShopClosed,
-} from '../../utils/timeFormat.ts';
-import { TimePicker12H, getDefaultOperationalTime } from '../common/TimePicker12H.tsx';
+  useBookingFoodCatalogWithPrices,
+  type PreviewFoodCatalogData,
+} from '../../hooks/useBookingFoodCatalogWithPrices.ts';
+import { BookingFoodPicker } from '../booking/BookingFoodPicker.tsx';
 import { printerService } from '../../services/printerService.ts';
 
-export type AdvanceBookingMode = 'ADVANCED' | 'AVAILABILITY';
+export interface NewBookingPreviewData {
+  readonly bookings: readonly BookingRecord[];
+  readonly sessions: readonly GameSession[];
+  readonly stations?: readonly PhysicalStationInfo[];
+  readonly foodCatalog?: PreviewFoodCatalogData;
+  readonly nowMs?: number;
+  readonly onPreviewCreateBooking?: (created: BookingRecord[]) => void;
+  readonly onPreviewUpdateBooking?: (updated: BookingRecord[]) => void;
+}
 
 export interface NewBookingViewProps {
-  onNavigate: (view: string, prefill?: any) => void;
-  onPrintBooking?: (booking: BookingRecord | BookingRecord[]) => void;
-  onBookingCreated?: (booking: BookingRecord) => void;
+  onNavigate?: (view: string, entityId?: string) => void;
   initialStationId?: string;
   initialDate?: string;
   initialStartIso?: string;
   initialDuration?: number;
   initialPlayers?: number;
   initialSelectedSetups?: Record<string, number>;
+  editBookingId?: string;
+  onBookingCreated?: () => void;
+  onPrintBooking?: (booking: BookingRecord) => void;
+  previewData?: NewBookingPreviewData;
 }
 
-const DURATION_PRESETS = [
-  { minutes: 60, label: '1 HOUR' },
-  { minutes: 120, label: '2 HOURS' },
-  { minutes: 180, label: '3 HOURS' },
-  { minutes: 240, label: '4 HOURS' },
-  { minutes: 300, label: '5 HOURS' },
-];
+/** Strictly TWO stages: Step 1 (Setups & Food) -> Step 2 (Bill Summary & Confirm). */
+type BookingStage = 'SELECT' | 'SUMMARY';
 
-const CATEGORY_TABS: Array<{ id: 'ALL' | '50_ps5' | '65_ps5' | '32_ps4' | 'pc'; label: string }> = [
-  { id: 'ALL', label: 'ALL SETUPS' },
-  { id: '50_ps5', label: '50" PS5' },
-  { id: '65_ps5', label: '65" PS5' },
-  { id: '32_ps4', label: '32" PS4' },
-  { id: 'pc', label: 'PC GAMING' },
-];
+const ALLOWED_DURATIONS = DURATION_OPTIONS.filter((opt) => opt.minutes >= 60 && opt.minutes <= 300);
 
 export const NewBookingView: React.FC<NewBookingViewProps> = ({
   onNavigate,
-  onBookingCreated,
   initialStationId,
-  initialStartIso,
   initialDuration,
+  initialPlayers,
   initialSelectedSetups,
+  editBookingId,
+  onBookingCreated,
+  onPrintBooking,
+  previewData,
 }) => {
-  // Mode selection: ADVANCED (specific time & date) vs AVAILABILITY (next available slot)
-  const [mode, setMode] = useState<AdvanceBookingMode>('ADVANCED');
+  const isEditMode = Boolean(editBookingId);
+  const liveGamingRates = useLiveGamingRates();
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => previewData?.nowMs ?? Date.now());
+  const nowMs = previewData?.nowMs ?? liveNowMs;
 
-  // Live session and booking hooks with auto-clock tick
-  const { sessions, refreshSessions, now } = useLiveSessions({ enableClockTick: true });
-  const { upcomingBookings: bookings, refreshBookings } = useBookings();
-
-  // Customer details
-  const [customerName, setCustomerName] = useState<string>('Customer');
+  const [stage, setStage] = useState<BookingStage>('SELECT');
+  const [setupCategoryFilter, setSetupCategoryFilter] = useState<BookingSetupCategoryFilter>('ALL');
+  const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
-
-  // Advanced Booking Food Selection & Manual Payment Status
-  const [foodItems, setFoodItems] = useState<BookingFoodSelection[]>([]);
-  const [bookingFoodMenu, setBookingFoodMenu] = useState<Array<BookingFoodMenuItem & { priceConfigured: boolean }>>([]);
-  const [bookingFoodCategories, setBookingFoodCategories] = useState<BookingFoodCatalogCategory[]>([]);
-  const [configuredFoodIds, setConfiguredFoodIds] = useState<ReadonlySet<BookingFoodItemId>>(
-    () => new Set<BookingFoodItemId>(),
-  );
-  const [loadingFoodAvailability, setLoadingFoodAvailability] = useState<boolean>(true);
-  const [foodCatalogError, setFoodCatalogError] = useState<string | null>(null);
-  const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus | null>(null);
-  const [paymentAmountInput, setPaymentAmountInput] = useState<string>('');
-
-  const loadBookingFoodMenu = React.useCallback(async () => {
-    setLoadingFoodAvailability(true);
-    setFoodCatalogError(null);
-    try {
-      const catalog = await fetchBookingFoodCatalog();
-      setBookingFoodCategories(catalog.categories);
-      setBookingFoodMenu(catalog.items);
-      setConfiguredFoodIds(
-        new Set(
-          catalog.items
-            .filter((item) => item.priceConfigured)
-            .map((item) => item.id),
-        ),
-      );
-    } catch (err: any) {
-      setBookingFoodCategories([]);
-      setBookingFoodMenu([]);
-      setConfiguredFoodIds(new Set());
-      setFoodCatalogError(err?.message || 'Unable to load food menu.');
-    } finally {
-      setLoadingFoodAvailability(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadBookingFoodMenu();
-    return subscribeBookingFoodCatalogChanges(() => {
-      void loadBookingFoodMenu();
-    });
-  }, [loadBookingFoodMenu]);
-
-  // Duration in minutes (1h to 5h in 30m steps, default 60 min)
-  const [durationMinutes, setDurationMinutes] = useState<number>(() => {
-    if (initialDuration && initialDuration >= 60 && initialDuration <= 300) {
-      return initialDuration;
-    }
-    return 60;
-  });
-
-  // Category filter for Availability Booking
-  const [categoryFilter, setCategoryFilter] = useState<'ALL' | '50_ps5' | '65_ps5' | '32_ps4' | 'pc'>('ALL');
-
-  // Setup allocations: stationId -> allocated player count
+  const [durationMinutes, setDurationMinutes] = useState<number>(initialDuration || 60);
   const [selectedSetups, setSelectedSetups] = useState<Record<string, number>>(() => {
     if (initialSelectedSetups && Object.keys(initialSelectedSetups).length > 0) {
-      return initialSelectedSetups;
+      return { ...initialSelectedSetups };
     }
-    if (initialStationId && SETUP_CAPACITY_REGISTRY[initialStationId]) {
-      return { [initialStationId]: 1 };
+    if (initialStationId) {
+      return { [initialStationId]: initialPlayers || 1 };
     }
     return {};
   });
-
-  // Time state for ADVANCED booking (10:00 AM – 11:30 PM IST)
-  const [timeState, setTimeState] = useState(() => {
-    if (initialStartIso) {
-      const d = new Date(initialStartIso);
-      const h24 = d.getHours();
-      return {
-        hour12: h24 % 12 || 12,
-        minute: d.getMinutes(),
-        amPm: (h24 >= 12 ? 'PM' : 'AM') as 'AM' | 'PM',
-        isPastClosing: false,
-      };
-    }
-    return getDefaultOperationalTime();
-  });
-
-  // Submitting, Error & Confirmation State
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [foodItems, setFoodItems] = useState<BookingFoodSelection[]>([]);
+  const [paymentStatus, setPaymentStatus] = useState<BookingPaymentStatus | null>('UNPAID');
+  const [amountInput, setAmountInput] = useState<string>('');
+  const [sessions, setSessions] = useState<GameSession[]>(() =>
+    previewData ? [...previewData.sessions] : [],
+  );
+  const [bookings, setBookings] = useState<BookingRecord[]>(() =>
+    previewData ? [...previewData.bookings] : [],
+  );
+  const [stations, setStations] = useState<PhysicalStationInfo[]>(() =>
+    previewData?.stations ? [...previewData.stations] : INITIAL_STATIONS,
+  );
+  const [loadingContext, setLoadingContext] = useState<boolean>(!previewData);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmedBookings, setConfirmedBookings] = useState<BookingRecord[] | null>(null);
+  const [editHydrated, setEditHydrated] = useState<boolean>(false);
 
-  const [confirmedBooking, setConfirmedBooking] = useState<{
-    tokenDisplay?: string;
-    setupSummary: string;
-    timingDisplay: string;
-    customerName: string;
-    totalPlayers: number;
-    foodItems: BookingFoodSelection[];
-    paymentStatus?: BookingPaymentStatus;
-    paidAmountInr?: number | null;
-    rawBooking: BookingRecord;
-    rawBookings: BookingRecord[];
-  } | null>(null);
+  const setupsSectionRef = useRef<HTMLElement | null>(null);
+  const foodSectionRef = useRef<HTMLElement | null>(null);
 
-  // Proposed Start Time for ADVANCED booking
-  const advancedStartMs = useMemo(() => {
-    const d = new Date(now);
-    let h24 = timeState.hour12 % 12;
-    if (timeState.amPm === 'PM') h24 += 12;
-    d.setHours(h24, timeState.minute, 0, 0);
-    return alignToNext5Minutes(d.getTime());
-  }, [timeState, now]);
+  const {
+    categories: foodCategories,
+    items: foodMenuItems,
+    loading: loadingFoodCatalog,
+    error: foodCatalogError,
+    reload: reloadFoodCatalog,
+    configuredFoodIds,
+    priceLookup,
+  } = useBookingFoodCatalogWithPrices(previewData?.foodCatalog);
 
-  const advancedEndMs = useMemo(() => {
-    return advancedStartMs + durationMinutes * 60_000;
-  }, [advancedStartMs, durationMinutes]);
+  // Keep live IST clock fresh every 30s so automatic today start time stays current
+  useEffect(() => {
+    if (previewData?.nowMs !== undefined) return;
+    const id = window.setInterval(() => setLiveNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [previewData?.nowMs]);
 
-  // Operational states for all 16 setups evaluated at proposed advanced time window
-  const advancedSetupStates = useMemo(() => {
-    return Object.values(SETUP_CAPACITY_REGISTRY).map((setup) => {
-      const state = evaluateStationOperationalState(
-        setup.id,
-        advancedStartMs,
+  useEffect(() => {
+    if (previewData) {
+      setSessions([...previewData.sessions]);
+      setBookings([...previewData.bookings]);
+      if (previewData.stations) setStations([...previewData.stations]);
+      setLoadingContext(false);
+      return;
+    }
+
+    let cancelled = false;
+    const loadContext = async () => {
+      setLoadingContext(true);
+      try {
+        const [liveSess, allBook, stationList] = await Promise.all([
+          fetchActiveSessions(),
+          fetchAllBookings('ALL'),
+          fetchSetupsList(),
+        ]);
+        if (cancelled) return;
+        setSessions(liveSess);
+        setBookings(allBook);
+        if (stationList.length > 0) setStations(stationList);
+      } catch (err: any) {
+        if (!cancelled) {
+          setErrorMessage(err?.message || 'Unable to load current schedule.');
+        }
+      } finally {
+        if (!cancelled) setLoadingContext(false);
+      }
+    };
+    void loadContext();
+    return () => {
+      cancelled = true;
+    };
+  }, [previewData]);
+
+  // Edit target booking + any linked group siblings
+  const editingPrimary = useMemo(
+    () => (editBookingId ? bookings.find((b) => b.id === editBookingId) || null : null),
+    [bookings, editBookingId],
+  );
+  const editingGroupBookings = useMemo(() => {
+    if (!editingPrimary) return [];
+    if (!editingPrimary.groupId) return [editingPrimary];
+    return bookings.filter(
+      (b) => b.groupId === editingPrimary.groupId && (b.status === 'SCHEDULED' || b.status === 'READY'),
+    );
+  }, [bookings, editingPrimary]);
+  const isGroupEdit = isEditMode && editingGroupBookings.length > 1;
+
+  useEffect(() => {
+    if (!isEditMode || !editingPrimary || editHydrated) return;
+    const savedName = typeof editingPrimary.customerName === 'string' ? editingPrimary.customerName.trim() : '';
+    setCustomerName(savedName);
+    setCustomerPhone(editingPrimary.customerPhone || '');
+    setDurationMinutes(editingPrimary.durationMinutes || 60);
+    const setupMap: Record<string, number> = {};
+    for (const item of editingGroupBookings) {
+      setupMap[item.stationId] = item.playerCount;
+    }
+    setSelectedSetups(setupMap);
+    setFoodItems(normalizeBookingFoodSelections(editingPrimary.foodItems));
+    setPaymentStatus(editingPrimary.paymentStatus === 'PAID' ? 'PAID' : 'UNPAID');
+    setAmountInput(
+      editingPrimary.paidAmountInr !== null && editingPrimary.paidAmountInr !== undefined
+        ? String(editingPrimary.paidAmountInr)
+        : '',
+    );
+    setEditHydrated(true);
+  }, [isEditMode, editingPrimary, editingGroupBookings, editHydrated]);
+
+  const initialLockedFoodQuantities = useMemo(() => {
+    const map = new Map<BookingFoodItemId, number>();
+    if (!editingPrimary) return map;
+    for (const item of normalizeBookingFoodSelections(editingPrimary.foodItems)) {
+      map.set(item.itemId.trim().toLowerCase(), item.quantity);
+    }
+    return map;
+  }, [editingPrimary]);
+
+  const resolvedCustomerName = useMemo(
+    () => resolveBookingCustomerName(customerName),
+    [customerName],
+  );
+  const resolvedPhoneDisplay = customerPhone.trim() || 'Not provided';
+
+  // Automatic Today-Only IST Schedule (recalculates automatically on setup or duration changes)
+  const autoSchedule = useMemo(
+    () =>
+      computeAutomaticTodayBookingSchedule({
+        selectedSetups,
         durationMinutes,
         sessions,
         bookings,
-        undefined,
-        now,
-        {
-          bookingMode: 'ADVANCED',
-        }
+        nowMs,
+        ignoreBookingId: editingPrimary?.id,
+        anchorStartIso: isEditMode ? editingPrimary?.scheduledStartTime : null,
+      }),
+    [selectedSetups, durationMinutes, sessions, bookings, nowMs, editingPrimary?.id, editingPrimary?.scheduledStartTime, isEditMode],
+  );
+
+  // Per-setup live availability today for Step 1 setup cards
+  const setupAvailabilityTodayMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        availableToday: boolean;
+        isImmediate: boolean;
+        statusLabel: string;
+        subNote?: string;
+        isMaintenance: boolean;
+      }
+    >();
+    const stationInfoById = new Map(stations.map((s) => [s.id, s]));
+
+    for (const rule of Object.values(SETUP_CAPACITY_REGISTRY)) {
+      const stationInfo = stationInfoById.get(rule.id);
+      if (stationInfo?.status === 'maintenance') {
+        map.set(rule.id, {
+          availableToday: false,
+          isImmediate: false,
+          statusLabel: 'Maintenance',
+          subNote: 'Setup offline for service',
+          isMaintenance: true,
+        });
+        continue;
+      }
+
+      const players = selectedSetups[rule.id] ?? 1;
+      const earliest = findEarliestAvailableStartTodayForSetup(
+        rule.id,
+        durationMinutes,
+        players,
+        sessions,
+        bookings,
+        nowMs,
+        editingPrimary?.id,
       );
-      return {
-        setup,
-        state,
-        isAvailable: state.isEligibleForRequestedWindow,
-      };
-    });
-  }, [now, sessions, bookings, durationMinutes, advancedStartMs]);
 
-  // Next Available Slot calculation for AVAILABILITY booking
-  const nextAvailableSearch = useMemo(() => {
-    return findNextAvailableSlot(
-      durationMinutes,
-      sessions,
-      bookings,
-      categoryFilter,
-      now,
-      1
-    );
-  }, [durationMinutes, sessions, bookings, categoryFilter, now]);
-
-  // All candidates aggregated into unique start-time groups
-  const slotGroups = useMemo(() => {
-    const candidates = [
-      ...(nextAvailableSearch.bestSlot ? [nextAvailableSearch.bestSlot] : []),
-      ...nextAvailableSearch.alternatives,
-    ];
-    return groupNextAvailableSlots(candidates);
-  }, [nextAvailableSearch]);
-
-  // Selected group in Availability mode (defaults to earliest/best group)
-  const [selectedSlotIndex, setSelectedSlotIndex] = useState<number>(0);
-  const activeSlotGroup: NextAvailableSlotGroup | undefined = slotGroups[selectedSlotIndex] || slotGroups[0];
-
-  // Derived setup selections
-  const selectedEntries = Object.entries(selectedSetups);
-  const totalSetupsSelected = selectedEntries.length;
-  const totalPlayersAllocated = selectedEntries.reduce((sum, [, p]) => sum + p, 0);
-
-  // Toggle setup selection
-  const handleToggleSetup = (setup: SetupCapacityRule) => {
-    setSelectedSetups((prev) => {
-      const next = { ...prev };
-      if (setup.id in next) {
-        delete next[setup.id];
+      if (!earliest) {
+        map.set(rule.id, {
+          availableToday: false,
+          isImmediate: false,
+          statusLabel: 'Full Today',
+          subNote: 'No free slot left before 11:30 PM',
+          isMaintenance: false,
+        });
+      } else if (earliest.isImmediate) {
+        map.set(rule.id, {
+          availableToday: true,
+          isImmediate: true,
+          statusLabel: 'Available Now',
+          isMaintenance: false,
+        });
       } else {
-        // Default to maxPlayers or 1 based on setup
-        next[setup.id] = setup.maxPlayers > 1 ? 2 : 1;
+        map.set(rule.id, {
+          availableToday: true,
+          isImmediate: false,
+          statusLabel: `Free ${formatClockTime12(new Date(earliest.startMs).toISOString())}`,
+          subNote: 'Auto-scheduled after current slot',
+          isMaintenance: false,
+        });
       }
-      return next;
-    });
-  };
-
-  // Adjust allocated player count for a selected setup
-  const handleAdjustPlayers = (setup: SetupCapacityRule, delta: number, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setSelectedSetups((prev) => {
-      const current = prev[setup.id] || 1;
-      const nextCount = Math.max(1, Math.min(setup.maxPlayers, current + delta));
-      return { ...prev, [setup.id]: nextCount };
-    });
-  };
-
-  // Select all available setups at current active slot group
-  const handleSelectAllInGroup = (group: NextAvailableSlotGroup) => {
-    const next: Record<string, number> = {};
-    for (const c of group.candidates) {
-      next[c.stationId] = c.maxPlayers > 1 ? 2 : 1;
     }
-    setSelectedSetups(next);
-  };
+    return map;
+  }, [stations, selectedSetups, durationMinutes, sessions, bookings, nowMs, editingPrimary?.id]);
 
-  // Target timestamps for the submission
-  const targetStartMs = mode === 'ADVANCED' ? advancedStartMs : (activeSlotGroup ? activeSlotGroup.startMs : now);
-  const targetEndMs = targetStartMs + durationMinutes * 60_000;
+  const selectedEntries = useMemo(
+    () =>
+      Object.entries(selectedSetups)
+        .map(([stationId, playerCount]) => ({
+          stationId,
+          playerCount,
+          rule: SETUP_CAPACITY_REGISTRY[stationId],
+          name: getPublicSetupName(stationId, SETUP_CAPACITY_REGISTRY[stationId]?.name || stationId),
+          chargeInr: calculateSetupGamingChargeInr(stationId, playerCount, durationMinutes, null, liveGamingRates),
+          hourlyRate: resolveSetupHourlyRateInr(stationId, playerCount, null, liveGamingRates),
+          availability: setupAvailabilityTodayMap.get(stationId),
+        }))
+        .filter((entry) => Boolean(entry.rule)),
+    [selectedSetups, durationMinutes, setupAvailabilityTodayMap, liveGamingRates],
+  );
 
-  // Submit booking creation
-  const handleConfirmBooking = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSubmitting) return;
-    setErrorMessage(null);
+  const totalPlayers = useMemo(
+    () => selectedEntries.reduce((sum, entry) => sum + entry.playerCount, 0),
+    [selectedEntries],
+  );
 
-    if (totalSetupsSelected === 0) {
-      setErrorMessage('Please select at least one physical setup.');
-      return;
-    }
+  const gamingSubtotalInr = useMemo(
+    () => selectedEntries.reduce((sum, entry) => sum + entry.chargeInr, 0),
+    [selectedEntries],
+  );
 
-    if (isShopClosed(targetStartMs)) {
-      setErrorMessage('Booking time is outside operating hours (10:00 AM – 11:30 PM IST).');
-      return;
-    }
+  const foodSummary = useMemo(
+    () => buildBookingFoodSummary(foodItems, priceLookup),
+    [foodItems, priceLookup],
+  );
 
-    let validatedFood: BookingFoodSelection[] = [];
-    let validatedPayment: { paymentStatus: BookingPaymentStatus; paidAmountInr: number | null } | null = null;
-    if (mode === 'ADVANCED') {
-      const foodValidation = validateBookingFoodSelections(foodItems, bookingFoodMenu);
-      if (!foodValidation.valid) {
-        setErrorMessage(foodValidation.error);
-        return;
-      }
-      const unconfigured = foodValidation.items.find((entry) => !configuredFoodIds.has(entry.itemId));
-      if (unconfigured) {
-        setErrorMessage(`Cannot select "${unconfigured.name}" because its price has not been configured yet.`);
-        return;
-      }
-      const paymentValidation = validateBookingPaymentInput({
-        paymentStatus,
-        amountInput: paymentAmountInput,
+  const amountValidation = useMemo(
+    () => parseAndValidateBookingAmountInput(amountInput),
+    [amountInput],
+  );
+
+  const advancePaidInr =
+    amountValidation.valid && amountValidation.amountInr !== null ? amountValidation.amountInr : 0;
+  const estimatedTotalInr = gamingSubtotalInr + foodSummary.pricedSubtotalInr;
+  const remainingBalanceInr = Math.max(0, estimatedTotalInr - advancePaidInr);
+
+  const visibleSetupGroups = useMemo(() => {
+    if (setupCategoryFilter === 'ALL') return SETUP_GROUPS;
+    if (setupCategoryFilter === 'pc_pro' || setupCategoryFilter === 'pc_reg') {
+      const pcGroup = SETUP_GROUPS.find((g) => g.category === 'pc');
+      if (!pcGroup) return [];
+      const filteredIds = pcGroup.setupIds.filter((id) => {
+        const rule = SETUP_CAPACITY_REGISTRY[id];
+        return rule ? matchesBookingSetupCategory(rule, setupCategoryFilter) : false;
       });
-      if (!paymentValidation.valid) {
-        setErrorMessage(paymentValidation.error);
-        return;
+      if (filteredIds.length === 0) return [];
+      return [
+        {
+          ...pcGroup,
+          title: setupCategoryFilter === 'pc_pro' ? 'Pro PC' : 'Regular PC',
+          setupIds: filteredIds,
+        },
+      ];
+    }
+    return SETUP_GROUPS.filter((g) => g.category === setupCategoryFilter);
+  }, [setupCategoryFilter]);
+
+  const setupCountsByCategory = useMemo(() => {
+    const allRules = Object.values(SETUP_CAPACITY_REGISTRY);
+    const counts: Record<string, number> = {};
+    for (const tab of BOOKING_SETUP_CATEGORY_TABS) {
+      counts[tab.id] = allRules.filter((rule) => matchesBookingSetupCategory(rule, tab.id)).length;
+    }
+    return counts;
+  }, []);
+
+  const toggleSetup = (rule: SetupCapacityRule) => {
+    if (isGroupEdit) return;
+    const avail = setupAvailabilityTodayMap.get(rule.id);
+    const alreadySelected = selectedSetups[rule.id] !== undefined;
+    if (!alreadySelected && avail && !avail.availableToday) return;
+
+    setErrorMessage(null);
+    setSelectedSetups((prev) => {
+      if (isEditMode) {
+        return { [rule.id]: Math.min(prev[rule.id] || editingPrimary?.playerCount || 1, rule.maxPlayers) };
       }
-      validatedFood = foodValidation.items;
-      validatedPayment = {
-        paymentStatus: paymentValidation.paymentStatus,
-        paidAmountInr: paymentValidation.paidAmountInr,
-      };
+      if (prev[rule.id] !== undefined) {
+        const next = { ...prev };
+        delete next[rule.id];
+        return next;
+      }
+      return { ...prev, [rule.id]: Math.min(2, rule.maxPlayers) };
+    });
+  };
+
+  const adjustSetupPlayers = (rule: SetupCapacityRule, delta: number) => {
+    if (isGroupEdit) return;
+    setSelectedSetups((prev) => {
+      const current = prev[rule.id] ?? 1;
+      const next = Math.max(1, Math.min(rule.maxPlayers, current + delta));
+      return { ...prev, [rule.id]: next };
+    });
+  };
+
+  const validateStep1 = (): string | null => {
+    if (selectedEntries.length === 0) {
+      return 'Please select at least one available gaming setup before continuing.';
+    }
+    if (!autoSchedule.valid) {
+      return (
+        autoSchedule.errorReason ||
+        'No valid booking time remains today within operating hours (10:00 AM – 11:30 PM IST).'
+      );
+    }
+    const foodVal = validateBookingFoodSelections(foodItems);
+    if (!foodVal.valid) {
+      return foodVal.error;
+    }
+    return null;
+  };
+
+  const goToSummaryStep = () => {
+    const issue = validateStep1();
+    if (issue) {
+      setErrorMessage(issue);
+      return;
+    }
+    setErrorMessage(null);
+    setStage('SUMMARY');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const returnToSelectStep = (scrollTarget?: 'SETUPS' | 'FOOD') => {
+    setErrorMessage(null);
+    setStage('SELECT');
+    window.setTimeout(() => {
+      if (scrollTarget === 'FOOD' && foodSectionRef.current) {
+        foodSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (scrollTarget === 'SETUPS' && setupsSectionRef.current) {
+        setupsSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }, 40);
+  };
+
+  const handleConfirmBooking = async () => {
+    if (submittingRef.current) return;
+
+    // Re-validate automatic today schedule, setups, food, and payment right before saving
+    const step1Issue = validateStep1();
+    if (step1Issue) {
+      setErrorMessage(step1Issue);
+      setStage('SELECT');
+      return;
     }
 
-    // Pre-validate slot availability for all selected setups
-    for (const [stId, pCount] of selectedEntries) {
-      const slot = checkSlotAvailability(stId, targetStartMs, targetEndMs, sessions, bookings, undefined, pCount);
-      if (!slot.available) {
-        const setupName = SETUP_CAPACITY_REGISTRY[stId]?.name || stId;
-        setErrorMessage(`${setupName} is no longer available at the chosen time. Please select another setup or time.`);
-        refreshSessions();
-        refreshBookings();
-        return;
-      }
+    const foodValidation = validateBookingFoodSelections(foodItems);
+    if (!foodValidation.valid) {
+      setErrorMessage(foodValidation.error);
+      setStage('SELECT');
+      return;
     }
 
-    setIsSubmitting(true);
+    const payValidation = validateBookingPaymentInput({ paymentStatus, amountInput });
+    if (!payValidation.valid) {
+      setErrorMessage(payValidation.error);
+      return;
+    }
+
+    const finalCustomerName = resolveBookingCustomerName(customerName);
+    const finalCustomerPhone = customerPhone.trim();
+
+    submittingRef.current = true;
+    setSubmitting(true);
     setErrorMessage(null);
 
     try {
-      const stationAllocations = selectedEntries.map(([stationId, playerCount]) => ({
-        stationId,
-        playerCount,
-        stationName: SETUP_CAPACITY_REGISTRY[stationId]?.name || stationId,
-      }));
+      if (previewData) {
+        const nowIso = new Date(nowMs).toISOString();
+        const groupId = selectedEntries.length > 1 ? `grp_preview_${nowMs}` : null;
+        if (isEditMode && editingPrimary) {
+          const updatedList: BookingRecord[] = editingGroupBookings.map((existing) => {
+            const firstAlloc = selectedEntries[0];
+            const st = !isGroupEdit && firstAlloc ? firstAlloc : null;
+            return {
+              ...existing,
+              customerName: finalCustomerName,
+              customerPhone: finalCustomerPhone || undefined,
+              stationId: st ? st.stationId : existing.stationId,
+              stationName: st ? st.name : existing.stationName,
+              playerCount: st ? st.playerCount : existing.playerCount,
+              scheduledDate: !isGroupEdit ? autoSchedule.todayDateStr : existing.scheduledDate,
+              scheduledStartTime: !isGroupEdit ? autoSchedule.startIso : existing.scheduledStartTime,
+              scheduledEndTime: !isGroupEdit ? autoSchedule.endIso : existing.scheduledEndTime,
+              durationMinutes: !isGroupEdit ? durationMinutes : existing.durationMinutes,
+              foodItems: foodValidation.items,
+              paymentStatus: payValidation.paymentStatus,
+              paidAmountInr: payValidation.paidAmountInr,
+              updatedAt: nowIso,
+            };
+          });
+          previewData.onPreviewUpdateBooking?.(updatedList);
+          setConfirmedBookings(updatedList);
+        } else {
+          const createdList: BookingRecord[] = selectedEntries.map((entry, idx) => {
+            const stInfo = stations.find((s) => s.id === entry.stationId);
+            return {
+              id: `preview-bk-${nowMs}-${idx + 1}`,
+              groupId,
+              groupName: groupId ? finalCustomerName : null,
+              stationId: entry.stationId,
+              stationName: entry.name,
+              stationLabel: stInfo?.label || entry.name,
+              setupTypeId:
+                entry.stationId === '32-ps4-d'
+                  ? 'tv50_ps4'
+                  : stInfo?.setupTypeId || 'tv50_ps5',
+              setupTitle: stInfo?.type || entry.rule.category,
+              platform: entry.rule.platform,
+              playerCount: entry.playerCount,
+              customerName: finalCustomerName,
+              customerPhone: finalCustomerPhone || undefined,
+              scheduledDate: autoSchedule.todayDateStr,
+              scheduledStartTime: autoSchedule.startIso,
+              scheduledEndTime: autoSchedule.endIso,
+              durationMinutes,
+              status: autoSchedule.isImmediate ? 'READY' : 'SCHEDULED',
+              tokenDisplay: `B-${String(bookings.length + 10 + idx).padStart(3, '0')}`,
+              foodItems: foodValidation.items,
+              paymentStatus: payValidation.paymentStatus,
+              paidAmountInr: payValidation.paidAmountInr,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+          });
+          previewData.onPreviewCreateBooking?.(createdList);
+          setConfirmedBookings(createdList);
+        }
+        onBookingCreated?.();
+        return;
+      }
 
-      const bookingDto = {
-        customerName: customerName.trim() || 'Customer',
-        customerPhone: customerPhone.trim(),
-        scheduledStartTime: new Date(targetStartMs).toISOString(),
-        durationMinutes,
-        stations: stationAllocations,
-        allowConflict: false,
-        ...(mode === 'ADVANCED' && validatedPayment
-          ? {
-              foodItems: validatedFood,
-              paymentStatus: validatedPayment.paymentStatus,
-              paidAmountInr: validatedPayment.paidAmountInr,
-            }
-          : {}),
-      };
+      if (isEditMode && editingPrimary) {
+        if (isGroupEdit) {
+          const updated = await updateBookingGroupDetailsApi(
+            editingGroupBookings.map((b) => b.id),
+            {
+              customerName: finalCustomerName,
+              customerPhone: finalCustomerPhone,
+              foodItems: foodValidation.items,
+              paymentStatus: payValidation.paymentStatus,
+              paidAmountInr: payValidation.paidAmountInr,
+            },
+          );
+          setConfirmedBookings(updated);
+        } else {
+          const alloc = selectedEntries[0];
+          const updated = await updateBookingApi(editingPrimary.id, {
+            customerName: finalCustomerName,
+            customerPhone: finalCustomerPhone,
+            stationId: alloc.stationId,
+            playerCount: alloc.playerCount,
+            scheduledStartTime: autoSchedule.startIso,
+            durationMinutes,
+            foodItems: foodValidation.items,
+            paymentStatus: payValidation.paymentStatus,
+            paidAmountInr: payValidation.paidAmountInr,
+          });
+          setConfirmedBookings([updated]);
+        }
+      } else {
+        const result = await createBookingBatchApi({
+          customerName: finalCustomerName,
+          customerPhone: finalCustomerPhone,
+          scheduledDate: autoSchedule.todayDateStr,
+          scheduledStartTime: autoSchedule.startIso,
+          durationMinutes,
+          stationId: selectedEntries[0].stationId,
+          setupTypeId:
+            selectedEntries[0].stationId === '32-ps4-d'
+              ? 'tv50_ps4'
+              : stations.find((s) => s.id === selectedEntries[0].stationId)?.setupTypeId || '',
+          playerCount: selectedEntries[0].playerCount,
+          stations: selectedEntries.map((entry) => ({
+            stationId: entry.stationId,
+            playerCount: entry.playerCount,
+          })),
+          foodItems: foodValidation.items,
+          paymentStatus: payValidation.paymentStatus,
+          paidAmountInr: payValidation.paidAmountInr,
+        });
+        setConfirmedBookings(result.bookings);
+      }
 
-      const batch = await createBookingBatchApi(bookingDto as any);
-      const result = batch.primary;
-      refreshBookings();
-      if (onBookingCreated) onBookingCreated(result);
-
-      // Create readable setup summary
-      const firstSetupName = SETUP_CAPACITY_REGISTRY[selectedEntries[0][0]]?.name || selectedEntries[0][0];
-      const setupSummary = totalSetupsSelected > 1
-        ? `${firstSetupName} + ${totalSetupsSelected - 1} more (${totalPlayersAllocated} Players)`
-        : `${firstSetupName} (${totalPlayersAllocated} Players)`;
-
-      setConfirmedBooking({
-        tokenDisplay: result.tokenDisplay,
-        setupSummary,
-        timingDisplay: `${formatClockTime12(targetStartMs)} → ${formatClockTime12(targetEndMs)} (${formatDurationHumanFriendly(durationMinutes)})`,
-        customerName: customerName.trim() || 'Customer',
-        totalPlayers: totalPlayersAllocated,
-        foodItems: mode === 'ADVANCED' ? validatedFood : [],
-        paymentStatus: mode === 'ADVANCED' ? result.paymentStatus : undefined,
-        paidAmountInr: mode === 'ADVANCED' ? result.paidAmountInr : undefined,
-        rawBooking: result,
-        rawBookings: batch.bookings,
-      });
+      onBookingCreated?.();
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed to create booking. Please check availability and try again.');
-      refreshSessions();
-      refreshBookings();
+      setErrorMessage(err?.message || 'Unable to save booking. Please try again.');
     } finally {
-      setIsSubmitting(false);
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
-  // Reset for another booking
-  const handleResetForAnother = () => {
-    setConfirmedBooking(null);
-    setSelectedSetups({});
-    setCustomerName('Customer');
-    setCustomerPhone('');
-    setFoodItems([]);
-    setPaymentStatus(null);
-    setPaymentAmountInput('');
-  };
+  if (confirmedBookings && confirmedBookings.length > 0) {
+    const primary = confirmedBookings[0];
+    const confirmedCustomer = resolveBookingCustomerName(primary.customerName);
+    const confirmedFoodSummary = buildBookingFoodSummary(primary.foodItems, priceLookup);
+    const confirmedGamingInr = confirmedBookings.reduce(
+      (sum, item) =>
+        sum + calculateSetupGamingChargeInr(item.stationId, item.playerCount, item.durationMinutes, item.setupTypeId),
+      0,
+    );
+    const confirmedTotalInr = confirmedGamingInr + confirmedFoodSummary.pricedSubtotalInr;
+
+    return (
+      <div className="view-container rd-bk-page rd-bk-wizard-page">
+        <section className="rd-bk-confirmed-card" aria-live="polite">
+          <div className="rd-bk-confirmed-icon">
+            <CheckCircle2 size={32} />
+          </div>
+          <span className="rd-bk-eyebrow">
+            {isEditMode ? 'RESERVATION UPDATED' : 'BOOKING CONFIRMED'}
+          </span>
+          <h1 className="rd-bk-confirmed-title">
+            {isEditMode ? 'Changes Saved Successfully' : `Slot Reserved for ${confirmedCustomer}`}
+          </h1>
+          <p className="rd-bk-confirmed-sub">
+            {primary.tokenDisplay ? `Reference ${primary.tokenDisplay} · ` : ''}
+            {confirmedBookings.map((b) => getPublicSetupName(b.stationId, b.stationName)).join(' + ')} ·{' '}
+            {formatClockTime12(primary.scheduledStartTime)} – {formatClockTime12(primary.scheduledEndTime)}
+          </p>
+
+          <div className="rd-bk-confirmed-summary">
+            <div>
+              <span>Customer</span>
+              <strong>{confirmedCustomer}</strong>
+            </div>
+            <div>
+              <span>Mobile</span>
+              <strong className="tabular-nums">{primary.customerPhone?.trim() || 'Not provided'}</strong>
+            </div>
+            <div>
+              <span>Today&apos;s Slot</span>
+              <strong className="tabular-nums">
+                {formatClockTime12(primary.scheduledStartTime)} → {formatClockTime12(primary.scheduledEndTime)}
+              </strong>
+            </div>
+            <div>
+              <span>Gaming + Food Total</span>
+              <strong className="tabular-nums">
+                {formatInrAmount(confirmedTotalInr)}
+                {confirmedFoodSummary.hasUnpricedItems ? '+' : ''}
+              </strong>
+            </div>
+            <div>
+              <span>Pre-ordered Food</span>
+              <strong>
+                {confirmedFoodSummary.itemCount === 0
+                  ? 'No food added'
+                  : `${confirmedFoodSummary.totalQuantity} qty (${formatInrAmount(confirmedFoodSummary.pricedSubtotalInr)})`}
+              </strong>
+            </div>
+            <div>
+              <span>Payment Status</span>
+              <strong>
+                {formatBookingPaymentStatusLabel(primary.paymentStatus)}
+                {primary.paidAmountInr ? ` · ${formatBookingAmountDisplay(primary.paidAmountInr)}` : ''}
+              </strong>
+            </div>
+          </div>
+
+          <div className="rd-bk-confirmed-actions">
+            <button
+              type="button"
+              className="rd-bk-primary-btn"
+              onClick={() => onNavigate?.('booking-detail', primary.id)}
+            >
+              <span>View Booking Details</span>
+              <ArrowRight size={15} />
+            </button>
+            <button
+              type="button"
+              className="rd-bk-secondary-btn"
+              onClick={() => {
+                if (onPrintBooking) {
+                  onPrintBooking(primary);
+                } else {
+                  void printerService.printBookingTicket(primary);
+                }
+              }}
+            >
+              <Printer size={15} />
+              <span>Print Slip</span>
+            </button>
+            <button
+              type="button"
+              className="rd-bk-ghost-btn"
+              onClick={() => onNavigate?.('bookings')}
+            >
+              <span>All Bookings</span>
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
-    <div className={`pos-booking-page ${mode === 'AVAILABILITY' ? 'is-availability-mode' : 'is-advanced-mode'}`}>
-      {/* ─── PAGE HEADER & ROUTE SWITCHER ─── */}
-      <div className="pos-booking-header">
-        <div className="pos-booking-heading-group">
-          <button
-            type="button"
-            onClick={() => onNavigate('bookings')}
-            className="action-btn-secondary pos-booking-back"
-          >
-            <ArrowLeft size={18} />
-            <span>Bookings</span>
-          </button>
-          <div className="pos-booking-title-copy">
-            <h1 className="pos-booking-title">
-              Advance Bookings
-            </h1>
-            <p className="pos-booking-subtitle">
-              Schedule future bookings or find next available slots across physical setups
-            </p>
-          </div>
+    <div className="view-container rd-bk-page rd-bk-wizard-page">
+      {/* Compact Header */}
+      <header className="rd-bk-wizard-header">
+        <button
+          type="button"
+          className="rd-bk-back-btn"
+          onClick={() => {
+            if (stage === 'SUMMARY') {
+              returnToSelectStep();
+            } else {
+              onNavigate?.(isEditMode && editBookingId ? 'booking-detail' : 'bookings', editBookingId);
+            }
+          }}
+        >
+          <ArrowLeft size={16} />
+          <span>{stage === 'SUMMARY' ? 'Back to Selection' : isEditMode ? 'Back to Details' : 'Bookings'}</span>
+        </button>
+
+        <div className="rd-bk-wizard-title-block">
+          <span className="rd-bk-eyebrow">
+            {isEditMode
+              ? 'EDIT RESERVATION'
+              : stage === 'SELECT'
+                ? 'STEP 1 OF 2 · SETUPS & FOOD'
+                : 'STEP 2 OF 2 · BILL SUMMARY & CONFIRM'}
+          </span>
+          <h1 className="rd-bk-title">
+            {isEditMode
+              ? 'Update Booking'
+              : stage === 'SELECT'
+                ? 'Select Gaming Setups & Food'
+                : 'Bill Summary & Confirm'}
+          </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('new-session')}
-          className="action-btn-outline pos-booking-walkin-link"
-        >
-          Walk-In Session Screen →
-        </button>
-      </div>
+        <span className="rd-bk-step-counter tabular-nums">
+          {stage === 'SELECT' ? 'Step 1 of 2' : 'Step 2 of 2'}
+        </span>
+      </header>
 
-      {/* ─── MODE CHOOSER: ADVANCED vs AVAILABILITY ─── */}
-      <div className="booking-mode-switcher" role="group" aria-label="Booking mode">
+      {/* Strictly TWO-STEP Progress Bar */}
+      <nav className="rd-bk-flow-bar is-two-step" aria-label="Booking progress">
         <button
           type="button"
+          className={`rd-bk-flow-node ${stage === 'SELECT' ? 'is-current' : 'is-done'}`}
+          aria-current={stage === 'SELECT' ? 'step' : undefined}
           onClick={() => {
-            setMode('ADVANCED');
-            setErrorMessage(null);
+            if (stage === 'SUMMARY') returnToSelectStep();
           }}
-          className={`booking-mode-card booking-mode-card--advanced ${mode === 'ADVANCED' ? 'is-active' : ''}`}
-          aria-pressed={mode === 'ADVANCED'}
         >
-          <span className="booking-mode-icon">
-            <Calendar size={24} />
+          <span className="rd-bk-step-dot">
+            {stage === 'SUMMARY' ? <Check size={13} strokeWidth={3} /> : '1'}
           </span>
-          <span className="booking-mode-copy">
-            <span className="booking-mode-title-row">
-              <strong className="booking-mode-title">
-                1. ADVANCED BOOKING
-              </strong>
-              {mode === 'ADVANCED' && <Check className="booking-mode-check" size={18} />}
-            </span>
-            <span className="booking-mode-description">
-              Choose a specific start time & date. Multi-setup selection with player allocation per setup.
-            </span>
+          <span className="rd-bk-flow-copy">
+            <strong>Step 1</strong>
+            <span>Setups &amp; Food</span>
           </span>
         </button>
 
         <button
           type="button"
+          className={`rd-bk-flow-node ${stage === 'SUMMARY' ? 'is-current' : ''}`}
+          aria-current={stage === 'SUMMARY' ? 'step' : undefined}
           onClick={() => {
-            setMode('AVAILABILITY');
-            setErrorMessage(null);
+            if (stage === 'SELECT') goToSummaryStep();
           }}
-          className={`booking-mode-card booking-mode-card--availability ${mode === 'AVAILABILITY' ? 'is-active' : ''}`}
-          aria-pressed={mode === 'AVAILABILITY'}
         >
-          <span className="booking-mode-icon">
-            <Zap size={24} />
-          </span>
-          <span className="booking-mode-copy">
-            <span className="booking-mode-title-row">
-              <strong className="booking-mode-title">
-                2. AVAILABILITY BOOKING
-              </strong>
-              {mode === 'AVAILABILITY' && <Check className="booking-mode-check" size={18} />}
-            </span>
-            <span className="booking-mode-description">
-              Find the next complete available slot (≥ 1H). Displays capacity directly and supports multi-setup allocation.
-            </span>
+          <span className="rd-bk-step-dot">2</span>
+          <span className="rd-bk-flow-copy">
+            <strong>Step 2</strong>
+            <span>Bill Summary &amp; Confirm</span>
           </span>
         </button>
-      </div>
+      </nav>
 
-      {/* ─── ERROR BANNER ─── */}
       {errorMessage && (
-        <div
-          aria-live="polite"
-          className="booking-error-banner"
-        >
-          <AlertCircle size={20} style={{ flexShrink: 0 }} />
-          <span>{errorMessage}</span>
+        <div className="rd-bk-inline-alert is-danger" role="alert">
+          <div className="rd-bk-inline-alert-copy">
+            <AlertCircle size={16} />
+            <span>{errorMessage}</span>
+          </div>
         </div>
       )}
 
-      {/* ─── FORM CONTAINER ─── */}
-      <form onSubmit={handleConfirmBooking} className="pos-booking-form">
-        {/* ─── STEP 1: CUSTOMER DETAILS ─── */}
-        <div className="booking-form-panel booking-customer-panel">
-          <div className="booking-step-heading">
-            <span className="booking-step-badge">STEP 1</span>
-            <span className="booking-step-title">Customer Details</span>
-          </div>
+      {/* Main Content + Desktop Sticky Summary Rail */}
+      <div className="rd-bk-wizard-layout">
+        <section className="rd-bk-wizard-panel">
+          {/* ==============================================================
+              STEP 1 — COMBINED GAMING SETUPS + FOOD SELECTION
+             ============================================================== */}
+          {stage === 'SELECT' && (
+            <div className="rd-bk-step-body">
+              {/* Customer Details + Automatic Today Schedule + Duration */}
+              <div className="rd-bk-setup-info-card">
+                <div className="rd-bk-compact-head">
+                  <div>
+                    <h2>Customer &amp; Today&apos;s Automatic Slot</h2>
+                    <p>
+                      Bookings apply to today in IST (10:00 AM – 11:30 PM). Start and end times adjust automatically.
+                    </p>
+                  </div>
+                  <span className="rd-bk-today-ist-badge">TODAY · IST</span>
+                </div>
 
-          <div className="booking-customer-fields">
-            <div>
-              <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.35rem' }}>
-                Customer Name <span style={{ color: '#d17b76' }}>*</span>
-              </label>
-              <input
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Enter customer name"
-                className="input-field"
-                style={{ width: '100%', minHeight: '44px', boxSizing: 'border-box' }}
-                required
-              />
-            </div>
+                {/* Customer Inputs (never prefilled with staff name) */}
+                <div className="rd-bk-form-grid">
+                  <div className="rd-bk-field">
+                    <label htmlFor="bk-customer-name">Customer Name (Optional)</label>
+                    <div className="rd-bk-input-wrap">
+                      <User size={16} className="rd-bk-input-icon" />
+                      <input
+                        id="bk-customer-name"
+                        name="bookingCustomerName"
+                        type="text"
+                        autoComplete="off"
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        placeholder="Leave blank to save as Customer"
+                        maxLength={80}
+                      />
+                    </div>
+                  </div>
 
-            <div>
-              <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.35rem' }}>
-                Phone Number (Optional)
-              </label>
-              <input
-                type="tel"
-                value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
-                placeholder="e.g. 9876543210"
-                className="input-field"
-                style={{ width: '100%', minHeight: '44px', boxSizing: 'border-box' }}
-              />
-            </div>
-          </div>
-        </div>
+                  <div className="rd-bk-field">
+                    <label htmlFor="bk-customer-phone">Mobile Number (Optional)</label>
+                    <div className="rd-bk-input-wrap">
+                      <Phone size={16} className="rd-bk-input-icon" />
+                      <input
+                        id="bk-customer-phone"
+                        name="bookingCustomerPhone"
+                        type="tel"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value.replace(/[^\d+\s-]/g, ''))}
+                        placeholder="e.g. 98765 43210"
+                        maxLength={16}
+                      />
+                    </div>
+                  </div>
+                </div>
 
-        {/* ─── STEP 2: DURATION & TIME CONFIGURATION ─── */}
-        <div className="booking-form-panel booking-time-panel">
-          <div className="booking-step-heading">
-            <span className="booking-step-badge">STEP 2</span>
-            <span className="booking-step-title">
-              {mode === 'ADVANCED' ? 'Scheduled Start Time & Duration' : 'Desired Duration & Category'}
-            </span>
-          </div>
-
-          {/* Duration Presets (common to both) */}
-          <div className="booking-duration-block">
-            <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.5rem' }}>
-              Select Duration (1H to 5H)
-            </label>
-            <div className="booking-duration-options" role="group" aria-label="Booking duration presets">
-              {DURATION_PRESETS.map((preset) => (
-                <button
-                  key={preset.minutes}
-                  type="button"
-                  onClick={() => setDurationMinutes(preset.minutes)}
-                  aria-pressed={durationMinutes === preset.minutes}
-                  className={`booking-duration-option ${durationMinutes === preset.minutes ? 'is-selected' : ''}`}
+                {/* Non-editable Automatic Today Schedule Display */}
+                <div
+                  className={`rd-bk-auto-schedule-card ${!autoSchedule.valid ? 'is-invalid' : ''} ${autoSchedule.shiftedDueToConflict ? 'is-shifted' : ''}`}
+                  data-testid="booking-auto-schedule"
                 >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* MODE 1 SPECIFIC: 12H TimePicker */}
-          {mode === 'ADVANCED' && (
-            <div>
-              <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.5rem' }}>
-                Start Time (10:00 AM – 11:30 PM IST)
-              </label>
-              <div className="booking-time-window">
-                <TimePicker12H
-                  hour12={timeState.hour12}
-                  minute={timeState.minute}
-                  amPm={timeState.amPm}
-                  onChange={(t) => setTimeState({ ...t, isPastClosing: false })}
-                />
-                <div className="booking-calculated-window">
-                  <div className="booking-calculated-label">CALCULATED TIME WINDOW</div>
-                  <div className="booking-calculated-range">
-                    {formatClockTime12(advancedStartMs)} → {formatClockTime12(advancedEndMs)}
+                  <div className="rd-bk-auto-schedule-top">
+                    <span className="rd-bk-auto-schedule-date">
+                      <Clock size={14} />
+                      <span>{autoSchedule.dateLabel} · IST</span>
+                    </span>
+                    <span className="rd-bk-auto-schedule-dur tabular-nums">
+                      {autoSchedule.durationLabel}
+                    </span>
                   </div>
-                  <div className="booking-calculated-sub">
-                    {formatDurationHumanFriendly(durationMinutes)} duration
+
+                  <div className="rd-bk-auto-schedule-times">
+                    <div className="rd-bk-auto-time-col">
+                      <span>START</span>
+                      <strong className="tabular-nums">{autoSchedule.startTimeLabel}</strong>
+                    </div>
+                    <span className="rd-bk-auto-time-arrow" aria-hidden="true">
+                      <ArrowRight size={18} strokeWidth={2.5} />
+                    </span>
+                    <div className="rd-bk-auto-time-col is-end">
+                      <span>END</span>
+                      <strong className="tabular-nums">{autoSchedule.endTimeLabel}</strong>
+                    </div>
+                  </div>
+
+                  <p className="rd-bk-auto-schedule-note">
+                    {autoSchedule.valid
+                      ? autoSchedule.scheduleNote
+                      : autoSchedule.errorReason}
+                  </p>
+                </div>
+
+                {/* Playing Duration Selector */}
+                <div className="rd-bk-field">
+                  <label>Playing Duration</label>
+                  <div className="rd-bk-duration-grid" role="radiogroup" aria-label="Playing duration">
+                    {ALLOWED_DURATIONS.map((opt) => {
+                      const active = durationMinutes === opt.minutes;
+                      return (
+                        <button
+                          key={opt.minutes}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={isGroupEdit}
+                          className={`rd-bk-duration-btn ${active ? 'is-selected' : ''}`}
+                          onClick={() => {
+                            setDurationMinutes(opt.minutes);
+                            setErrorMessage(null);
+                          }}
+                        >
+                          <Clock size={13} />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
-            </div>
-          )}
 
-          {/* MODE 2 SPECIFIC: Category Filter & Spotlight Card */}
-          {mode === 'AVAILABILITY' && (
-            <div>
-              {/* Category Filter */}
-              <div className="booking-category-filter">
-                <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.5rem' }}>
-                  Filter by Setup Category
-                </label>
-                <div className="booking-category-options" role="group" aria-label="Setup category filters">
-                  {CATEGORY_TABS.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => {
-                        setCategoryFilter(cat.id);
-                        setSelectedSlotIndex(0);
-                      }}
-                      aria-pressed={categoryFilter === cat.id}
-                      className={`booking-category-option ${categoryFilter === cat.id ? 'is-selected' : ''}`}
-                    >
-                      {cat.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Spotlight Capacity Card */}
-              {activeSlotGroup ? (
-                <div className="availability-spotlight-card">
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <span
-                        className="booking-spotlight-badge"
-                        style={{
-                          fontSize: '0.75rem',
-                          fontWeight: 800,
-                          padding: '0.25rem 0.6rem',
-                          borderRadius: '6px',
-                          letterSpacing: '0.04em',
-                        }}
-                      >
-                        NEXT COMPLETE SLOT (≥ 1H)
-                      </span>
-                      {activeSlotGroup.isAvailableNow ? (
-                        <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#9ebca8' }}>
-                          ⚡ AVAILABLE NOW
-                        </span>
-                      ) : (
-                        <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#d19a6d' }}>
-                          ⏳ {activeSlotGroup.waitFormatted}
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSelectAllInGroup(activeSlotGroup)}
-                      className="booking-spotlight-select-all"
-                    >
-                      + Select All {activeSlotGroup.totalSetups} Setups
-                    </button>
+              {/* Gaming Setups Section with Category Filter Tabs */}
+              <section ref={setupsSectionRef} className="rd-bk-combined-section" aria-labelledby="bk-setups-heading">
+                <div className="rd-bk-section-banner">
+                  <div>
+                    <h2 id="bk-setups-heading">Choose Gaming Setups</h2>
+                    <p>
+                      {isEditMode
+                        ? 'Adjust the assigned setup or player count for this reservation.'
+                        : 'Select one or more open setups. Busy setups automatically schedule to their earliest free time today.'}
+                    </p>
                   </div>
-
-                  {/* DIRECT CAPACITY INFORMATION */}
-                  <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#ffffff', letterSpacing: '0.01em', marginBottom: '0.35rem' }}>
-                    NEXT AVAILABLE · {activeSlotGroup.startTimeFormatted} — {activeSlotGroup.totalSetups} SETUPS, {activeSlotGroup.totalPlayerCapacity} PLAYERS
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', fontSize: '0.88rem' }}>
-                    <span>Slot: <strong>{activeSlotGroup.startTimeFormatted} → {activeSlotGroup.endTimeFormatted}</strong></span>
-                    <span>•</span>
-                    <span>Duration: <strong>{formatDurationHumanFriendly(durationMinutes)}</strong></span>
-                    <span>•</span>
-                    <span>Available Capacity: <strong>{activeSlotGroup.totalPlayerCapacity} Players total</strong></span>
-                  </div>
-
-                  {/* Multiple slot time picker if multiple times exist */}
-                  {slotGroups.length > 1 && (
-                    <div style={{ marginTop: '1rem', paddingTop: '0.75rem', borderTop: '1px solid rgba(190, 207, 219, 0.16)' }}>
-                      <span style={{ fontSize: '0.78rem', color: '#aeb8c2', display: 'block', marginBottom: '0.45rem' }}>
-                        Other available times for {formatDurationHumanFriendly(durationMinutes)}:
-                      </span>
-                      <div className="booking-slot-pills-list" role="group" aria-label="Alternative slot start times">
-                        {slotGroups.map((g, idx) => (
-                          <button
-                            key={g.startMs}
-                            type="button"
-                            onClick={() => {
-                              setSelectedSlotIndex(idx);
-                              setSelectedSetups({});
-                            }}
-                            aria-pressed={selectedSlotIndex === idx}
-                            className={`booking-slot-pill ${selectedSlotIndex === idx ? 'is-selected' : ''}`}
-                          >
-                            {g.startTimeFormatted} ({g.totalSetups} setups)
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                  {selectedEntries.length > 0 && (
+                    <span className="rd-bk-section-pill tabular-nums">
+                      {selectedEntries.length} selected · {formatInrAmount(gamingSubtotalInr)}
+                    </span>
                   )}
                 </div>
-              ) : (
-                <div className="booking-empty-availability-box">
-                  <AlertCircle size={28} style={{ margin: '0 auto 0.5rem', color: '#d17b76' }} />
-                  <div style={{ fontWeight: 700, fontSize: '1rem', color: '#f4f6f8' }}>No Setups Available Today</div>
-                  <div style={{ fontSize: '0.82rem', marginTop: '0.25rem', color: '#cbd5e1' }}>
-                    RD Game Zone operating hours end at 11:30 PM. No complete {formatDurationHumanFriendly(durationMinutes)} window fits before close.
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
 
-        {/* ─── STEP 3: PHYSICAL SETUP SELECTION WITH PER-SETUP PLAYER ALLOCATION ─── */}
-        <div className="booking-form-panel booking-setup-panel">
-          <div className="booking-step-heading booking-setup-heading">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span className="booking-step-badge">STEP 3</span>
-              <span className="booking-step-title">
-                Select Physical Setup(s) & Assign Players
-              </span>
-            </div>
-
-            <div className="booking-selection-counts">
-              Selected: <strong>{totalSetupsSelected} Setups</strong> · <strong>{totalPlayersAllocated} Players</strong>
-            </div>
-          </div>
-
-          {/* ADVANCED MODE: 16 Station Grid */}
-          {mode === 'ADVANCED' && (
-            <div className="booking-setup-grid booking-setup-grid--advanced">
-              {advancedSetupStates.map(({ setup, state, isAvailable }) => {
-                const isSelected = setup.id in selectedSetups;
-                const allocatedPlayers = selectedSetups[setup.id] || 1;
-
-                return (
-                  <div
-                    key={setup.id}
-                    className={`booking-setup-card booking-setup-card--advanced ${isSelected ? 'is-selected' : ''} ${!isAvailable ? 'is-unavailable' : ''}`}
-                    role="button"
-                    tabIndex={!isAvailable && !isSelected ? -1 : 0}
-                    aria-pressed={isSelected}
-                    aria-disabled={!isAvailable && !isSelected}
-                    aria-label={`${setup.name}, ${isAvailable ? 'available' : 'unavailable'}${isSelected ? ', selected' : ''}`}
-                    onClick={() => {
-                      if (!isAvailable && !isSelected) return;
-                      handleToggleSetup(setup);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.target !== event.currentTarget) return;
-                      if (event.key !== 'Enter' && event.key !== ' ') return;
-                      event.preventDefault();
-                      if (!isAvailable && !isSelected) return;
-                      handleToggleSetup(setup);
-                    }}
-                  >
-                    <div>
-                      <div className="booking-setup-card-heading" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.35rem' }}>
-                        <div>
-                          <strong className="booking-setup-name">
-                            {setup.name}
-                          </strong>
-                          <span className="booking-setup-meta">
-                            {setup.platform} · Max {setup.maxPlayers}P
-                          </span>
-                        </div>
-                        {isSelected && (
-                          <span className="booking-setup-selected">
-                            SELECTED
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Status badge */}
-                      <div className="booking-setup-status-wrap">
-                        <span
-                          className={`booking-setup-status ${isAvailable ? 'is-available' : 'is-unavailable'}`}
-                        >
-                          {isAvailable ? 'AVAILABLE FOR SLOT' : (state.windowStatusBadgeText || 'UNAVAILABLE')}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Per-setup player stepper when selected */}
-                    {isSelected && (
-                      <div
-                        className="booking-player-stepper"
-                        onClick={(e) => e.stopPropagation()}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                        }}
-                      >
-                        <span>Players:</span>
-                        <div className="booking-player-controls" style={{ display: 'flex', alignItems: 'center' }}>
-                          <button
-                            type="button"
-                            className="booking-player-button"
-                            disabled={allocatedPlayers <= 1}
-                            onClick={(e) => handleAdjustPlayers(setup, -1, e)}
-                            aria-label={`Decrease players for ${setup.name}`}
-                          >
-                            <Minus size={14} />
-                          </button>
-                          <span className="booking-player-count">
-                            {allocatedPlayers}P
-                          </span>
-                          <button
-                            type="button"
-                            className="booking-player-button"
-                            disabled={allocatedPlayers >= setup.maxPlayers}
-                            onClick={(e) => handleAdjustPlayers(setup, 1, e)}
-                            aria-label={`Increase players for ${setup.name}`}
-                          >
-                            <Plus size={14} />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* AVAILABILITY MODE: Setups at active slot group */}
-          {mode === 'AVAILABILITY' && (
-            <div>
-              {activeSlotGroup && activeSlotGroup.candidates.length > 0 ? (
-                <div className="booking-setup-grid booking-setup-grid--availability">
-                  {activeSlotGroup.candidates.map((cand) => {
-                    const setup = SETUP_CAPACITY_REGISTRY[cand.stationId];
-                    if (!setup) return null;
-                    const isSelected = setup.id in selectedSetups;
-                    const allocatedPlayers = selectedSetups[setup.id] || 1;
-
+                {/* Setup Category Filter Chips (strictly preserving 50" PS4 vs 50" PS5) */}
+                <div className="rd-bk-filter-strip" role="tablist" aria-label="Gaming setup categories">
+                  {BOOKING_SETUP_CATEGORY_TABS.map((tab) => {
+                    const active = setupCategoryFilter === tab.id;
+                    const count = setupCountsByCategory[tab.id] ?? 0;
                     return (
-                      <div
-                        key={setup.id}
-                        className={`booking-setup-card booking-setup-card--availability ${isSelected ? 'is-selected' : ''}`}
-                        role="button"
-                        tabIndex={0}
-                        aria-pressed={isSelected}
-                        aria-label={`${setup.name}, available at ${cand.startTimeFormatted}${isSelected ? ', selected' : ''}`}
-                        onClick={() => handleToggleSetup(setup)}
-                        onKeyDown={(event) => {
-                          if (event.target !== event.currentTarget) return;
-                          if (event.key !== 'Enter' && event.key !== ' ') return;
-                          event.preventDefault();
-                          handleToggleSetup(setup);
-                        }}
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        className={`rd-bk-filter-chip ${active ? 'is-active' : ''}`}
+                        onClick={() => setSetupCategoryFilter(tab.id)}
                       >
-                        <div>
-                          <div className="booking-setup-card-heading" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.35rem' }}>
-                            <div>
-                              <strong className="booking-setup-name">
-                                {setup.name}
-                              </strong>
-                              <span className="booking-setup-meta">
-                                {setup.platform} · Max {setup.maxPlayers}P
-                              </span>
-                            </div>
-                            {isSelected && (
-                              <span className="booking-setup-selected">
-                                SELECTED
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="booking-setup-status-wrap">
-                            <span className="booking-setup-status is-available">
-                              READY AT <strong className="booking-slot-start-time">{cand.startTimeFormatted}</strong>
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Per-setup player stepper when selected */}
-                        {isSelected && (
-                          <div
-                            className="booking-player-stepper"
-                            onClick={(e) => e.stopPropagation()}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                            }}
-                          >
-                            <span>Players:</span>
-                            <div className="booking-player-controls" style={{ display: 'flex', alignItems: 'center' }}>
-                              <button
-                                type="button"
-                                className="booking-player-button"
-                                disabled={allocatedPlayers <= 1}
-                                onClick={(e) => handleAdjustPlayers(setup, -1, e)}
-                                aria-label={`Decrease players for ${setup.name}`}
-                              >
-                                <Minus size={14} />
-                              </button>
-                              <span className="booking-player-count">
-                                {allocatedPlayers}P
-                              </span>
-                              <button
-                                type="button"
-                                className="booking-player-button"
-                                disabled={allocatedPlayers >= setup.maxPlayers}
-                                onClick={(e) => handleAdjustPlayers(setup, 1, e)}
-                                aria-label={`Increase players for ${setup.name}`}
-                              >
-                                <Plus size={14} />
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
+                        <span>{tab.label}</span>
+                        <span className="rd-bk-filter-count tabular-nums">{count}</span>
+                      </button>
                     );
                   })}
                 </div>
-              ) : (
-                <div style={{ color: '#94a3b8', fontSize: '0.85rem' }}>
-                  No setups available in this category. Try switching the category filter above.
-                </div>
-              )}
-            </div>
-          )}
-        </div>
 
-        {/* ─── STEP 4 (ADVANCED BOOKING ONLY): FOOD SELECTION MENU ─── */}
-        {mode === 'ADVANCED' && (
-          <div className="booking-form-panel booking-food-panel">
-            <div className="booking-step-heading">
-              <span className="booking-step-badge">STEP 4</span>
-              <span className="booking-step-title">
-                Food Selection (Optional · Quantity Only)
-              </span>
-            </div>
+                {loadingContext ? (
+                  <div className="rd-bk-empty-panel">
+                    <Gamepad2 size={24} />
+                    <strong>Checking live setup availability...</strong>
+                    <p>Inspecting active sessions and today&apos;s reservations.</p>
+                  </div>
+                ) : (
+                  <div className="rd-bk-setup-groups">
+                    {visibleSetupGroups.map((group) => {
+                      const groupSetups = group.setupIds
+                        .map((id: string) => SETUP_CAPACITY_REGISTRY[id])
+                        .filter((rule): rule is SetupCapacityRule => Boolean(rule));
+                      return (
+                        <div key={group.category} className="rd-bk-setup-group">
+                          <div className="rd-bk-setup-group-head">
+                            <h3>{group.title}</h3>
+                            <span>
+                              {group.platform} · {groupSetups.length}{' '}
+                              {groupSetups.length === 1 ? 'Setup' : 'Setups'} · Up to {group.maxPlayers}P
+                            </span>
+                          </div>
 
-            <BookingFoodSelector
-              value={foodItems}
-              onChange={setFoodItems}
-              disabled={isSubmitting || loadingFoodAvailability}
-              menuItems={bookingFoodMenu}
-              categories={bookingFoodCategories}
-              loading={loadingFoodAvailability}
-              catalogError={foodCatalogError}
-              onRetryCatalog={() => void loadBookingFoodMenu()}
-              enabledItemIds={configuredFoodIds}
-            />
-          </div>
-        )}
+                          <div className="rd-bk-setup-grid">
+                            {groupSetups.map((rule: SetupCapacityRule) => {
+                              const isSelected = selectedSetups[rule.id] !== undefined;
+                              const players = selectedSetups[rule.id] ?? 1;
+                              const avail = setupAvailabilityTodayMap.get(rule.id);
+                              const isBlocked = Boolean(avail && !avail.availableToday);
+                              const rate = resolveSetupHourlyRateInr(rule.id, players, null, liveGamingRates);
+                              const platformKind = resolveGamingPlatformKind({
+                                stationId: rule.id,
+                                category: rule.category,
+                                platform: rule.platform,
+                                name: rule.name,
+                              });
 
-        {/* ─── STEP 5 (ADVANCED BOOKING ONLY): MANUAL PAYMENT INFORMATION ─── */}
-        {mode === 'ADVANCED' && (
-          <div className="booking-form-panel booking-payment-panel">
-            <div className="booking-step-heading">
-              <span className="booking-step-badge">STEP 5</span>
-              <span className="booking-step-title">
-                Payment Information
-              </span>
-            </div>
+                              return (
+                                <div
+                                  key={rule.id}
+                                  data-setup-id={rule.id}
+                                  data-platform-kind={platformKind}
+                                  className={`rd-bk-setup-card ${isSelected ? 'is-selected' : ''} ${isBlocked ? 'is-blocked' : ''}`}
+                                >
+                                  <button
+                                    type="button"
+                                    className="rd-bk-setup-select-btn"
+                                    disabled={(isBlocked && !isSelected) || isGroupEdit}
+                                    aria-pressed={isSelected}
+                                    onClick={() => toggleSetup(rule)}
+                                  >
+                                    <div className="rd-bk-setup-top">
+                                      <div className="rd-bk-setup-id-wrap">
+                                        <span className="rd-bk-setup-ico" aria-hidden="true">
+                                          <GamingSetupIcon kind={platformKind} variant="glyph" size={18} />
+                                        </span>
+                                        <div>
+                                          <strong className="rd-bk-setup-name">{rule.name}</strong>
+                                          <span className="rd-bk-setup-platform">
+                                            {rule.platform} · Max {rule.maxPlayers}P
+                                          </span>
+                                        </div>
+                                      </div>
+                                      <span className={`rd-bk-setup-check ${isSelected ? 'is-selected' : ''}`}>
+                                        {isSelected ? <Check size={14} strokeWidth={3} /> : null}
+                                      </span>
+                                    </div>
 
-            <BookingPaymentFields
-              paymentStatus={paymentStatus}
-              onPaymentStatusChange={setPaymentStatus}
-              amountInput={paymentAmountInput}
-              onAmountInputChange={setPaymentAmountInput}
-              disabled={isSubmitting}
-              idPrefix="new-booking"
-            />
-          </div>
-        )}
+                                    <div className="rd-bk-setup-bottom">
+                                      <span
+                                        className={`rd-bk-setup-status ${
+                                          isBlocked
+                                            ? 'is-conflict'
+                                            : avail?.isImmediate
+                                              ? 'is-open'
+                                              : 'is-scheduled-next'
+                                        }`}
+                                      >
+                                        {avail?.statusLabel || 'Available Now'}
+                                      </span>
+                                      <span className="rd-bk-setup-rate tabular-nums">
+                                        {formatInrAmount(rate)}/hr
+                                      </span>
+                                    </div>
 
-        {/* ─── MULTI-SETUP SUMMARY & CONFIRMATION ─── */}
-        <div
-          className={`multi-setup-summary-card ${totalSetupsSelected > 0 ? 'has-selection' : ''}`}
-        >
-          <div className="booking-summary-top-row">
-            <span className="booking-summary-heading">
-              Booking Summary
-            </span>
-            <div className="booking-summary-badges">
-              <span className="booking-summary-chip">
-                {totalSetupsSelected} {totalSetupsSelected === 1 ? 'Setup' : 'Setups'}
-              </span>
-              <span className="booking-summary-chip is-players">
-                {totalPlayersAllocated} {totalPlayersAllocated === 1 ? 'Player' : 'Players'}
-              </span>
-              <span className="booking-summary-chip">
-                {formatDurationHumanFriendly(durationMinutes)}
-              </span>
-            </div>
-          </div>
+                                    {avail?.subNote && (
+                                      <span className={isBlocked ? 'rd-bk-setup-conflict-note' : 'rd-bk-setup-next-note'}>
+                                        {avail.subNote}
+                                      </span>
+                                    )}
+                                  </button>
 
-          {/* Setup Breakdown List */}
-          {totalSetupsSelected > 0 ? (
-            <div className="booking-summary-breakdown">
-              <div className="booking-summary-breakdown-title">
-                Assigned Setups & Player Breakdown:
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                {selectedEntries.map(([stId, pCount]) => {
-                  const s = SETUP_CAPACITY_REGISTRY[stId];
-                  return (
-                    <div key={stId} className="booking-summary-setup-line">
-                      <span>• <strong>{s?.name || stId}</strong> ({s?.platform})</span>
-                      <span className="booking-summary-setup-players">{pCount} {pCount === 1 ? 'Player' : 'Players'}</span>
+                                  {isSelected && rule.maxPlayers > 1 && !isGroupEdit && (
+                                    <div className="rd-bk-setup-players">
+                                      <span>
+                                        <Users size={13} /> Players
+                                      </span>
+                                      <div className="rd-bk-qty-stepper is-compact">
+                                        <button
+                                          type="button"
+                                          className="rd-bk-qty-btn"
+                                          disabled={players <= 1}
+                                          aria-label={`Decrease players for ${rule.name}`}
+                                          onClick={() => adjustSetupPlayers(rule, -1)}
+                                        >
+                                          <Minus size={13} />
+                                        </button>
+                                        <span className="rd-bk-qty-count tabular-nums">{players}</span>
+                                        <button
+                                          type="button"
+                                          className="rd-bk-qty-btn"
+                                          disabled={players >= rule.maxPlayers}
+                                          aria-label={`Increase players for ${rule.name}`}
+                                          onClick={() => adjustSetupPlayers(rule, 1)}
+                                        >
+                                          <Plus size={13} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Divider */}
+              <hr className="rd-bk-section-divider" />
+
+              {/* ADD FOOD TO YOUR BOOKING — Inline on SAME Step 1 page */}
+              <section ref={foodSectionRef} className="rd-bk-combined-section" aria-labelledby="bk-food-heading">
+                <div className="rd-bk-section-banner">
+                  <div>
+                    <div className="rd-bk-section-kicker-row">
+                      <UtensilsCrossed size={15} className="rd-bk-inline-ico" />
+                      <span className="rd-bk-eyebrow">OPTIONAL PRE-ORDER</span>
                     </div>
-                  );
-                })}
-              </div>
-              <div className="booking-summary-slot-row">
-                Scheduled Slot: <strong className="booking-scheduled-slot">{formatClockTime12(targetStartMs)} → {formatClockTime12(targetEndMs)}</strong>
-              </div>
-              {mode === 'ADVANCED' && (
-                <div className="booking-summary-enhancements">
-                  <div className="booking-summary-subrow">
-                    <span>Food Order:</span>
-                    <strong>
-                      {foodItems.length > 0
-                        ? foodItems.map((item) => `${item.name} × ${item.quantity}`).join(', ')
-                        : 'None selected'}
+                    <h2 id="bk-food-heading">Add Food to Your Booking</h2>
+                    <p>
+                      Select snacks, drinks, or add-ons from the RD Food Menu Manager. Leave empty to skip.
+                    </p>
+                  </div>
+                  <span className="rd-bk-section-pill tabular-nums">
+                    {foodSummary.itemCount === 0
+                      ? 'No food added'
+                      : `${foodSummary.totalQuantity} qty · ${formatInrAmount(foodSummary.pricedSubtotalInr)}`}
+                  </span>
+                </div>
+
+                <BookingFoodPicker
+                  value={foodItems}
+                  onChange={setFoodItems}
+                  menuItems={foodMenuItems}
+                  categories={foodCategories}
+                  loading={loadingFoodCatalog}
+                  catalogError={foodCatalogError}
+                  onRetryCatalog={() => void reloadFoodCatalog()}
+                  enabledItemIds={configuredFoodIds}
+                  initialLockedQuantities={isEditMode ? initialLockedFoodQuantities : null}
+                />
+              </section>
+
+              {/* Inline Step 1 Selection Summary Strip + Single Primary CTA */}
+              <div className="rd-bk-step1-cta-bar">
+                <div className="rd-bk-step1-cta-metrics">
+                  <div className="rd-bk-step1-metric">
+                    <span>Setups</span>
+                    <strong className="tabular-nums">
+                      {selectedEntries.length === 0
+                        ? 'None yet'
+                        : `${selectedEntries.length} (${totalPlayers}P) · ${formatInrAmount(gamingSubtotalInr)}`}
                     </strong>
                   </div>
-                  <div className="booking-summary-subrow">
-                    <span>Payment Status:</span>
-                    <strong>{paymentStatus ? formatBookingPaymentStatusLabel(paymentStatus) : 'Not selected'}</strong>
+                  <div className="rd-bk-step1-metric">
+                    <span>Food</span>
+                    <strong className="tabular-nums">
+                      {foodSummary.itemCount === 0
+                        ? 'None (optional)'
+                        : `${foodSummary.totalQuantity} qty · ${formatInrAmount(foodSummary.pricedSubtotalInr)}`}
+                    </strong>
                   </div>
-                  <div className="booking-summary-subrow">
-                    <span>Amount Received:</span>
-                    <strong>
-                      {paymentAmountInput.trim() === ''
-                        ? 'Not entered'
-                        : formatBookingAmountDisplay(
-                            /^\d+$/.test(paymentAmountInput.trim()) ? Number(paymentAmountInput.trim()) : null,
-                          )}
+                  <div className="rd-bk-step1-metric is-total">
+                    <span>Estimated Total</span>
+                    <strong className="tabular-nums">
+                      {formatInrAmount(estimatedTotalInr)}
+                      {foodSummary.hasUnpricedItems ? '+' : ''}
                     </strong>
                   </div>
                 </div>
-              )}
-            </div>
-          ) : (
-            <div className="booking-summary-empty">
-              Please select at least one physical setup above to proceed.
+
+                <button
+                  type="button"
+                  id="btn-continue-bill-summary"
+                  className="rd-bk-primary-btn rd-bk-cta-full"
+                  disabled={!autoSchedule.valid || selectedEntries.length === 0}
+                  onClick={goToSummaryStep}
+                >
+                  <span>Continue to Bill Summary</span>
+                  <ArrowRight size={16} />
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Action button */}
-          <button
-            type="submit"
-            className="booking-confirm-button"
-            disabled={isSubmitting || totalSetupsSelected === 0}
-          >
-            {isSubmitting ? (
-              <span>Creating Booking...</span>
-            ) : mode === 'ADVANCED' ? (
-              <>
-                <Calendar size={18} />
-                <span>CONFIRM ADVANCED BOOKING ({totalSetupsSelected} {totalSetupsSelected === 1 ? 'SETUP' : 'SETUPS'}, {totalPlayersAllocated} {totalPlayersAllocated === 1 ? 'PLAYER' : 'PLAYERS'})</span>
-              </>
-            ) : (
-              <>
-                <Zap size={18} />
-                <span>CONFIRM AVAILABILITY BOOKING ({totalSetupsSelected} {totalSetupsSelected === 1 ? 'SETUP' : 'SETUPS'}, {totalPlayersAllocated} {totalPlayersAllocated === 1 ? 'PLAYER' : 'PLAYERS'})</span>
-              </>
-            )}
-          </button>
-        </div>
-      </form>
+          {/* ==============================================================
+              STEP 2 — SELECTED ITEMS + COMPLETE BILL SUMMARY + CONFIRM
+             ============================================================== */}
+          {stage === 'SUMMARY' && (
+            <div className="rd-bk-step-body">
+              {/* Charcoal + RD Orange Reservation Hero */}
+              <section className="rd-bk-summary-hero" aria-label="Reservation overview">
+                <div className="rd-bk-summary-hero-head">
+                  <div>
+                    <span className="rd-bk-summary-hero-eyebrow">
+                      {autoSchedule.dateLabel} · IST
+                    </span>
+                    <h2 className="rd-bk-summary-hero-customer">{resolvedCustomerName}</h2>
+                    <p className="rd-bk-summary-hero-sub">
+                      Mobile: <span className="tabular-nums">{resolvedPhoneDisplay}</span> ·{' '}
+                      {selectedEntries.length} {selectedEntries.length === 1 ? 'Setup' : 'Setups'} ·{' '}
+                      {totalPlayers} {totalPlayers === 1 ? 'Player' : 'Players'}
+                    </p>
+                  </div>
+                  <span className="rd-bk-summary-hero-dur tabular-nums">
+                    {autoSchedule.durationLabel}
+                  </span>
+                </div>
 
-      {/* ─── CONFIRMATION MODAL ─── */}
-      {confirmedBooking && (
-        <div
-          className="booking-confirmation-backdrop"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.8)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            padding: '1rem',
-          }}
-        >
-          <div className="booking-confirmation-dialog" role="dialog" aria-modal="true" aria-label="Booking Confirmed">
-            <div className="booking-confirmation-check">
-              <Check size={30} />
-            </div>
+                <div className="rd-bk-summary-hero-times">
+                  <div className="rd-bk-summary-time-block">
+                    <span>START TIME</span>
+                    <strong className="tabular-nums">{autoSchedule.startTimeLabel}</strong>
+                  </div>
+                  <span className="rd-bk-summary-time-arrow" aria-hidden="true">
+                    <ArrowRight size={20} strokeWidth={2.5} />
+                  </span>
+                  <div className="rd-bk-summary-time-block is-end">
+                    <span>END TIME</span>
+                    <strong className="tabular-nums">{autoSchedule.endTimeLabel}</strong>
+                  </div>
+                </div>
+              </section>
 
-            <h2 style={{ fontSize: '1.35rem', fontWeight: 800, margin: '0 0 0.5rem', color: '#f4f6f8' }}>
-              Booking Confirmed!
-            </h2>
+              <div className="rd-bk-review-grid">
+                {/* Selected Gaming Setups Breakdown */}
+                <div className="rd-bk-review-card">
+                  <div className="rd-bk-review-card-head">
+                    <span>
+                      <Gamepad2 size={13} className="rd-bk-inline-ico" /> Selected Gaming Setups ({selectedEntries.length})
+                    </span>
+                    <button
+                      type="button"
+                      className="rd-bk-edit-link"
+                      onClick={() => returnToSelectStep('SETUPS')}
+                    >
+                      Edit Setups
+                    </button>
+                  </div>
+                  {selectedEntries.map((entry) => (
+                    <div key={entry.stationId} className="rd-bk-review-line">
+                      <span>
+                        <strong>{entry.name}</strong> · {entry.rule.platform} · {entry.playerCount}P (
+                        {autoSchedule.durationLabel})
+                      </span>
+                      <strong className="tabular-nums">{formatInrAmount(entry.chargeInr)}</strong>
+                    </div>
+                  ))}
+                  <div className="rd-bk-review-line is-total">
+                    <span>Gaming Subtotal</span>
+                    <strong className="tabular-nums">{formatInrAmount(gamingSubtotalInr)}</strong>
+                  </div>
+                </div>
 
-            {/* Token Badge */}
-            {confirmedBooking.tokenDisplay && (
-              <div className="booking-confirmation-token">
-                {confirmedBooking.tokenDisplay}
-              </div>
-            )}
+                {/* Pre-ordered Food Breakdown */}
+                <div className="rd-bk-review-card">
+                  <div className="rd-bk-review-card-head">
+                    <span>
+                      <UtensilsCrossed size={13} className="rd-bk-inline-ico" /> Pre-ordered Food
+                    </span>
+                    <button
+                      type="button"
+                      className="rd-bk-edit-link"
+                      onClick={() => returnToSelectStep('FOOD')}
+                    >
+                      {foodSummary.lines.length > 0 ? 'Edit Food' : 'Add Food'}
+                    </button>
+                  </div>
 
-            <div className="booking-confirmation-details">
-              <div className="booking-confirmation-row">
-                <span>Customer:</span>
-                <strong>{confirmedBooking.customerName}</strong>
-              </div>
-              <div className="booking-confirmation-row">
-                <span>Setups:</span>
-                <strong className="is-accent">{confirmedBooking.setupSummary}</strong>
-              </div>
-              <div className="booking-confirmation-row">
-                <span>Time:</span>
-                <strong>{confirmedBooking.timingDisplay}</strong>
-              </div>
-              {confirmedBooking.foodItems.length > 0 && (
-                <div style={{ marginTop: '0.55rem', paddingTop: '0.55rem', borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: '0.83rem' }}>
-                  <div style={{ color: '#94a3b8', marginBottom: '0.25rem' }}>Food Order:</div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                    {confirmedBooking.foodItems.map((item) => (
-                      <div key={item.itemId} style={{ display: 'flex', justifyContent: 'space-between', color: '#e2e8f0' }}>
-                        <span>{item.name}</span>
-                        <strong>× {item.quantity}</strong>
+                  {foodSummary.lines.length === 0 ? (
+                    <span className="rd-bk-muted">No food added</span>
+                  ) : (
+                    <>
+                      {foodSummary.lines.map((line) => (
+                        <div key={line.itemId} className="rd-bk-review-line">
+                          <span className="rd-bk-review-food-item">
+                            <strong>{line.name}</strong>
+                            {line.itemType === 'ADD_ON' && (
+                              <span className="rd-bk-food-addon-tag">Add-on</span>
+                            )}
+                            <em className="tabular-nums">
+                              Qty {line.quantity}
+                              {line.unitPriceInr !== null ? ` × ${formatInrAmount(line.unitPriceInr)}` : ''}
+                            </em>
+                          </span>
+                          <strong className="tabular-nums">
+                            {line.lineTotalInr !== null ? formatInrAmount(line.lineTotalInr) : 'At billing'}
+                          </strong>
+                        </div>
+                      ))}
+                      <div className="rd-bk-review-line is-total">
+                        <span>Food Subtotal ({foodSummary.totalQuantity} qty)</span>
+                        <strong className="tabular-nums">
+                          {foodSummary.pricedSubtotalInr > 0
+                            ? `${formatInrAmount(foodSummary.pricedSubtotalInr)}${foodSummary.hasUnpricedItems ? '+' : ''}`
+                            : 'At session billing'}
+                        </strong>
                       </div>
-                    ))}
-                  </div>
+                    </>
+                  )}
                 </div>
-              )}
-              {confirmedBooking.paymentStatus !== undefined && (
-                <div style={{ marginTop: '0.55rem', paddingTop: '0.55rem', borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: '0.84rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#94a3b8' }}>Payment Status:</span>
-                    <strong style={{ color: confirmedBooking.paymentStatus === 'PAID' ? '#9ebca8' : '#d19a6d' }}>
-                      {formatBookingPaymentStatusLabel(confirmedBooking.paymentStatus)}
-                    </strong>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#94a3b8' }}>Amount Received:</span>
-                    <strong style={{ color: '#f4f6f8' }}>
-                      {formatBookingAmountDisplay(confirmedBooking.paidAmountInr)}
-                    </strong>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Print & Navigation buttons */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-              <button
-                type="button"
-                onClick={() => printerService.printBookingTicket(confirmedBooking.rawBookings)}
-                className="action-btn-primary"
-              >
-                <Printer size={18} />
-                <span>Print Receipt</span>
-              </button>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
-                <button
-                  type="button"
-                  onClick={handleResetForAnother}
-                  className="action-btn-secondary"
-                >
-                  + Book Another
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('bookings')}
-                  className="action-btn-secondary"
-                >
-                  View Bookings
-                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => onNavigate('dashboard')}
-                className="action-btn-outline"
-              >
-                Back to Dashboard
-              </button>
+              {/* Complete Bill Summary & Counter Advance Payment */}
+              <div className="rd-bk-cost-sheet">
+                <div className="rd-bk-cost-group">
+                  <span className="rd-bk-cost-heading">Complete Bill Summary</span>
+                  <div className="rd-bk-cost-row">
+                    <span>
+                      Gaming Charges ({selectedEntries.length}{' '}
+                      {selectedEntries.length === 1 ? 'setup' : 'setups'} · {autoSchedule.durationLabel})
+                    </span>
+                    <strong className="tabular-nums">{formatInrAmount(gamingSubtotalInr)}</strong>
+                  </div>
+                  <div className="rd-bk-cost-row">
+                    <span>
+                      Food Charges ({foodSummary.totalQuantity}{' '}
+                      {foodSummary.totalQuantity === 1 ? 'item' : 'items'})
+                    </span>
+                    <strong className="tabular-nums">
+                      {foodSummary.itemCount === 0
+                        ? '₹0'
+                        : foodSummary.pricedSubtotalInr > 0
+                          ? `${formatInrAmount(foodSummary.pricedSubtotalInr)}${foodSummary.hasUnpricedItems ? '+' : ''}`
+                          : 'At session billing'}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="rd-bk-cost-total-row">
+                  <span>Total Booking Amount</span>
+                  <strong className="tabular-nums">
+                    {formatInrAmount(estimatedTotalInr)}
+                    {foodSummary.hasUnpricedItems ? '+' : ''}
+                  </strong>
+                </div>
+
+                <div className="rd-bk-payment-box">
+                  <div className="rd-bk-field">
+                    <label>Advance Payment Status</label>
+                    <div className="rd-bk-pay-toggle">
+                      <button
+                        type="button"
+                        className={`rd-bk-pay-option is-unpaid ${paymentStatus !== 'PAID' ? 'is-selected' : ''}`}
+                        onClick={() => setPaymentStatus('UNPAID')}
+                      >
+                        <CreditCard size={15} />
+                        <span>Unpaid / Pay at Desk</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`rd-bk-pay-option is-paid ${paymentStatus === 'PAID' ? 'is-selected' : ''}`}
+                        onClick={() => setPaymentStatus('PAID')}
+                      >
+                        <CheckCircle2 size={15} />
+                        <span>Paid / Advance Collected</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rd-bk-field">
+                    <label htmlFor="bk-advance-amount">Advance Paid Amount (Optional, INR)</label>
+                    <div className="rd-bk-input-wrap">
+                      <span className="rd-bk-input-prefix">₹</span>
+                      <input
+                        id="bk-advance-amount"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={1000000}
+                        step={1}
+                        value={amountInput}
+                        onChange={(e) => setAmountInput(e.target.value)}
+                        placeholder="0"
+                      />
+                    </div>
+                    {!amountValidation.valid && (
+                      <p className="rd-bk-field-error" role="alert">
+                        {amountValidation.error}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="rd-bk-balance-strip">
+                    <div>
+                      <span>Advance Paid</span>
+                      <strong className="tabular-nums">
+                        {advancePaidInr > 0 ? formatBookingAmountDisplay(advancePaidInr) : '₹0'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>Remaining Balance</span>
+                      <strong className="tabular-nums is-accent">
+                        {formatInrAmount(remainingBalanceInr)}
+                        {foodSummary.hasUnpricedItems ? '+' : ''}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Final Step 2 Footer Actions */}
+              <footer className="rd-bk-wizard-footer">
+                <button
+                  type="button"
+                  className="rd-bk-secondary-btn"
+                  disabled={submitting}
+                  onClick={() => returnToSelectStep()}
+                >
+                  <ArrowLeft size={15} />
+                  <span>Back to Selection</span>
+                </button>
+                <button
+                  type="button"
+                  id="btn-confirm-booking-submit"
+                  className="rd-bk-primary-btn"
+                  disabled={submitting || !autoSchedule.valid || !amountValidation.valid}
+                  onClick={() => void handleConfirmBooking()}
+                >
+                  <CheckCircle2 size={16} />
+                  <span>
+                    {submitting
+                      ? 'Saving Booking...'
+                      : isEditMode
+                        ? 'Save Booking Changes'
+                        : 'Confirm Booking'}
+                  </span>
+                </button>
+              </footer>
+            </div>
+          )}
+        </section>
+
+        {/* Desktop Sticky Live Summary Rail */}
+        <aside className="rd-bk-summary-rail" aria-label="Live booking summary">
+          <h3>Booking Summary</h3>
+          <div className="rd-bk-rail-rows">
+            <div className="rd-bk-rail-row">
+              <span>Customer</span>
+              <strong>{resolvedCustomerName}</strong>
+            </div>
+            <div className="rd-bk-rail-row">
+              <span>Schedule</span>
+              <strong className="tabular-nums">
+                {autoSchedule.startTimeLabel} → {autoSchedule.endTimeLabel}
+              </strong>
+            </div>
+            <div className="rd-bk-rail-row">
+              <span>Date</span>
+              <strong>{autoSchedule.dateLabel} · IST</strong>
+            </div>
+            <div className="rd-bk-rail-row">
+              <span>Duration</span>
+              <strong className="tabular-nums">{autoSchedule.durationLabel}</strong>
+            </div>
+            <div className="rd-bk-rail-row">
+              <span>Setups</span>
+              <strong>
+                {selectedEntries.length === 0
+                  ? 'None selected'
+                  : selectedEntries.map((e) => `${e.name} (${e.playerCount}P)`).join(', ')}
+              </strong>
+            </div>
+            <div className="rd-bk-rail-row">
+              <span>Food</span>
+              <strong>
+                {foodSummary.itemCount === 0
+                  ? 'No food added'
+                  : `${foodSummary.totalQuantity} qty (${formatInrAmount(foodSummary.pricedSubtotalInr)})`}
+              </strong>
             </div>
           </div>
-        </div>
-      )}
+
+          <div className="rd-bk-rail-totals">
+            <div className="rd-bk-rail-row">
+              <span>Gaming Subtotal</span>
+              <strong className="tabular-nums">{formatInrAmount(gamingSubtotalInr)}</strong>
+            </div>
+            <div className="rd-bk-rail-row">
+              <span>Food Subtotal</span>
+              <strong className="tabular-nums">
+                {foodSummary.itemCount === 0
+                  ? '₹0'
+                  : foodSummary.pricedSubtotalInr > 0
+                    ? `${formatInrAmount(foodSummary.pricedSubtotalInr)}${foodSummary.hasUnpricedItems ? '+' : ''}`
+                    : 'At billing'}
+              </strong>
+            </div>
+            {advancePaidInr > 0 && (
+              <div className="rd-bk-rail-row">
+                <span>Advance Paid</span>
+                <strong className="tabular-nums">{formatInrAmount(advancePaidInr)}</strong>
+              </div>
+            )}
+            <div className="rd-bk-rail-grand">
+              <span>{advancePaidInr > 0 ? 'Remaining Balance' : 'Total Amount'}</span>
+              <strong className="tabular-nums">
+                {formatInrAmount(advancePaidInr > 0 ? remainingBalanceInr : estimatedTotalInr)}
+                {foodSummary.hasUnpricedItems ? '+' : ''}
+              </strong>
+            </div>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 };

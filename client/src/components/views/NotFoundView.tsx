@@ -20,30 +20,20 @@ export function NotFoundView({ onNavigate, isAuthenticated }: NotFoundViewProps)
   };
 
   return (
-    <main
-      className="dashboard-access-page"
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '1.5rem',
-      }}
-      role="main"
-      aria-labelledby="not-found-title"
-    >
-      <section
-        className="dashboard-access-stage dashboard-access-stage-compact"
-        style={{ maxWidth: '440px', width: '100%' }}
-      >
-        <div className="dashboard-access-panel" style={{ textAlign: 'center' }}>
-          <div className="dashboard-access-brandbar" style={{ justifyContent: 'center' }}>
-            <div className="dashboard-access-brand-mark">
-              <RdBrandIcon size={24} />
+    <main className="rd-auth-prod-page" role="main" aria-labelledby="not-found-title">
+      <section className="rd-auth-prod-frame">
+        <div className="rd-auth-prod-card" style={{ textAlign: 'center', alignItems: 'center' }}>
+          <div className="rd-auth-prod-brand-left">
+            <div className="rd-auth-prod-logo">
+              <RdBrandIcon size={22} />
             </div>
             <div style={{ textAlign: 'left' }}>
-              <strong>RD GAME ZONE</strong>
-              <span>Operations Platform</span>
+              <strong style={{ display: 'block', fontFamily: 'var(--rd-font-display)', fontSize: '1rem', color: 'var(--rd-ink)' }}>
+                RD Time
+              </strong>
+              <span style={{ fontSize: '0.75rem', color: 'var(--rd-ink-subtle)' }}>
+                Lounge Operations
+              </span>
             </div>
           </div>
 
@@ -51,80 +41,45 @@ export function NotFoundView({ onNavigate, isAuthenticated }: NotFoundViewProps)
             style={{
               width: '56px',
               height: '56px',
-              borderRadius: '16px',
-              background: 'rgba(239, 68, 68, 0.12)',
-              border: '1px solid rgba(239, 68, 68, 0.25)',
+              borderRadius: '18px',
+              background: 'var(--rd-error-bg)',
+              color: 'var(--rd-error)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              margin: '1.5rem auto 1rem',
-              color: '#f87171',
+              marginTop: '0.5rem',
             }}
           >
             <Compass size={28} />
           </div>
 
-          <span
-            style={{
-              fontSize: '0.72rem',
-              fontWeight: 800,
-              letterSpacing: '0.08em',
-              color: '#f87171',
-              textTransform: 'uppercase',
-              display: 'inline-block',
-              background: 'rgba(239, 68, 68, 0.15)',
-              padding: '2px 10px',
-              borderRadius: '12px',
-              marginBottom: '0.5rem',
-            }}
-          >
+          <span className="badge" style={{ background: 'var(--rd-error-bg)', color: 'var(--rd-error)' }}>
             404 · Page Not Found
           </span>
 
-          <h1
-            id="not-found-title"
-            style={{
-              fontSize: '1.4rem',
-              fontWeight: 900,
-              color: '#ffffff',
-              margin: '0 0 0.5rem',
-              letterSpacing: '-0.02em',
-            }}
-          >
-            Unrecognized Route
+          <h1 id="not-found-title" style={{ fontSize: '1.45rem', fontWeight: 900, margin: 0 }}>
+            Page not found
           </h1>
 
-          <p
-            style={{
-              fontSize: '0.84rem',
-              color: '#94a3b8',
-              lineHeight: 1.5,
-              margin: '0 0 1.25rem',
-            }}
-          >
-            The requested path{' '}
+          <p style={{ fontSize: '0.88rem', color: 'var(--rd-ink-muted)', lineHeight: 1.5, margin: 0 }}>
+            The route{' '}
             <code
               style={{
-                background: 'rgba(255, 255, 255, 0.08)',
-                padding: '2px 6px',
-                borderRadius: '4px',
-                color: '#e2e8f0',
-                fontFamily: 'monospace',
-                fontSize: '0.8rem',
+                background: 'rgba(255, 213, 182, 0.45)',
+                padding: '2px 7px',
+                borderRadius: '6px',
+                color: 'var(--rd-primary)',
+                fontFamily: 'var(--rd-font-mono)',
+                fontSize: '0.82rem',
               }}
             >
               {currentPath}
             </code>{' '}
-            does not match any active operational view or public screen.
+            does not match any screen in RD Time Dashboard.
           </p>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-            <button
-              type="button"
-              className="dashboard-access-submit"
-              onClick={handleReturn}
-              style={{ width: '100%', minHeight: '44px', justifyContent: 'center' }}
-            >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', width: '100%', marginTop: '0.4rem' }}>
+            <button type="button" className="rd-auth-prod-cta" onClick={handleReturn}>
               <ArrowLeft size={16} />
               <span>{isAuthenticated ? 'Return to Dashboard' : 'Go to Staff Sign-In'}</span>
             </button>
@@ -134,18 +89,16 @@ export function NotFoundView({ onNavigate, isAuthenticated }: NotFoundViewProps)
               className="btn btn-secondary"
               style={{
                 width: '100%',
-                minHeight: '44px',
+                minHeight: '46px',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '8px',
-                fontSize: '0.85rem',
-                fontWeight: 700,
                 textDecoration: 'none',
               }}
             >
               <Tv size={16} />
-              <span>Open Customer Display (/display)</span>
+              <span>Open Customer Display</span>
             </a>
           </div>
         </div>

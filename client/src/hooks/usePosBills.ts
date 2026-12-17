@@ -525,15 +525,17 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
           await attachChannel(initialToken);
         }
 
-        authUnsub = firebaseAuth.onIdTokenChanged((user) => {
-          if (!user) {
-            cleanupRealtime?.();
-            cleanupRealtime = null;
-            if (mountedRef.current) setRealtimeConnected(false);
-            return;
-          }
-          void user.getIdToken().then((freshToken) => attachChannel(freshToken));
-        });
+        if (firebaseAuth) {
+          authUnsub = firebaseAuth.onIdTokenChanged((user) => {
+            if (!user) {
+              cleanupRealtime?.();
+              cleanupRealtime = null;
+              if (mountedRef.current) setRealtimeConnected(false);
+              return;
+            }
+            void user.getIdToken().then((freshToken) => attachChannel(freshToken));
+          });
+        }
       } catch {
         if (mountedRef.current) setRealtimeConnected(false);
       }

@@ -10,6 +10,12 @@ import type {
   SaveFoodItemInput,
 } from '@rd-dashboard/shared';
 import { notifyFoodCatalogChanged } from '../utils/foodCatalogEvents.ts';
+import { hydrateFoodItemWithMedia, saveFoodItemMedia } from '../services/foodMediaStore.ts';
+import {
+  normalizeFoodImageFit,
+  normalizeFoodImagePosition,
+  sanitizePersistentFoodImageUrl,
+} from '../utils/foodCatalogModel.ts';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -128,10 +134,18 @@ export function normalizeFoodMenuItem(raw: JsonRecord): PosFoodItem {
   const itemType: PosFoodItemType =
     str(raw.itemType ?? raw.item_type).trim().toUpperCase() === 'ADD_ON' ? 'ADD_ON' : 'FOOD';
 
-  return {
+  return hydrateFoodItemWithMedia({
     id: str(raw.id).trim().toLowerCase(),
     code: str(raw.code, str(raw.id).toUpperCase()),
     name: str(raw.name ?? raw.display_name),
+    description: typeof raw.description === 'string' && raw.description.trim() ? raw.description.trim() : null,
+    imageUrl: sanitizePersistentFoodImageUrl(raw.imageUrl ?? raw.image_url),
+    imagePosition: raw.imagePosition ?? raw.image_position
+      ? normalizeFoodImagePosition(raw.imagePosition ?? raw.image_position)
+      : undefined,
+    imageFit: raw.imageFit ?? raw.image_fit
+      ? normalizeFoodImageFit(raw.imageFit ?? raw.image_fit)
+      : undefined,
     category: categoryId,
     categoryLabel: categoryName,
     categoryId,
@@ -144,7 +158,7 @@ export function normalizeFoodMenuItem(raw: JsonRecord): PosFoodItem {
     isActive: boolVal(raw.isActive ?? raw.is_active, true),
     createdAtIso: typeof raw.createdAtIso === 'string' ? raw.createdAtIso : undefined,
     updatedAtIso: typeof raw.updatedAtIso === 'string' ? raw.updatedAtIso : undefined,
-  };
+  });
 }
 
 export function normalizeFoodMenuCatalogResponse(raw: unknown): FoodMenuCatalogResponse {
@@ -267,6 +281,8 @@ export function createFoodMenuAdminApi(deps: FoodMenuAdminApiDeps) {
       throw new FoodMenuAdminApiError('Price must be empty or a whole INR integer between ₹1 and ₹1,00,000.', 'VALIDATION_ERROR');
     }
 
+    const safeImageUrl =
+      input.imageUrl !== undefined ? sanitizePersistentFoodImageUrl(input.imageUrl) : undefined;
     const raw = await callAdminRpc<unknown>('rd_food_menu_save_item', {
       p_payload: {
         id: input.id ?? null,
@@ -276,9 +292,34 @@ export function createFoodMenuAdminApi(deps: FoodMenuAdminApiDeps) {
         priceInr: price,
         sortOrder: Math.max(0, Math.trunc(input.sortOrder)),
         isActive,
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(safeImageUrl !== undefined ? { imageUrl: safeImageUrl } : {}),
+        ...(input.imagePosition !== undefined ? { imagePosition: input.imagePosition } : {}),
+        ...(input.imageFit !== undefined ? { imageFit: input.imageFit } : {}),
       },
     });
     const rec = asRecord(raw);
+    const savedItemId =
+      str(asRecord(rec.item).id).trim().toLowerCase()
+      || input.id?.trim().toLowerCase()
+      || '';
+    const hasMediaPatch =
+      input.imageUrl !== undefined
+      || input.imagePosition !== undefined
+      || input.imageFit !== undefined
+      || input.description !== undefined;
+    if (savedItemId && hasMediaPatch) {
+      saveFoodItemMedia(
+        savedItemId,
+        {
+          imageUrl: input.imageUrl,
+          imagePosition: input.imagePosition,
+          imageFit: input.imageFit,
+          description: input.description,
+        },
+        false,
+      );
+    }
     const catalog = normalizeFoodMenuCatalogResponse(rec.catalog);
     await broadcastChange(catalog.catalogVersion);
     return catalog;
@@ -326,7 +367,7 @@ export const defaultFoodMenuAdminApi = createFoodMenuAdminApi({
   invokeRpc: defaultInvokeAdminRpc,
   getAuthToken: async () => {
     const { firebaseAuth, getFirebaseIdToken, getFirebaseIdTokenResult } = await import('./firebase.ts');
-    const user = firebaseAuth.currentUser;
+    const user = firebaseAuth?.currentUser;
     if (!user || user.isAnonymous || !user.uid) {
       return null;
     }

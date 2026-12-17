@@ -1,35 +1,45 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
   AlertTriangle,
-  BarChart3,
+  ArrowUpRight,
   CheckCircle2,
+  ChevronRight,
   Download,
   ExternalLink,
   FileSpreadsheet,
   FileText,
+  Gamepad2,
+  HelpCircle,
+  Monitor,
+  Receipt,
   RefreshCw,
+  UtensilsCrossed,
 } from 'lucide-react';
 import type {
-  PosBill,
   PosFinancialsFilter,
   PosFinancialsReport,
-  PosHistoryDateRange,
-  PosRevenueCategory,
+  PosSetupCategory,
 } from '@rd-dashboard/shared';
 import {
-  fetchAllPosBillsForExport,
-  fetchPosFinancials,
-} from '../../services/posApi.ts';
-import {
-  exportPosFinancialsToCsv,
-  exportPosFinancialsToExcel,
-  exportPosFinancialsToPdf,
-  formatIstDateRangeLabel,
-  formatIstReportDate,
-  getIstTodayIso,
-  triggerPosExportDownload,
-  type PosCsvExportType,
-} from '../../utils/posReportExporter.ts';
+  buildCategoryRevenuePresentation,
+  buildMatrixChartModel,
+  buildPaymentSplitSummary,
+  computeFinancialReconciliationSummary,
+  filterAndGroupFoodRevenue,
+  formatInrAmount,
+  formatSignedInrDiff,
+  getAuthoritativeFoodSalesInr,
+  getAuthoritativeSetupSalesInr,
+  groupSetupRevenueByCategory,
+  type FinancialReconciliationSummary,
+} from '../../utils/posFinancialsModel.ts';
+import { formatIstReportDate } from '../../utils/posReportExporter.ts';
+import { FoodOrderThumbnail } from '../history/HistoryFoodArtwork.tsx';
+import { PosFinancialsPeriodBar } from './financials/PosFinancialsPeriodBar.tsx';
+import { PaymentSplitGauge, TallyMatrixBarChart } from './financials/PosFinancialsCharts.tsx';
+
+export { computeFinancialReconciliationSummary };
+export type { FinancialReconciliationSummary };
 
 export interface PosFinancialsViewProps {
   readonly financials: PosFinancialsReport | null;
@@ -39,89 +49,10 @@ export interface PosFinancialsViewProps {
   readonly onChangeFilter: (next: PosFinancialsFilter) => void;
   readonly onRefresh: () => void;
   readonly onInspectDateBills: (businessDate: string) => void;
-}
-
-export interface FinancialReconciliationSummary {
-  readonly salesVsReceivedDiffInr: number;
-  readonly cashVsLedgerDiffInr: number;
-  readonly upiVsLedgerDiffInr: number;
-  readonly setupSumDiffInr: number;
-  readonly foodSumDiffInr: number;
-  readonly isBalanced: boolean;
-  readonly warningReasons: readonly string[];
-}
-
-const DATE_TABS: readonly { id: PosHistoryDateRange; label: string }[] = [
-  { id: 'today', label: 'Today' },
-  { id: 'yesterday', label: 'Yesterday' },
-  { id: 'last7days', label: 'Last 7 Days' },
-  { id: 'thismonth', label: 'This Month' },
-  { id: 'thisyear', label: 'This Year' },
-  { id: 'custom', label: 'Custom' },
-];
-
-const SETUP_CATEGORY_ORDER: readonly PosRevenueCategory[] = [
-  '32_ps4',
-  '50_ps5',
-  '50_ps4',
-  '65_ps5',
-  'pro_pc',
-  'regular_pc',
-];
-
-const CSV_DATASET_LABELS: readonly { id: PosCsvExportType; label: string }[] = [
-  { id: 'bill_details', label: 'CSV: Bill Details' },
-  { id: 'cash_transactions', label: 'CSV: Cash Transactions' },
-  { id: 'upi_transactions', label: 'CSV: UPI Transactions' },
-  { id: 'setup_revenue', label: 'CSV: Setup-wise Revenue' },
-];
-
-export function computeFinancialReconciliationSummary(
-  financials: PosFinancialsReport,
-): FinancialReconciliationSummary {
-  const salesVsReceivedDiffInr = financials.totalBilledSalesInr - financials.totalReceivedInr;
-  const cashVsLedgerDiffInr = financials.totalCashInr - financials.paymentBreakdown.ledgerCashInr;
-  const upiVsLedgerDiffInr = financials.totalUpiInr - financials.paymentBreakdown.ledgerUpiInr;
-  const setupTotal = financials.setupRevenue.reduce((sum, s) => sum + s.totalRevenueInr, 0);
-  const foodTotal = (financials.foodRevenue ?? []).reduce((sum, f) => sum + f.totalRevenueInr, 0);
-  const expectedFoodSales = financials.totalFoodSalesInr ?? foodTotal;
-  const expectedSetupSales = financials.totalSetupSalesInr ?? (financials.totalBilledSalesInr - expectedFoodSales);
-  const setupSumDiffInr = expectedSetupSales - setupTotal;
-  const foodSumDiffInr = financials.foodRevenue && financials.foodRevenue.length > 0
-    ? expectedFoodSales - foodTotal
-    : 0;
-
-  const warningReasons: string[] = [];
-  if (financials.totalCashInr + financials.totalUpiInr !== financials.totalReceivedInr) {
-    warningReasons.push(
-      `Cash (₹${financials.totalCashInr}) + UPI (₹${financials.totalUpiInr}) does not equal Total Received (₹${financials.totalReceivedInr}).`,
-    );
-  }
-  if (salesVsReceivedDiffInr !== 0) {
-    warningReasons.push(`Total Sales minus Total Received variance is ₹${salesVsReceivedDiffInr}.`);
-  }
-  if (cashVsLedgerDiffInr !== 0) {
-    warningReasons.push(`Header Cash differs from Cash Ledger sum by ₹${cashVsLedgerDiffInr}.`);
-  }
-  if (upiVsLedgerDiffInr !== 0) {
-    warningReasons.push(`Header UPI differs from UPI Ledger sum by ₹${upiVsLedgerDiffInr}.`);
-  }
-  if (financials.setupRevenue.length > 0 && setupSumDiffInr !== 0) {
-    warningReasons.push(`Setup-wise sum differs from Setup Sales by ₹${setupSumDiffInr}.`);
-  }
-  if (foodSumDiffInr !== 0) {
-    warningReasons.push(`Food-wise sum differs from Food Sales by ₹${foodSumDiffInr}.`);
-  }
-
-  return {
-    salesVsReceivedDiffInr,
-    cashVsLedgerDiffInr,
-    upiVsLedgerDiffInr,
-    setupSumDiffInr,
-    foodSumDiffInr,
-    isBalanced: warningReasons.length === 0,
-    warningReasons,
-  };
+  readonly onOpenFoodRevenue?: (categoryFilter?: string) => void;
+  readonly onOpenSetupRevenue?: (category?: PosSetupCategory) => void;
+  readonly onOpenExports?: () => void;
+  readonly onOpenAllBills?: () => void;
 }
 
 export function PosFinancialsView({
@@ -132,619 +63,672 @@ export function PosFinancialsView({
   onChangeFilter,
   onRefresh,
   onInspectDateBills,
+  onOpenFoodRevenue,
+  onOpenSetupRevenue,
+  onOpenExports,
+  onOpenAllBills,
 }: PosFinancialsViewProps) {
-  const [csvType, setCsvType] = useState<PosCsvExportType>('bill_details');
-  const [exportBusyFormat, setExportBusyFormat] = useState<'pdf' | 'excel' | 'csv' | null>(null);
-  const [exportStatus, setExportStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-
-  const hasInvertedCustomDates = Boolean(
-    filter.dateRange === 'custom'
-    && filter.startDate
-    && filter.endDate
-    && filter.startDate > filter.endDate,
-  );
-
   const reconciliation = useMemo(
-    () => (financials ? computeFinancialReconciliationSummary(financials) : null),
+    () => computeFinancialReconciliationSummary(financials),
     [financials],
   );
 
-  const periodLabel = useMemo(() => {
-    if (financials) return formatIstDateRangeLabel(financials);
-    if (filter.dateRange === 'custom') {
-      if (filter.startDate && filter.endDate) {
-        return filter.startDate === filter.endDate
-          ? formatIstReportDate(filter.startDate)
-          : `${formatIstReportDate(filter.startDate)} to ${formatIstReportDate(filter.endDate)}`;
-      }
-      return 'Select Custom Dates';
-    }
-    return `Today · ${formatIstReportDate(getIstTodayIso())}`;
-  }, [financials, filter]);
+  const paymentSplit = useMemo(
+    () => (financials ? buildPaymentSplitSummary(financials) : null),
+    [financials],
+  );
 
-  const orderedCategories = useMemo(() => {
-    if (!financials) return [];
-    const setupRank = new Map(SETUP_CATEGORY_ORDER.map((cat, idx) => [cat, idx]));
-    return [...financials.categoryRevenue].sort((a, b) => {
-      const aSetupIdx = setupRank.get(a.category);
-      const bSetupIdx = setupRank.get(b.category);
-      if (aSetupIdx !== undefined && bSetupIdx !== undefined) return aSetupIdx - bSetupIdx;
-      if (aSetupIdx !== undefined) return -1;
-      if (bSetupIdx !== undefined) return 1;
-      const sortA = a.categorySortOrder ?? 9999;
-      const sortB = b.categorySortOrder ?? 9999;
-      if (sortA !== sortB) return sortA - sortB;
-      return a.categoryLabel.localeCompare(b.categoryLabel);
-    });
-  }, [financials]);
+  const categories = useMemo(
+    () => (financials ? buildCategoryRevenuePresentation(financials) : []),
+    [financials],
+  );
 
-  const orderedSetupsByCategory = useMemo(() => {
-    if (!financials) return [];
-    return SETUP_CATEGORY_ORDER
-      .map((category) => {
-        const rows = financials.setupRevenue.filter((s) => s.category === category);
-        const catTotal = rows.reduce((sum, r) => sum + r.totalRevenueInr, 0);
-        return {
-          category,
-          categoryLabel: rows[0]?.categoryLabel ?? category,
-          rows,
-          catTotal,
-        };
-      })
-      .filter((group) => group.rows.length > 0);
-  }, [financials]);
+  const setupGroups = useMemo(
+    () => (financials ? groupSetupRevenueByCategory(financials) : []),
+    [financials],
+  );
 
-  const runAuthoritativeExport = async (format: 'pdf' | 'excel' | 'csv') => {
-    if (exportBusyFormat) return;
-    setExportBusyFormat(format);
-    setExportStatus(null);
+  const foodSummary = useMemo(
+    () => filterAndGroupFoodRevenue(financials?.foodRevenue, { sortBy: 'revenue' }),
+    [financials?.foodRevenue],
+  );
 
-    try {
-      const freshFinancials = await fetchPosFinancials(filter);
-      const needsCompleteBills = format !== 'csv' || csvType !== 'setup_revenue';
-      const bills: PosBill[] | undefined = needsCompleteBills
-        ? await fetchAllPosBillsForExport(filter)
-        : undefined;
+  const matrixChart = useMemo(
+    () => (financials ? buildMatrixChartModel(financials) : null),
+    [financials],
+  );
 
-      const generatedAtIso = new Date().toISOString();
-      if (format === 'pdf') {
-        const result = await exportPosFinancialsToPdf({
-          financials: freshFinancials,
-          bills,
-          variant: 'detailed',
-          generatedAtIso,
-        });
-        triggerPosExportDownload(result);
-        setExportStatus({ type: 'success', text: `Downloaded PDF report: ${result.filename}` });
-      } else if (format === 'excel') {
-        const result = await exportPosFinancialsToExcel({
-          financials: freshFinancials,
-          bills,
-          generatedAtIso,
-        });
-        triggerPosExportDownload(result);
-        setExportStatus({ type: 'success', text: `Downloaded 6-sheet Excel workbook: ${result.filename}` });
-      } else {
-        const result = exportPosFinancialsToCsv({
-          financials: freshFinancials,
-          bills,
-          csvType,
-          generatedAtIso,
-        });
-        triggerPosExportDownload(result);
-        setExportStatus({ type: 'success', text: `Downloaded CSV report: ${result.filename}` });
-      }
-    } catch (err) {
-      setExportStatus({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Report export blocked or failed.',
-      });
-    } finally {
-      setExportBusyFormat(null);
-    }
-  };
+  const setupSalesInr = financials ? getAuthoritativeSetupSalesInr(financials) : 0;
+  const foodSalesInr = financials ? getAuthoritativeFoodSalesInr(financials) : 0;
+  const topFoodItems = foodSummary.filteredItems.slice(0, 5);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.05rem' }}>
-      {/* Period Selector & Authoritative Report Downloads */}
-      <section className="history-filter-bar" aria-label="Financials filters and downloads" style={{ marginBottom: 0 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-          <div className="filter-pill-group" role="group" aria-label="Financial reporting period">
-            {DATE_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                className={`filter-tab-pill ${(filter.dateRange ?? 'today') === tab.id ? 'active' : ''}`}
-                onClick={() =>
-                  onChangeFilter({
-                    dateRange: tab.id,
-                    businessDate: undefined,
-                    startDate: tab.id === 'custom' ? (filter.startDate ?? getIstTodayIso()) : undefined,
-                    endDate: tab.id === 'custom' ? (filter.endDate ?? getIstTodayIso()) : undefined,
-                  })
-                }
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
-            <span className="pos-period-pill">{periodLabel} (IST)</span>
-            <button
-              type="button"
-              className="btn btn-secondary compact"
-              disabled={loading}
-              onClick={onRefresh}
-            >
-              <RefreshCw size={13} />
-              <span>{loading ? 'Refreshing...' : 'Refresh Financials'}</span>
-            </button>
-          </div>
-        </div>
-
-        {filter.dateRange === 'custom' && (
-          <div className="custom-date-inputs" style={{ flexWrap: 'wrap' }}>
-            <input
-              type="date"
-              className="filter-input-date"
-              value={filter.startDate ?? ''}
-              max={filter.endDate ?? undefined}
-              onChange={(e) => onChangeFilter({ ...filter, dateRange: 'custom', startDate: e.target.value || undefined })}
-              aria-label="Financials start date"
-            />
-            <span style={{ color: 'var(--text-muted)' }}>to</span>
-            <input
-              type="date"
-              className="filter-input-date"
-              value={filter.endDate ?? ''}
-              min={filter.startDate ?? undefined}
-              onChange={(e) => onChangeFilter({ ...filter, dateRange: 'custom', endDate: e.target.value || undefined })}
-              aria-label="Financials end date"
-            />
-            {hasInvertedCustomDates && (
-              <span style={{ fontSize: '0.76rem', color: 'var(--accent-red)', fontWeight: 700 }}>
-                Start date cannot be after end date.
-              </span>
-            )}
-          </div>
-        )}
-
-        <div className="pos-export-toolbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-            <Download size={14} color="var(--accent-cyan)" />
-            <span style={{ fontSize: '0.76rem', fontWeight: 800, color: 'var(--text-secondary)', letterSpacing: '0.06em' }}>
-              AUTHORITATIVE EXPORTS
-            </span>
-          </div>
-
-          <div className="pos-export-actions">
-            <button
-              type="button"
-              className="btn btn-primary compact"
-              disabled={!financials || loading || hasInvertedCustomDates || exportBusyFormat !== null}
-              onClick={() => void runAuthoritativeExport('pdf')}
-            >
-              <FileText size={14} />
-              <span>{exportBusyFormat === 'pdf' ? 'Generating PDF...' : 'Download PDF'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-secondary compact"
-              disabled={!financials || loading || hasInvertedCustomDates || exportBusyFormat !== null}
-              onClick={() => void runAuthoritativeExport('excel')}
-            >
-              <FileSpreadsheet size={14} />
-              <span>{exportBusyFormat === 'excel' ? 'Generating Excel...' : 'Download Excel (.xlsx)'}</span>
-            </button>
-
-            <div className="pos-csv-group">
-              <select
-                className="filter-select"
-                aria-label="CSV export dataset"
-                value={csvType}
-                onChange={(e) => setCsvType(e.target.value as PosCsvExportType)}
-              >
-                {CSV_DATASET_LABELS.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="btn btn-secondary compact"
-                disabled={!financials || loading || hasInvertedCustomDates || exportBusyFormat !== null}
-                onClick={() => void runAuthoritativeExport('csv')}
-              >
-                <Download size={14} />
-                <span>{exportBusyFormat === 'csv' ? 'Generating...' : 'Download CSV'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
+    <div className="rd-posf-page">
+      {/* Unified Reporting Period Selector */}
+      <PosFinancialsPeriodBar
+        financials={financials}
+        filter={filter}
+        loading={loading}
+        onChangeFilter={onChangeFilter}
+        onRefresh={onRefresh}
+      />
 
       {error && (
-        <div className="apple-error-banner" role="alert" style={{ marginBottom: 0, justifyContent: 'space-between' }}>
-          <span>{error}</span>
-          <button type="button" className="btn btn-secondary compact" onClick={onRefresh}>
-            Retry
+        <div className="rd-posf-alert is-error" role="alert">
+          <div className="rd-posf-alert-copy">
+            <AlertTriangle size={16} />
+            <span>{error}</span>
+          </div>
+          <button type="button" className="rd-posf-alert-btn" onClick={onRefresh}>
+            <RefreshCw size={13} />
+            <span>Retry</span>
           </button>
         </div>
       )}
 
-      {exportStatus && (
-        <div
-          id="pos-export-status"
-          className={exportStatus.type === 'error' ? 'apple-error-banner' : 'pos-info-banner'}
-          role={exportStatus.type === 'error' ? 'alert' : 'status'}
-          style={{ marginBottom: 0 }}
-        >
-          <span>{exportStatus.text}</span>
-        </div>
-      )}
-
       {loading && !financials ? (
-        <div className="pos-section-card" style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
-          Loading authoritative server financials from PostgreSQL...
-        </div>
+        <section className="rd-posf-skeleton-stack" aria-label="Loading POS financials">
+          <div className="rd-posf-skeleton is-hero" />
+          <div className="rd-posf-kpi-grid">
+            <div className="rd-posf-skeleton is-kpi" />
+            <div className="rd-posf-skeleton is-kpi" />
+            <div className="rd-posf-skeleton is-kpi" />
+            <div className="rd-posf-skeleton is-kpi" />
+          </div>
+          <div className="rd-posf-skeleton is-card" />
+        </section>
       ) : !financials ? (
-        <div className="pos-section-card" style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
-          Financial aggregates unavailable. Connect to cloud and press Refresh Financials.
-        </div>
+        <section className="rd-posf-empty-card" aria-label="Financials unavailable">
+          <Receipt size={28} strokeWidth={1.9} />
+          <h2>Financial report unavailable</h2>
+          <p>
+            Connect to the cloud ledger and refresh to load standalone POS sales, payment splits, and reconciliation totals.
+          </p>
+          <button type="button" className="rd-posf-primary-btn" onClick={onRefresh}>
+            <RefreshCw size={14} />
+            <span>Refresh Financials</span>
+          </button>
+        </section>
       ) : (
         <>
-          {reconciliation && !reconciliation.isBalanced && (
-            <div className="apple-error-banner" role="alert" style={{ marginBottom: 0, alignItems: 'flex-start' }}>
-              <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: '0.1rem' }} />
-              <div>
-                <strong>Reconciliation Warning — Discrepancy Detected</strong>
-                <div style={{ fontSize: '0.78rem', marginTop: '0.2rem' }}>
-                  {reconciliation.warningReasons.join(' ')}
+          {/* Reconciliation Discrepancy Banner (Never Suppressed) */}
+          {reconciliation.status === 'difference' && (
+            <div className="rd-posf-alert is-error" role="alert">
+              <div className="rd-posf-alert-copy">
+                <AlertTriangle size={17} />
+                <div>
+                  <strong>Reconciliation Difference Detected</strong>
+                  <p>{reconciliation.warningReasons.join(' ')}</p>
                 </div>
               </div>
             </div>
           )}
 
-          {/* 5 Main KPI Cards */}
-          <section className="pos-financials-kpi-grid" aria-label="Financial KPIs">
-            <div className="pos-kpi-card">
-              <span className="pos-kpi-label">Total Sales</span>
-              <strong className="pos-kpi-value">₹{financials.totalBilledSalesInr.toLocaleString('en-IN')}</strong>
-            </div>
-            <div className="pos-kpi-card">
-              <span className="pos-kpi-label">Cash Received</span>
-              <strong className="pos-kpi-value" style={{ color: 'var(--accent-emerald)' }}>
-                ₹{financials.totalCashInr.toLocaleString('en-IN')}
-              </strong>
-            </div>
-            <div className="pos-kpi-card">
-              <span className="pos-kpi-label">UPI Received</span>
-              <strong className="pos-kpi-value" style={{ color: 'var(--accent-cyan)' }}>
-                ₹{financials.totalUpiInr.toLocaleString('en-IN')}
-              </strong>
-            </div>
-            <div className="pos-kpi-card">
-              <span className="pos-kpi-label">Total Received</span>
-              <strong className="pos-kpi-value">₹{financials.totalReceivedInr.toLocaleString('en-IN')}</strong>
-            </div>
-            <div className="pos-kpi-card">
-              <span className="pos-kpi-label">Number of Bills</span>
-              <strong className="pos-kpi-value">{financials.billCount}</strong>
-            </div>
-          </section>
+          {/* 1. HERO FINANCIAL OVERVIEW + QUICK DRILL-DOWN TILES + 2-COL SUPPORTING KPIs */}
+          <section className="rd-posf-overview-grid" aria-label="POS financial overview">
+            <div className="rd-posf-hero-stack">
+              {/* Tally-inspired Charcoal Balance Card adapted to RD */}
+              <div className="rd-posf-hero-card">
+                <div className="rd-posf-hero-top">
+                  <span className="rd-posf-hero-label">Total POS Sales</span>
+                  <span className="rd-posf-hero-currency">INR · Counter POS</span>
+                </div>
 
-          {/* Payment Breakdown + Accounting Reconciliation Side-by-Side */}
-          <div className="pos-financials-split-grid">
-            <section className="pos-section-card" aria-label="Payment settlement breakdown">
-              <div className="pos-section-heading">
-                <h2>Payment Mode Breakdown</h2>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  Canonical non-duplicated ledger
+                <div className="rd-posf-hero-amount tabular-nums">
+                  {formatInrAmount(financials.totalBilledSalesInr)}
+                </div>
+
+                <div className="rd-posf-hero-split-line">
+                  <span>
+                    Setup Sales <strong className="tabular-nums">{formatInrAmount(setupSalesInr)}</strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Food &amp; Add-ons <strong className="tabular-nums">{formatInrAmount(foodSalesInr)}</strong>
+                  </span>
+                </div>
+
+                <div className="rd-posf-hero-bottom">
+                  <span className="rd-posf-hero-bills tabular-nums">
+                    {financials.billCount} confirmed {financials.billCount === 1 ? 'bill' : 'bills'}
+                  </span>
+                  <span className="rd-posf-hero-emblem" aria-hidden="true">
+                    <span className="rd-posf-emblem-dot is-orange" />
+                    <span className="rd-posf-emblem-dot is-white" />
+                  </span>
+                </div>
+              </div>
+
+              {/* 4 Tactile Quick Destination Tiles (Tally middle-screen rhythm) */}
+              <div className="rd-posf-quick-grid" role="navigation" aria-label="Financial breakdown shortcuts">
+                <button
+                  type="button"
+                  className="rd-posf-quick-tile is-accent"
+                  onClick={() => onOpenExports?.()}
+                >
+                  <span className="rd-posf-quick-icon is-orange">
+                    <Download size={17} strokeWidth={2.2} />
+                  </span>
+                  <span className="rd-posf-quick-label">Exports</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="rd-posf-quick-tile"
+                  onClick={() => onOpenSetupRevenue?.()}
+                >
+                  <span className="rd-posf-quick-icon">
+                    <Gamepad2 size={17} strokeWidth={2.1} />
+                  </span>
+                  <span className="rd-posf-quick-label">Setups</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="rd-posf-quick-tile"
+                  onClick={() => onOpenFoodRevenue?.()}
+                >
+                  <span className="rd-posf-quick-icon">
+                    <UtensilsCrossed size={17} strokeWidth={2.1} />
+                  </span>
+                  <span className="rd-posf-quick-label">Food</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="rd-posf-quick-tile"
+                  onClick={() => onOpenAllBills?.()}
+                >
+                  <span className="rd-posf-quick-icon">
+                    <Receipt size={17} strokeWidth={2.1} />
+                  </span>
+                  <span className="rd-posf-quick-label">All Bills</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 2-Column Supporting KPI Grid */}
+            <div className="rd-posf-kpi-grid" aria-label="Key financial metrics">
+              <div className="rd-posf-kpi-card">
+                <span className="rd-posf-kpi-label">Cash Received</span>
+                <strong className="rd-posf-kpi-value is-cash tabular-nums">
+                  {formatInrAmount(financials.totalCashInr)}
+                </strong>
+                <span className="rd-posf-kpi-sub tabular-nums">
+                  {paymentSplit ? `${paymentSplit.cashSharePct.toFixed(1)}% of received` : '—'}
                 </span>
               </div>
 
-              <div className="booking-summary-card">
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Full Cash Bills ({financials.paymentBreakdown.fullCashCount})</span>
-                  <span className="summary-card-value" style={{ color: 'var(--accent-emerald)' }}>
-                    ₹{financials.paymentBreakdown.fullCashTotalInr.toLocaleString('en-IN')}
-                  </span>
-                </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Full UPI Bills ({financials.paymentBreakdown.fullUpiCount})</span>
-                  <span className="summary-card-value" style={{ color: 'var(--accent-cyan)' }}>
-                    ₹{financials.paymentBreakdown.fullUpiTotalInr.toLocaleString('en-IN')}
-                  </span>
-                </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">
-                    Cash + UPI Split ({financials.paymentBreakdown.partialSplitCount} bills: ₹{financials.paymentBreakdown.partialCashInr} Cash / ₹{financials.paymentBreakdown.partialUpiInr} UPI)
-                  </span>
-                  <span className="summary-card-value">
-                    ₹{financials.paymentBreakdown.partialTotalInr.toLocaleString('en-IN')}
-                  </span>
-                </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Total Cash Collected</span>
-                  <span className="summary-card-value" style={{ color: 'var(--accent-emerald)' }}>
-                    ₹{financials.totalCashInr.toLocaleString('en-IN')}
-                  </span>
-                </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Total UPI Collected</span>
-                  <span className="summary-card-value" style={{ color: 'var(--accent-cyan)' }}>
-                    ₹{financials.totalUpiInr.toLocaleString('en-IN')}
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            <section className="pos-section-card" aria-label="Financial reconciliation summary">
-              <div className="pos-section-heading">
-                <h2>Financial Reconciliation</h2>
-                {reconciliation?.isBalanced ? (
-                  <span className="badge badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-                    <CheckCircle2 size={12} />
-                    <span>Balanced (₹0 Diff)</span>
-                  </span>
-                ) : (
-                  <span className="badge badge-danger">Variance Found</span>
-                )}
+              <div className="rd-posf-kpi-card">
+                <span className="rd-posf-kpi-label">UPI Received</span>
+                <strong className="rd-posf-kpi-value is-upi tabular-nums">
+                  {formatInrAmount(financials.totalUpiInr)}
+                </strong>
+                <span className="rd-posf-kpi-sub tabular-nums">
+                  {paymentSplit ? `${paymentSplit.upiSharePct.toFixed(1)}% of received` : '—'}
+                </span>
               </div>
 
-              <div className="booking-summary-card">
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Total Sales</span>
-                  <span className="summary-card-value">₹{financials.totalBilledSalesInr.toLocaleString('en-IN')}</span>
+              <div className="rd-posf-kpi-card">
+                <span className="rd-posf-kpi-label">Total Received</span>
+                <strong className="rd-posf-kpi-value tabular-nums">
+                  {formatInrAmount(financials.totalReceivedInr)}
+                </strong>
+                <span className="rd-posf-kpi-sub">
+                  {reconciliation.status === 'balanced'
+                    ? 'Matches billed sales'
+                    : `Diff ${formatSignedInrDiff(reconciliation.salesVsReceivedDiffInr)}`}
+                </span>
+              </div>
+
+              <div className="rd-posf-kpi-card">
+                <span className="rd-posf-kpi-label">Confirmed Bills</span>
+                <strong className="rd-posf-kpi-value tabular-nums">
+                  {financials.billCount}
+                </strong>
+                <span className="rd-posf-kpi-sub tabular-nums">
+                  {financials.paymentBreakdown.partialSplitCount > 0
+                    ? `${financials.paymentBreakdown.partialSplitCount} Cash + UPI split`
+                    : 'Standalone POS only'}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. PAYMENT MODE BREAKDOWN + 3. FINANCIAL RECONCILIATION */}
+          <div className="rd-posf-two-col">
+            {paymentSplit && (
+              <section className="rd-posf-card" aria-label="Payment mode breakdown">
+                <div className="rd-posf-card-head">
+                  <div>
+                    <h2>Payment Mode Breakdown</h2>
+                    <p>Canonical non-duplicated counter ledger</p>
+                  </div>
                 </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Total Cash (Header / Ledger)</span>
-                  <span className="summary-card-value" style={{ color: 'var(--accent-emerald)' }}>
-                    ₹{financials.totalCashInr} / ₹{financials.paymentBreakdown.ledgerCashInr}
-                  </span>
+
+                <PaymentSplitGauge split={paymentSplit} />
+
+                <div className="rd-posf-ledger-list">
+                  <div className="rd-posf-ledger-row">
+                    <div className="rd-posf-ledger-copy">
+                      <strong>Full Cash Bills</strong>
+                      <span>
+                        {paymentSplit.fullCashCount} {paymentSplit.fullCashCount === 1 ? 'bill' : 'bills'}
+                      </span>
+                    </div>
+                    <strong className="rd-posf-ledger-amt is-cash tabular-nums">
+                      {formatInrAmount(paymentSplit.fullCashTotalInr)}
+                    </strong>
+                  </div>
+
+                  <div className="rd-posf-ledger-row">
+                    <div className="rd-posf-ledger-copy">
+                      <strong>Full UPI Bills</strong>
+                      <span>
+                        {paymentSplit.fullUpiCount} {paymentSplit.fullUpiCount === 1 ? 'bill' : 'bills'}
+                      </span>
+                    </div>
+                    <strong className="rd-posf-ledger-amt is-upi tabular-nums">
+                      {formatInrAmount(paymentSplit.fullUpiTotalInr)}
+                    </strong>
+                  </div>
+
+                  <div className="rd-posf-ledger-row">
+                    <div className="rd-posf-ledger-copy">
+                      <strong>Cash + UPI Split Bills</strong>
+                      <span className="tabular-nums">
+                        {paymentSplit.partialSplitCount}{' '}
+                        {paymentSplit.partialSplitCount === 1 ? 'bill' : 'bills'} ·{' '}
+                        {formatInrAmount(paymentSplit.partialCashInr)} Cash /{' '}
+                        {formatInrAmount(paymentSplit.partialUpiInr)} UPI
+                      </span>
+                    </div>
+                    <strong className="rd-posf-ledger-amt tabular-nums">
+                      {formatInrAmount(paymentSplit.partialTotalInr)}
+                    </strong>
+                  </div>
                 </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Total UPI (Header / Ledger)</span>
-                  <span className="summary-card-value" style={{ color: 'var(--accent-cyan)' }}>
-                    ₹{financials.totalUpiInr} / ₹{financials.paymentBreakdown.ledgerUpiInr}
-                  </span>
+              </section>
+            )}
+
+            <section className="rd-posf-card" aria-label="Financial reconciliation">
+              <div className="rd-posf-card-head">
+                <div>
+                  <h2>Financial Reconciliation</h2>
+                  <p>Header totals verified against payment ledger</p>
                 </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Total Received</span>
-                  <span className="summary-card-value">₹{financials.totalReceivedInr.toLocaleString('en-IN')}</span>
+                <span
+                  className={`rd-posf-recon-status is-${reconciliation.status}`}
+                  aria-label={`Reconciliation status: ${
+                    reconciliation.status === 'balanced'
+                      ? 'Balanced'
+                      : reconciliation.status === 'difference'
+                        ? 'Difference detected'
+                        : 'Unable to verify'
+                  }`}
+                >
+                  {reconciliation.status === 'balanced' ? (
+                    <>
+                      <CheckCircle2 size={15} />
+                      <span>Balanced</span>
+                    </>
+                  ) : reconciliation.status === 'difference' ? (
+                    <>
+                      <AlertTriangle size={15} />
+                      <span>Difference</span>
+                    </>
+                  ) : (
+                    <>
+                      <HelpCircle size={15} />
+                      <span>Unverified</span>
+                    </>
+                  )}
+                </span>
+              </div>
+
+              {/* Expected vs Received vs Difference */}
+              <div className="rd-posf-recon-compare">
+                <div className="rd-posf-recon-cell">
+                  <span>Expected Sales</span>
+                  <strong className="tabular-nums">
+                    {formatInrAmount(reconciliation.expectedTotalInr)}
+                  </strong>
                 </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Setup Sales / Food Sales</span>
-                  <span className="summary-card-value">
-                    ₹{(financials.totalSetupSalesInr ?? (financials.totalBilledSalesInr - (financials.totalFoodSalesInr ?? 0))).toLocaleString('en-IN')}
-                    {' / '}
-                    <span style={{ color: 'var(--accent-cyan)' }}>
-                      ₹{(financials.totalFoodSalesInr ?? 0).toLocaleString('en-IN')}
-                    </span>
-                  </span>
+                <div className="rd-posf-recon-cell">
+                  <span>Received</span>
+                  <strong className="tabular-nums">
+                    {formatInrAmount(reconciliation.receivedTotalInr)}
+                  </strong>
                 </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Difference (Total Sales - Total Received)</span>
-                  <span
-                    className="summary-card-value"
-                    style={{
-                      color: (reconciliation?.salesVsReceivedDiffInr ?? 0) === 0
-                        ? 'var(--accent-emerald)'
-                        : 'var(--accent-red)',
-                    }}
+                <div className="rd-posf-recon-cell">
+                  <span>Difference</span>
+                  <strong
+                    className={`tabular-nums ${
+                      reconciliation.salesVsReceivedDiffInr === 0 ? 'is-cash' : 'is-danger'
+                    }`}
                   >
-                    ₹{reconciliation?.salesVsReceivedDiffInr ?? 0}
-                  </span>
+                    {formatSignedInrDiff(reconciliation.salesVsReceivedDiffInr)}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="rd-posf-ledger-list">
+                <div className="rd-posf-ledger-row">
+                  <div className="rd-posf-ledger-copy">
+                    <strong>Cash Header vs Ledger</strong>
+                    <span>
+                      {reconciliation.cashVsLedgerDiffInr === 0 ? 'Matched' : 'Variance found'}
+                    </span>
+                  </div>
+                  <strong className="rd-posf-ledger-amt is-cash tabular-nums">
+                    {formatInrAmount(financials.totalCashInr)} /{' '}
+                    {formatInrAmount(financials.paymentBreakdown.ledgerCashInr)}
+                  </strong>
+                </div>
+
+                <div className="rd-posf-ledger-row">
+                  <div className="rd-posf-ledger-copy">
+                    <strong>UPI Header vs Ledger</strong>
+                    <span>
+                      {reconciliation.upiVsLedgerDiffInr === 0 ? 'Matched' : 'Variance found'}
+                    </span>
+                  </div>
+                  <strong className="rd-posf-ledger-amt is-upi tabular-nums">
+                    {formatInrAmount(financials.totalUpiInr)} /{' '}
+                    {formatInrAmount(financials.paymentBreakdown.ledgerUpiInr)}
+                  </strong>
+                </div>
+
+                <div className="rd-posf-ledger-row">
+                  <div className="rd-posf-ledger-copy">
+                    <strong>Setup Sales / Food Sales</strong>
+                    <span>Independent gaming &amp; counter food totals</span>
+                  </div>
+                  <strong className="rd-posf-ledger-amt tabular-nums">
+                    {formatInrAmount(setupSalesInr)} / {formatInrAmount(foodSalesInr)}
+                  </strong>
                 </div>
               </div>
             </section>
           </div>
 
-          {/* Category Totals & Revenue Share */}
-          <section className="pos-section-card" aria-label="Category-wise revenue">
-            <div className="pos-section-heading">
-              <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                <BarChart3 size={16} color="var(--accent-cyan)" />
-                <span>Category-wise Revenue</span>
-              </h2>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                {orderedCategories.length} Revenue Categories
-              </span>
-            </div>
-
-            <div className="pos-cat-revenue-grid">
-              {orderedCategories.map((cat) => {
-                const sharePct = financials.totalBilledSalesInr > 0
-                  ? Math.round((cat.totalRevenueInr / financials.totalBilledSalesInr) * 1000) / 10
-                  : 0;
-
-                return (
-                  <div key={cat.category} className="pos-cat-revenue-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                      <strong style={{ fontSize: '0.84rem', color: 'var(--text-primary)' }}>{cat.categoryLabel}</strong>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, color: 'var(--accent-cyan)' }}>
-                        ₹{cat.totalRevenueInr.toLocaleString('en-IN')}
-                      </span>
-                    </div>
-                    <div className="pos-cat-progress-track" aria-hidden="true">
-                      <div
-                        className="pos-cat-progress-fill"
-                        style={{ width: `${Math.min(100, Math.max(0, sharePct))}%` }}
-                      />
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      <span>{cat.billCount} bill{cat.billCount === 1 ? '' : 's'}</span>
-                      <span>{sharePct.toFixed(1)}% of sales</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Setup-wise Revenue (All 16 Setups Organized by Category) */}
-          <section className="pos-section-card" aria-label="Setup-wise revenue">
-            <div className="pos-section-heading">
-              <h2>Setup-wise Revenue (All 16 Setups)</h2>
-              <span style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
-                Setup Sales: ₹{(financials.totalSetupSalesInr ?? financials.setupRevenue.reduce((s, r) => s + r.totalRevenueInr, 0)).toLocaleString('en-IN')}
-              </span>
-            </div>
-
-            <div className="compact-table-wrapper">
-              <table className="compact-table">
-                <thead>
-                  <tr>
-                    <th>Category</th>
-                    <th>Setup</th>
-                    <th style={{ textAlign: 'right' }}>Bills</th>
-                    <th style={{ textAlign: 'right' }}>Players</th>
-                    <th style={{ textAlign: 'right' }}>Hours</th>
-                    <th style={{ textAlign: 'right' }}>+30m Ext</th>
-                    <th style={{ textAlign: 'right' }}>Initial (INR)</th>
-                    <th style={{ textAlign: 'right' }}>Extension (INR)</th>
-                    <th style={{ textAlign: 'right' }}>Total Revenue</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {orderedSetupsByCategory.flatMap((group) => [
-                    ...group.rows.map((row) => (
-                      <tr key={row.setupId}>
-                        <td style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{row.categoryLabel}</td>
-                        <td style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{row.setupCode}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{row.billCount}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{row.totalPlayers}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{row.totalHours}h</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{row.totalExtensions}×</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>₹{row.initialRevenueInr}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>₹{row.extensionRevenueInr}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 800, color: row.totalRevenueInr > 0 ? 'var(--text-primary)' : 'var(--text-muted)' }}>
-                          ₹{row.totalRevenueInr.toLocaleString('en-IN')}
-                        </td>
-                      </tr>
-                    )),
-                    <tr key={`${group.category}-subtotal`} className="pos-table-subtotal-row">
-                      <td colSpan={8}>{group.categoryLabel} Subtotal</td>
-                      <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
-                        ₹{group.catTotal.toLocaleString('en-IN')}
-                      </td>
-                    </tr>,
-                  ])}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          {/* Setup-wise Revenue footer followed by Independent Food-wise Revenue */}
-          {(financials.foodRevenue?.length ?? 0) > 0 && (
-            <section className="pos-section-card" aria-label="Food-wise revenue">
-              <div className="pos-section-heading">
-                <h2>Food &amp; Add-ons Revenue ({financials.foodRevenue!.length} {financials.foodRevenue!.length === 1 ? 'Item' : 'Items'})</h2>
-                <span style={{ fontSize: '0.76rem', color: 'var(--accent-cyan)', fontFamily: 'var(--font-mono)' }}>
-                  Food Sales: ₹{(financials.totalFoodSalesInr ?? financials.foodRevenue!.reduce((s, f) => s + f.totalRevenueInr, 0)).toLocaleString('en-IN')}
-                </span>
-              </div>
-
-              <div className="compact-table-wrapper">
-                <table className="compact-table">
-                  <thead>
-                    <tr>
-                      <th>Category</th>
-                      <th>Item</th>
-                      <th style={{ textAlign: 'right' }}>Bills</th>
-                      <th style={{ textAlign: 'right' }}>Qty Sold</th>
-                      <th style={{ textAlign: 'right' }}>Total Revenue</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {financials.foodRevenue!.map((food) => (
-                      <tr key={food.foodItemId}>
-                        <td style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{food.categoryLabel}</td>
-                        <td style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                          {food.foodName}
-                          {food.itemType === 'ADD_ON' && (
-                            <span className="pos-addon-badge" style={{ marginLeft: '0.45rem' }}>Add-on</span>
-                          )}
-                        </td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{food.billCount}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{food.totalQuantity}×</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 800, color: food.totalRevenueInr > 0 ? 'var(--text-primary)' : 'var(--text-muted)' }}>
-                          ₹{food.totalRevenueInr.toLocaleString('en-IN')}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-
-          {/* Daily Breakdown with Drilldown into All Bills */}
-          <section className="pos-section-card" aria-label="Daily breakdown">
-            <div className="pos-section-heading">
-              <h2>Daily Breakdown</h2>
-              <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                Click Inspect Bills on any date row to view its individual bills
-              </span>
-            </div>
-
-            {financials.dailyBreakdown.length === 0 ? (
-              <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', padding: '0.75rem 0' }}>
-                No confirmed bills recorded for {periodLabel}.
-              </div>
-            ) : (
-              <div className="compact-table-wrapper">
-                <table className="compact-table">
-                  <thead>
-                    <tr>
-                      <th>Business Date</th>
-                      <th style={{ textAlign: 'right' }}>Bills</th>
-                      <th style={{ textAlign: 'right' }}>Sales</th>
-                      <th style={{ textAlign: 'right' }}>Cash</th>
-                      <th style={{ textAlign: 'right' }}>UPI</th>
-                      <th style={{ textAlign: 'right' }}>Total Received</th>
-                      <th style={{ textAlign: 'right' }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {financials.dailyBreakdown.map((day) => (
-                      <tr key={day.businessDate}>
-                        <td style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                          {formatIstReportDate(day.businessDate)}
-                        </td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{day.billCount}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--text-primary)' }}>
-                          ₹{day.totalBilledSalesInr.toLocaleString('en-IN')}
-                        </td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--accent-emerald)' }}>
-                          ₹{day.totalCashInr.toLocaleString('en-IN')}
-                        </td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--accent-cyan)' }}>
-                          ₹{day.totalUpiInr.toLocaleString('en-IN')}
-                        </td>
-                        <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
-                          ₹{day.totalReceivedInr.toLocaleString('en-IN')}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary compact"
-                            onClick={() => onInspectDateBills(day.businessDate)}
-                          >
-                            <ExternalLink size={13} />
-                            <span>Inspect Bills</span>
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+          {/* 4. VISUAL CHART + DARK CHARCOAL CATEGORY-WISE REVENUE PANEL */}
+          <section className="rd-posf-analytics-band" aria-label="Category-wise revenue and distribution">
+            {matrixChart && (
+              <TallyMatrixBarChart
+                model={matrixChart}
+                onSelectBar={(bar) => {
+                  if (matrixChart.mode === 'daily' && bar.businessDate) {
+                    // Selection highlights bar; user can inspect bills from Daily Breakdown below
+                    return;
+                  }
+                }}
+              />
             )}
+
+            {/* Tally-inspired Charcoal Top Categories Panel */}
+            <div className="rd-posf-dark-panel">
+              <div className="rd-posf-dark-panel-head">
+                <div>
+                  <h2>Category-wise Revenue</h2>
+                  <p>
+                    {categories.length} active {categories.length === 1 ? 'stream' : 'streams'} · Tap to inspect
+                  </p>
+                </div>
+              </div>
+
+              {categories.length === 0 ? (
+                <p className="rd-posf-dark-empty">
+                  No confirmed sales recorded in this reporting period.
+                </p>
+              ) : (
+                <div className="rd-posf-dark-cat-list">
+                  {categories.map((cat) => (
+                    <button
+                      key={cat.category}
+                      type="button"
+                      className="rd-posf-dark-cat-item"
+                      onClick={() => {
+                        if (cat.kind === 'setup') {
+                          onOpenSetupRevenue?.(cat.category as PosSetupCategory);
+                        } else {
+                          onOpenFoodRevenue?.(String(cat.category));
+                        }
+                      }}
+                    >
+                      <div className="rd-posf-dark-cat-top">
+                        <div className="rd-posf-dark-cat-title">
+                          <strong>{cat.categoryLabel}</strong>
+                          <span>
+                            {cat.billCount} {cat.billCount === 1 ? 'bill' : 'bills'} ·{' '}
+                            {cat.sharePct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="rd-posf-dark-cat-right">
+                          <strong className="tabular-nums">
+                            {formatInrAmount(cat.totalRevenueInr)}
+                          </strong>
+                          <ChevronRight size={15} />
+                        </div>
+                      </div>
+                      <div className="rd-posf-dark-bar-track" aria-hidden="true">
+                        <div
+                          className={`rd-posf-dark-bar-fill ${cat.kind === 'food' ? 'is-warm' : 'is-orange'}`}
+                          style={{ width: `${Math.min(100, Math.max(cat.totalRevenueInr > 0 ? 4 : 0, cat.sharePct))}%` }}
+                        />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
+
+          {/* 5. FOOD & ADD-ONS REVENUE SUMMARY + 6. SETUP-WISE REVENUE SUMMARY */}
+          <div className="rd-posf-two-col">
+            {/* 5. Food & Add-ons Revenue Summary */}
+            <section className="rd-posf-card" aria-label="Food and add-ons revenue summary">
+              <div className="rd-posf-card-head">
+                <div>
+                  <h2>Food &amp; Add-ons Revenue</h2>
+                  <p>
+                    {foodSummary.filteredItems.length} menu{' '}
+                    {foodSummary.filteredItems.length === 1 ? 'item' : 'items'} ·{' '}
+                    {foodSummary.totalQuantity} sold
+                  </p>
+                </div>
+                <strong className="rd-posf-head-total is-upi tabular-nums">
+                  {formatInrAmount(foodSalesInr)}
+                </strong>
+              </div>
+
+              {topFoodItems.length === 0 ? (
+                <div className="rd-posf-inline-empty">
+                  <UtensilsCrossed size={18} />
+                  <span>No standalone POS food or add-on sales recorded in this period.</span>
+                </div>
+              ) : (
+                <div className="rd-posf-compact-list">
+                  {topFoodItems.map((item) => (
+                    <div key={item.foodItemId} className="rd-posf-food-preview-row">
+                      <FoodOrderThumbnail
+                        category={item.categoryLabel}
+                        name={item.foodName}
+                        size="sm"
+                      />
+                      <div className="rd-posf-food-preview-copy">
+                        <strong>
+                          {item.foodName}
+                          {item.itemType === 'ADD_ON' ? ' · Add-on' : ''}
+                        </strong>
+                        <span>
+                          {item.categoryLabel} · {item.billCount}{' '}
+                          {item.billCount === 1 ? 'bill' : 'bills'} · {item.totalQuantity}×
+                        </span>
+                      </div>
+                      <strong className="rd-posf-row-amount tabular-nums">
+                        {formatInrAmount(item.totalRevenueInr)}
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="rd-posf-section-cta"
+                onClick={() => onOpenFoodRevenue?.()}
+              >
+                <span>View All Food Revenue</span>
+                <ArrowUpRight size={15} />
+              </button>
+            </section>
+
+            {/* 6. Setup-wise Revenue Summary */}
+            <section className="rd-posf-card" aria-label="Setup-wise revenue summary">
+              <div className="rd-posf-card-head">
+                <div>
+                  <h2>Setup-wise Revenue</h2>
+                  <p>
+                    {setupGroups.length} gaming{' '}
+                    {setupGroups.length === 1 ? 'category' : 'categories'} ·{' '}
+                    {financials.setupRevenue.length} setups
+                  </p>
+                </div>
+                <strong className="rd-posf-head-total tabular-nums">
+                  {formatInrAmount(setupSalesInr)}
+                </strong>
+              </div>
+
+              {setupGroups.length === 0 ? (
+                <div className="rd-posf-inline-empty">
+                  <Monitor size={18} />
+                  <span>No setup billing recorded in this period.</span>
+                </div>
+              ) : (
+                <div className="rd-posf-compact-list">
+                  {setupGroups.map((group) => (
+                    <button
+                      key={group.category}
+                      type="button"
+                      className="rd-posf-setup-summary-row"
+                      onClick={() => onOpenSetupRevenue?.(group.category)}
+                    >
+                      <div className="rd-posf-setup-summary-top">
+                        <div>
+                          <strong>{group.categoryLabel}</strong>
+                          <span>
+                            {group.totalBills} {group.totalBills === 1 ? 'bill' : 'bills'} ·{' '}
+                            {group.totalHours}h · {group.shareOfSetupSalesPct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="rd-posf-setup-summary-right">
+                          <strong className="tabular-nums">
+                            {formatInrAmount(group.totalRevenueInr)}
+                          </strong>
+                          <ChevronRight size={15} />
+                        </div>
+                      </div>
+                      <div className="rd-posf-light-bar-track" aria-hidden="true">
+                        <div
+                          className="rd-posf-light-bar-fill"
+                          style={{
+                            width: `${Math.min(100, Math.max(group.totalRevenueInr > 0 ? 4 : 0, group.shareOfSetupSalesPct))}%`,
+                          }}
+                        />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="rd-posf-section-cta"
+                onClick={() => onOpenSetupRevenue?.()}
+              >
+                <span>View All Setup Revenue</span>
+                <ArrowUpRight size={15} />
+              </button>
+            </section>
+          </div>
+
+          {/* 7. EXPORT REPORTS ENTRY + DAILY BREAKDOWN DRILL-DOWN */}
+          <div className="rd-posf-two-col">
+            <section className="rd-posf-export-entry" aria-label="Export reports">
+              <div className="rd-posf-export-entry-copy">
+                <span className="rd-posf-eyebrow">AUTHORITATIVE REPORTS</span>
+                <h2>Export POS Financial Reports</h2>
+                <p>
+                  Download verified PDF summaries, 6-sheet Excel workbooks (.xlsx), or individual CSV ledgers for the selected reporting period.
+                </p>
+                <div className="rd-posf-export-formats" aria-hidden="true">
+                  <span>
+                    <FileText size={14} /> PDF Report
+                  </span>
+                  <span>
+                    <FileSpreadsheet size={14} /> Excel (.xlsx)
+                  </span>
+                  <span>
+                    <Download size={14} /> CSV Datasets
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="rd-posf-primary-btn"
+                onClick={() => onOpenExports?.()}
+              >
+                <Download size={15} />
+                <span>Open Export Workspace</span>
+              </button>
+            </section>
+
+            {/* Compact Daily Breakdown List (Zero Horizontal Tables) */}
+            <section className="rd-posf-card" aria-label="Daily breakdown">
+              <div className="rd-posf-card-head">
+                <div>
+                  <h2>Daily Breakdown</h2>
+                  <p>Tap Inspect Bills on any day to open its POS bills</p>
+                </div>
+              </div>
+
+              {financials.dailyBreakdown.length === 0 ? (
+                <div className="rd-posf-inline-empty">
+                  <Receipt size={18} />
+                  <span>No confirmed POS bills recorded for this period.</span>
+                </div>
+              ) : (
+                <div className="rd-posf-daily-list">
+                  {financials.dailyBreakdown.map((day) => (
+                    <div key={day.businessDate} className="rd-posf-daily-row">
+                      <div className="rd-posf-daily-copy">
+                        <strong>{formatIstReportDate(day.businessDate)}</strong>
+                        <span className="tabular-nums">
+                          {day.billCount} {day.billCount === 1 ? 'bill' : 'bills'} · Cash{' '}
+                          {formatInrAmount(day.totalCashInr)} · UPI{' '}
+                          {formatInrAmount(day.totalUpiInr)}
+                        </span>
+                      </div>
+                      <div className="rd-posf-daily-right">
+                        <strong className="tabular-nums">
+                          {formatInrAmount(day.totalBilledSalesInr)}
+                        </strong>
+                        <button
+                          type="button"
+                          className="rd-posf-inspect-btn"
+                          onClick={() => onInspectDateBills(day.businessDate)}
+                        >
+                          <ExternalLink size={12} />
+                          <span>Inspect Bills</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
         </>
       )}
     </div>

@@ -177,11 +177,11 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                         fontSize: '0.68rem',
                         fontWeight: 700,
                         letterSpacing: '0.03em',
-                        color: '#38bdf8',
-                        background: 'rgba(56, 189, 248, 0.12)',
-                        border: '1px solid rgba(56, 189, 248, 0.25)',
-                        padding: '1px 5px',
-                        borderRadius: '3px',
+                        color: '#A93800',
+                        background: 'rgba(241, 107, 54, 0.12)',
+                        border: '1px solid rgba(241, 107, 54, 0.28)',
+                        padding: '1px 6px',
+                        borderRadius: '6px',
                       }}>
                         {group.tokenDisplay}
                       </span>
@@ -314,11 +314,11 @@ export function HistoryTable({ groups, onResetFilters, onBillUpdated }: HistoryT
                                     fontSize: '0.64rem',
                                     fontWeight: 700,
                                     letterSpacing: '0.03em',
-                                    color: '#38bdf8',
-                                    background: 'rgba(56, 189, 248, 0.12)',
-                                    border: '1px solid rgba(56, 189, 248, 0.25)',
-                                    padding: '1px 4px',
-                                    borderRadius: '3px',
+                                    color: '#A93800',
+                                    background: 'rgba(241, 107, 54, 0.12)',
+                                    border: '1px solid rgba(241, 107, 54, 0.28)',
+                                    padding: '1px 5px',
+                                    borderRadius: '6px',
                                   }}>
                                     {child.tokenDisplay}
                                   </span>

@@ -40,6 +40,7 @@ const CATEGORY_TABS: Array<{ id: string; label: string }> = [
   { id: 'ALL', label: 'All 16' },
   { id: '32_ps4', label: '32" PS4' },
   { id: '50_ps5', label: '50" PS5' },
+  { id: '50_ps4', label: '50" PS4' },
   { id: '65_ps5', label: '65" PS5' },
   { id: 'pc', label: 'PC Arena' },
 ];

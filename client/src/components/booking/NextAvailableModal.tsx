@@ -37,9 +37,10 @@ const DURATION_PRESETS = [
   { label: '5 HOURS', minutes: 300 },
 ];
 
-const CATEGORY_PRESETS: Array<{ label: string; value: 'ALL' | '50_ps5' | '65_ps5' | '32_ps4' | 'pc' }> = [
+const CATEGORY_PRESETS: Array<{ label: string; value: 'ALL' | '50_ps5' | '50_ps4' | '65_ps5' | '32_ps4' | 'pc' }> = [
   { label: 'All Setups', value: 'ALL' },
   { label: '50" PS5', value: '50_ps5' },
+  { label: '50" PS4', value: '50_ps4' },
   { label: '65" PS5', value: '65_ps5' },
   { label: '32" PS4', value: '32_ps4' },
   { label: 'PC Arena', value: 'pc' },
@@ -59,7 +60,7 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
 
   // Search parameters (strictly duration + optional category; start/end/gap are AUTOMATIC)
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
-  const [selectedCategory, setSelectedCategory] = useState<'ALL' | '50_ps5' | '65_ps5' | '32_ps4' | 'pc'>('ALL');
+  const [selectedCategory, setSelectedCategory] = useState<'ALL' | '50_ps5' | '50_ps4' | '65_ps5' | '32_ps4' | 'pc'>('ALL');
   const [selectedCandidate, setSelectedCandidate] = useState<NextAvailableCandidate | null>(null);
 
   // Customer info & player allocation

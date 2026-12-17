@@ -1,16 +1,20 @@
 import React from 'react';
-import { Sidebar, NavItem } from './Sidebar.tsx';
+import { Sidebar } from './Sidebar.tsx';
 import { TopBar } from './TopBar.tsx';
 import { MobileNavigation } from './MobileNavigation.tsx';
+import { FullAppRoute, shouldHideGlobalMobileNav } from '../../utils/navigationModel.ts';
+import type { PreviewUserSeed } from '../../hooks/useStaffProfile.ts';
 
 interface MainLayoutProps {
-  currentView: NavItem;
-  onSelectView: (view: NavItem) => void;
+  currentView: FullAppRoute;
+  onSelectView: (view: FullAppRoute) => void;
   isOnline: boolean;
   socketConnected: boolean;
   activeSessionsCount: number;
   conflictsCount?: number;
   onSignOut?: () => Promise<void> | void;
+  previewUser?: PreviewUserSeed;
+  forceHideMobileNav?: boolean;
   children: React.ReactNode;
 }
 
@@ -22,11 +26,14 @@ export function MainLayout({
   activeSessionsCount,
   conflictsCount = 0,
   onSignOut,
+  previewUser,
+  forceHideMobileNav = false,
   children,
 }: MainLayoutProps) {
+  const hideMobileNav = forceHideMobileNav || shouldHideGlobalMobileNav(currentView);
+
   return (
-    <div className="layout-root">
-      {/* Desktop & Tablet Sidebar */}
+    <div className={`layout-root ${hideMobileNav ? 'has-hidden-mobile-nav' : ''}`}>
       <Sidebar
         currentView={currentView}
         onSelectView={onSelectView}
@@ -34,26 +41,26 @@ export function MainLayout({
         conflictsCount={conflictsCount}
       />
 
-      {/* Main Content Area */}
       <div className="layout-main">
         <TopBar
           currentView={currentView}
           isOnline={isOnline}
           socketConnected={socketConnected}
+          onSelectView={onSelectView}
           onSignOut={onSignOut}
+          previewUser={previewUser}
         />
-        <main className="content-container">
-          {children}
-        </main>
+        <main className="content-container">{children}</main>
       </div>
 
-      {/* Mobile Sticky Bottom Bar */}
-      <MobileNavigation
-        currentView={currentView}
-        onSelectView={onSelectView}
-        activeSessionsCount={activeSessionsCount}
-        conflictsCount={conflictsCount}
-      />
+      {!hideMobileNav && (
+        <MobileNavigation
+          currentView={currentView}
+          onSelectView={onSelectView}
+          activeSessionsCount={activeSessionsCount}
+          conflictsCount={conflictsCount}
+        />
+      )}
     </div>
   );
 }

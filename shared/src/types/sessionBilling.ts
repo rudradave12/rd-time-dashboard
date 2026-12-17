@@ -1,4 +1,9 @@
-import type { PosFoodCategory, PosFoodItemType } from './posBilling.js';
+import type {
+  FoodImageFitMode,
+  FoodImageFocalPosition,
+  PosFoodCategory,
+  PosFoodItemType,
+} from './posBilling.js';
 
 export type SessionFoodCategory = PosFoodCategory;
 export type SessionFoodItemType = PosFoodItemType;
@@ -46,6 +51,10 @@ export interface SessionFoodCatalogItem {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string | null;
+  readonly imageUrl?: string | null;
+  readonly imagePosition?: FoodImageFocalPosition;
+  readonly imageFit?: FoodImageFitMode;
   readonly category: SessionFoodCategory;
   readonly categoryLabel: string;
   readonly categoryId: string;
@@ -56,6 +65,7 @@ export interface SessionFoodCatalogItem {
   readonly priceInr: number | null;
   readonly sortOrder: number;
   readonly isActive: boolean;
+  readonly stockQuantity?: number | null;
 }
 
 export interface SessionFoodOrder {

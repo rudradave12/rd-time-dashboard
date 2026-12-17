@@ -223,6 +223,7 @@ export function groupSessionLines(data: GroupSessionTicketData): PrinterTicketLi
   const isRegular = data.mode === 'REGULAR';
   return [
     { text: 'RD GAME ZONE', align: 'center', large: true },
+    { text: 'NO GAMER NO ENTRY', align: 'center', bold: true },
     { text: 'SESSION RECEIPT', align: 'center', bold: true },
     { text: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), align: 'center' },
     { text: DIVIDER },
@@ -252,6 +253,7 @@ export function advanceBookingLines(data: AdvanceBookingBillData): PrinterTicket
   const hasPayment = data.paymentStatus !== undefined || data.paidAmountInr !== undefined;
   return [
     { text: 'RD GAME ZONE', align: 'center', large: true },
+    { text: 'NO GAMER NO ENTRY', align: 'center', bold: true },
     { text: 'ADVANCE BOOKING', align: 'center', bold: true },
     { text: DIVIDER },
     ...when(data.tokenDisplay, { text: data.tokenDisplay ?? '', align: 'center', large: true }),
@@ -295,6 +297,7 @@ export function bookingLines(list: any[]): PrinterTicketLine[] {
   const paidAmountInr = b?.paidAmountInr ?? b?.paid_amount_inr ?? null;
   return [
     { text: 'RD GAME ZONE', align: 'center', large: true },
+    { text: 'NO GAMER NO ENTRY', align: 'center', bold: true },
     { text: 'BOOKING CONFIRMATION', align: 'center' },
     { text: DIVIDER },
     ...when(b.tokenDisplay, { text: String(b.tokenDisplay ?? ''), align: 'center', large: true }),
@@ -808,23 +811,56 @@ class PrinterService {
               padding: 2mm 0;
               font-family: 'Courier New', Courier, monospace;
               font-size: 11px;
-              line-height: 1.25;
+              line-height: 1.3;
+              color: #000000;
             }
             .center { text-align: center; }
             .right { text-align: right; }
             .bold { font-weight: bold; }
             .large { font-size: 13px; font-weight: bold; }
-            .divider { border-bottom: 1px dashed #000; margin: 4px 0; }
-            .double-divider { border-bottom: 2px solid #000; margin: 4px 0; }
-            .table { width: 100%; border-collapse: collapse; margin: 4px 0; }
-            .table th, .table td { text-align: left; padding: 2px 0; font-size: 10px; }
-            .table td.num { text-align: right; }
+            .divider { border-bottom: 1px dashed #000; margin: 6px 0; }
+            .double-divider { border-bottom: 2px solid #000; margin: 6px 0; }
+            .table { width: 100%; border-collapse: collapse; margin: 3px 0; table-layout: fixed; }
+            .table th, .table td { text-align: left; padding: 2px 0; font-size: 10px; vertical-align: top; }
+            .table th.num, .table td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
             .tag-status { border: 1px solid #000; padding: 1px 3px; font-size: 8px; font-weight: bold; }
-            .row { display: flex; justify-content: space-between; margin: 2px 0; }
-            .subtext { font-size: 9.5px; color: #333; }
+            .row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 2px 0; }
+            .subtext { font-size: 9.5px; color: #222; }
             .time-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; font-size: 10px; margin: 2px 0; }
             .rem-line { margin-top: 3px; font-size: 10px; }
             .empty-notice { padding: 14px 0; font-weight: bold; text-align: center; }
+            .rcpt { width: 100%; color: #000; box-sizing: border-box; }
+            .rcpt-brand { padding-bottom: 2px; }
+            .rcpt-logo-wrap { margin-bottom: 3px; }
+            .rcpt-logo { width: 32px; height: 32px; object-fit: contain; border-radius: 4px; filter: grayscale(1) contrast(1.25); display: inline-block; }
+            .rcpt-brand-name { font-size: 14.5px; font-weight: 900; letter-spacing: 0.5px; line-height: 1.15; }
+            .rcpt-tagline { font-size: 9px; font-weight: 700; letter-spacing: 0.8px; margin-top: 2px; }
+            .rcpt-doc-type { font-size: 10px; font-weight: 800; letter-spacing: 0.6px; margin-top: 3px; }
+            .rcpt-section { margin: 2px 0; }
+            .rcpt-sec-title { font-size: 10px; font-weight: 800; letter-spacing: 0.5px; margin-bottom: 3px; }
+            .rcpt-kv { font-size: 10.5px; line-height: 1.3; }
+            .rcpt-k { flex-shrink: 0; }
+            .rcpt-v { text-align: right; word-break: break-word; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+            .rcpt-item-block { padding: 3px 0; border-bottom: 1px dotted #666; }
+            .rcpt-item-block:last-child { border-bottom: none; padding-bottom: 1px; }
+            .rcpt-line-name { font-size: 11px; font-weight: 700; line-height: 1.24; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+            .rcpt-line-pricing { margin-top: 1.5px; align-items: baseline; }
+            .rcpt-line-qty { font-size: 10.5px; font-variant-numeric: tabular-nums; }
+            .rcpt-line-subamt { font-size: 11px; font-weight: 700; white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+            .rcpt-line-amt { font-size: 12.5px; font-weight: 800; white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+            .rcpt-subtotal-row { font-size: 11.5px; font-weight: 700; margin: 2px 0; }
+            .rcpt-grand-total { font-size: 15px; font-weight: 900; padding: 2px 0; }
+            .rcpt-items-table thead th { border-bottom: 1px dotted #000; padding-bottom: 3px; font-size: 9.5px; }
+            .rcpt-items-table .rcpt-col-item { width: 58%; padding-right: 4px; word-break: break-word; overflow-wrap: anywhere; }
+            .rcpt-items-table .rcpt-col-qty { width: 14%; }
+            .rcpt-items-table .rcpt-col-amt { width: 28%; }
+            .rcpt-item-row td { padding-top: 3px; padding-bottom: 3px; border-bottom: 1px dotted #777; }
+            .rcpt-item-row:last-child td { border-bottom: none; }
+            .rcpt-item-name { font-size: 10px; line-height: 1.25; }
+            .rcpt-item-sub { font-size: 9px; margin-top: 1px; }
+            .rcpt-empty-note { padding: 2px 0; }
+            .rcpt-total { font-size: 13px; padding: 2px 0; }
+            .rcpt-footer { margin-top: 4px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.3px; }
           </style>
         </head>
         <body>
@@ -935,8 +971,10 @@ class PrinterService {
     const durationStr = formatDuration(data.durationMinutes);
 
     return `
+      <div class="center" style="margin-bottom: 3px;"><img src="/logo-256.png" width="34" height="34" alt="RD GAME ZONE" style="display: inline-block; border-radius: 6px; filter: grayscale(1) contrast(1.25);" /></div>
       <div class="center bold large">RD GAME ZONE</div>
-      <div class="center bold">SESSION RECEIPT</div>
+      <div class="center bold" style="font-size: 9px; letter-spacing: 0.9px; margin-top: 2px;">NO GAMER NO ENTRY</div>
+      <div class="center bold" style="margin-top: 3px;">SESSION RECEIPT</div>
       <div class="center" style="font-size: 10px; margin-bottom: 2px;">${timestamp}</div>
       <div class="divider"></div>
       ${data.tokenDisplay ? `<div class="center bold large" style="font-size: 15px; letter-spacing: 1px; border: 1px dashed #000; padding: 3px 0; margin: 4px 0;">${escapeHtml(data.tokenDisplay)}</div>` : ''}
@@ -999,9 +1037,10 @@ class PrinterService {
   public formatAdvanceBookingBillHtml(data: AdvanceBookingBillData): string {
     return `
       <div class="center" style="margin-bottom: 6px;">
-        <img src="/icon.svg" width="36" height="36" alt="RD GAME ZONE" style="display: inline-block; margin-bottom: 4px; border-radius: 4px;" />
+        <img src="/logo-256.png" width="36" height="36" alt="RD GAME ZONE" style="display: inline-block; margin-bottom: 4px; border-radius: 6px; filter: grayscale(1) contrast(1.25);" />
         <div class="bold large">RD GAME ZONE</div>
-        <div style="font-size: 11px; letter-spacing: 1px; font-weight: 600;">ADVANCE BOOKING</div>
+        <div class="bold" style="font-size: 9px; letter-spacing: 0.9px; margin-top: 2px;">NO GAMER NO ENTRY</div>
+        <div style="font-size: 10.5px; letter-spacing: 0.8px; font-weight: 700; margin-top: 3px;">ADVANCE BOOKING</div>
       </div>
       <div class="divider"></div>
       ${data.tokenDisplay ? `<div class="center bold large" style="font-size: 15px; letter-spacing: 1px; border: 1px dashed #000; padding: 3px 0; margin: 4px 0;">${escapeHtml(data.tokenDisplay)}</div>` : ''}
@@ -1107,8 +1146,10 @@ class PrinterService {
     const paymentStatus = b?.paymentStatus ?? b?.payment_status;
     const paidAmountInr = b?.paidAmountInr ?? b?.paid_amount_inr ?? null;
     const html = `
+      <div class="center" style="margin-bottom: 3px;"><img src="/logo-256.png" width="34" height="34" alt="RD GAME ZONE" style="display: inline-block; border-radius: 6px; filter: grayscale(1) contrast(1.25);" /></div>
       <div class="center bold large">RD GAME ZONE</div>
-      <div class="center">BOOKING CONFIRMATION</div>
+      <div class="center bold" style="font-size: 9px; letter-spacing: 0.9px; margin-top: 2px;">NO GAMER NO ENTRY</div>
+      <div class="center bold" style="margin-top: 3px;">BOOKING CONFIRMATION</div>
       <div class="divider"></div>
       ${b.tokenDisplay ? `<div class="center bold large" style="font-size: 15px; letter-spacing: 1px; border: 1px dashed #000; padding: 3px 0; margin: 4px 0;">${escapeHtml(b.tokenDisplay)}</div>` : ''}
       <div><strong>Customer:</strong> ${escapeHtml(b.customerName || 'Customer')}</div>

@@ -1,0 +1,245 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Shared Hardened Primitives ───────────────────────────────────────────
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthenticatedStaff() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isVerifiedUser() {
+      return isAuthenticatedStaff() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'chintudave12345@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidOptionalAvatarDataUrl(val) {
+      return val is string
+        && val.size() <= 131072
+        && (
+          val.size() == 0
+          || val.matches('^data:image/(png|jpeg|webp|svg\\+xml);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    // ─── Validation Blueprints (Anti-Update-Gap) ──────────────────────────────
+    function isValidStaffProfile(data) {
+      return data is map
+        && data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'username',
+          'statusTag',
+          'avatarKind',
+          'avatarPresetId',
+          'avatarDataUrl',
+          'notificationsEnabled',
+          'compactMotion',
+          'defaultPaymentView',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && (!('username' in data) || (data.username is string && data.username.size() <= 32 && data.username.matches('^[a-zA-Z0-9._-]*$')))
+        && (!('statusTag' in data) || (data.statusTag is string && data.statusTag.size() <= 40))
+        && (!('avatarKind' in data) || (data.avatarKind is string && data.avatarKind in ['preset', 'custom', 'initials']))
+        && (!('avatarPresetId' in data) || (data.avatarPresetId is string && data.avatarPresetId.size() <= 48 && data.avatarPresetId.matches('^[a-z0-9\\-]*$')))
+        && (!('avatarDataUrl' in data) || isValidOptionalAvatarDataUrl(data.avatarDataUrl))
+        && (!('notificationsEnabled' in data) || data.notificationsEnabled is bool)
+        && (!('compactMotion' in data) || data.compactMotion is bool)
+        && (!('defaultPaymentView' in data) || (data.defaultPaymentView is string && data.defaultPaymentView in ['CASH_UPI', 'UPI_FIRST', 'CASH_FIRST']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffPrivateInfo(data) {
+      return data is map
+        && data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data is map
+        && data.keys().hasAll(['uid', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'grantedAt'])
+        && isValidId(data.uid)
+        && data.grantedAt is timestamp;
+    }
+
+    // ─── /users/{userId} (Non-PII Staff Profile & Preferences) ────────────────
+    match /users/{userId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && (isOwner(userId) || isAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+
+      allow create: if isAuthenticatedStaff()
+        && isValidId(userId)
+        && isValidStaffProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isOwner(userId) || isAdmin());
+
+      allow update: if isAuthenticatedStaff()
+        && isValidId(userId)
+        && isValidStaffProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update editable profile identity, avatar, or preferences by owner
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'username',
+              'statusTag',
+              'avatarKind',
+              'avatarPresetId',
+              'avatarDataUrl',
+              'notificationsEnabled',
+              'compactMotion',
+              'defaultPaymentView',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action: Admin correction
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'username',
+              'statusTag',
+              'avatarKind',
+              'avatarPresetId',
+              'avatarDataUrl',
+              'notificationsEnabled',
+              'compactMotion',
+              'defaultPaymentView',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isAdmin();
+
+      // ─── /users/{userId}/private/{docId} (Isolated Staff PII) ───────────────
+      match /private/{docId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(docId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isSignedIn()
+          && isValidId(userId)
+          && (resource.data.uid == request.auth.uid || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow create: if isAuthenticatedStaff()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isValidStaffPrivateInfo(incoming())
+          && incoming().uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isAuthenticatedStaff()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isValidStaffPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            // Action: Owner updates private email
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']))
+            ||
+            // Action: Admin updates private email
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']))
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isAdmin();
+      }
+    }
+
+    // ─── /admins/{adminId} (Server-Verified RBAC Lookup) ──────────────────────
+    match /admins/{adminId} {
+      allow get: if isSignedIn()
+        && isValidId(adminId)
+        && (isOwner(adminId) || isAdmin());
+
+      allow list: if isVerifiedUser() && isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(adminId)
+        && isValidAdminRecord(incoming())
+        && incoming().uid == adminId
+        && incoming().grantedAt == request.time
+        && isAdmin();
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(adminId)
+        && isAdmin();
+    }
+  }
+}

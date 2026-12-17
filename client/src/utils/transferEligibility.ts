@@ -3,10 +3,10 @@
  *
  * Evaluates all 16 physical gaming setups for live session transfers:
  * - 32" PS4: 32 A PS4, 32 B PS4, 32 C PS4 (Max 1P)
- * - 50" PS5: 50 A PS5, 50 B PS5, 50 C PS5 (Max 2P)
+ * - 50" PS5: 50 A PS5, 50 B PS5 (Max 2P)
+ * - 50" PS4: 50 C PS4 (Max 2P)
  * - 65" PS5: 65 A PS5, 65 B PS5 (Max 4P)
  * - PC: PRO PC 01, PRO PC 02, PC 03 - PC 08 (Max 1P)
- * (Never 50" PS4)
  *
  * Enforces capacity, active session collision, future booking overlap, and maintenance status.
  */
@@ -46,7 +46,7 @@ export interface StationSimple {
 export interface SetupTransferOption {
   stationId: string;
   stationName: string;
-  category: '32_ps4' | '50_ps5' | '65_ps5' | 'pc';
+  category: '32_ps4' | '50_ps5' | '50_ps4' | '65_ps5' | 'pc';
   platform: 'PS4' | 'PS5' | 'PC';
   maxPlayers: number;
   status: TransferCardStatus;
@@ -64,7 +64,9 @@ export const ORDERED_SETUP_IDS: string[] = [
   // 32" PS4
   '32-ps4-a', '32-ps4-b', '32-ps4-c',
   // 50" PS5
-  '50-ps5-a', '50-ps5-b', '32-ps4-d',
+  '50-ps5-a', '50-ps5-b',
+  // 50" PS4
+  '32-ps4-d',
   // 65" PS5
   '65-ps5-a', '65-ps5-b',
   // PC Arena

@@ -8,7 +8,7 @@ import {
   syncQueuedMutations,
 } from './api.ts';
 import { firebaseAuth, getFirebaseIdToken } from './firebase.ts';
-import { supabase } from './supabase.ts';
+import { isSupabaseConfigured, supabase } from './supabase.ts';
 
 type EventListener = (...args: any[]) => void;
 type RealtimePayload = {
@@ -46,7 +46,7 @@ class SupabaseSocket implements CloudRealtimeSocket {
   }
 
   private setupAuthListener(): void {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !firebaseAuth || !isSupabaseConfigured()) return;
     try {
       this.authUnsubscribe = firebaseAuth.onIdTokenChanged(async (user) => {
         if (user) {
@@ -71,6 +71,7 @@ class SupabaseSocket implements CloudRealtimeSocket {
   }
 
   private async connect(): Promise<void> {
+    if (!isSupabaseConfigured()) return;
     const token = await getFirebaseIdToken();
     if (!token) return;
     if (this.channel && this.isConnected) return;

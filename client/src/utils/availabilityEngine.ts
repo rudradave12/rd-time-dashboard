@@ -83,7 +83,7 @@ export const MIN_FIXED_DURATION_MINUTES = 60; // 1 hour minimum for normal selec
 export interface SetupCapacityRule {
   id: string;
   name: string;
-  category: '32_ps4' | '50_ps5' | '65_ps5' | 'pc';
+  category: '32_ps4' | '50_ps5' | '50_ps4' | '65_ps5' | 'pc';
   platform: 'PS4' | 'PS5' | 'PC';
   maxPlayers: number;
 }
@@ -94,7 +94,7 @@ export const SETUP_CAPACITY_REGISTRY: Record<string, SetupCapacityRule> = {
   '32-ps4-c': { id: '32-ps4-c', name: '32 C PS4', category: '32_ps4', platform: 'PS4', maxPlayers: 1 },
   '50-ps5-a': { id: '50-ps5-a', name: '50 A PS5', category: '50_ps5', platform: 'PS5', maxPlayers: 2 },
   '50-ps5-b': { id: '50-ps5-b', name: '50 B PS5', category: '50_ps5', platform: 'PS5', maxPlayers: 2 },
-  '32-ps4-d': { id: '32-ps4-d', name: '50 C PS5', category: '50_ps5', platform: 'PS5', maxPlayers: 2 },
+  '32-ps4-d': { id: '32-ps4-d', name: '50 C PS4', category: '50_ps4', platform: 'PS4', maxPlayers: 2 },
   '65-ps5-a': { id: '65-ps5-a', name: '65 A PS5', category: '65_ps5', platform: 'PS5', maxPlayers: 4 },
   '65-ps5-b': { id: '65-ps5-b', name: '65 B PS5', category: '65_ps5', platform: 'PS5', maxPlayers: 4 },
   'pc-01':    { id: 'pc-01',    name: 'PRO PC 01', category: 'pc',     platform: 'PC',  maxPlayers: 1 },
@@ -772,7 +772,7 @@ export function getCanonicalSetupAvailability(
 
 export interface SetupGroupDefinition {
   title: string;
-  category: '32_ps4' | '50_ps5' | '65_ps5' | 'pc';
+  category: '32_ps4' | '50_ps5' | '50_ps4' | '65_ps5' | 'pc';
   platform: 'PS4' | 'PS5' | 'PC';
   maxPlayers: number;
   setupIds: string[];
@@ -791,7 +791,14 @@ export const SETUP_GROUPS: SetupGroupDefinition[] = [
     category: '50_ps5',
     platform: 'PS5',
     maxPlayers: 2,
-    setupIds: ['50-ps5-a', '50-ps5-b', '32-ps4-d'],
+    setupIds: ['50-ps5-a', '50-ps5-b'],
+  },
+  {
+    title: '50" PS4',
+    category: '50_ps4',
+    platform: 'PS4',
+    maxPlayers: 2,
+    setupIds: ['32-ps4-d'],
   },
   {
     title: '65" PS5',
@@ -909,7 +916,7 @@ export function formatWaitTimeHuman(waitMinutes: number): string {
 export interface NextAvailableCandidate {
   stationId: string;
   stationName: string;
-  category: '32_ps4' | '50_ps5' | '65_ps5' | 'pc';
+  category: '32_ps4' | '50_ps5' | '50_ps4' | '65_ps5' | 'pc';
   platform: 'PS4' | 'PS5' | 'PC';
   maxPlayers: number;
   startMs: number;
@@ -944,7 +951,7 @@ export function findNextAvailableSlot(
   durationMinutes: number,
   sessions: GameSession[],
   bookings: BookingRecord[],
-  categoryFilter?: '32_ps4' | '50_ps5' | '65_ps5' | 'pc' | 'ALL',
+  categoryFilter?: '32_ps4' | '50_ps5' | '50_ps4' | '65_ps5' | 'pc' | 'ALL',
   nowMs = Date.now(),
   playerCount?: number,
 ): NextAvailableSearchResult {

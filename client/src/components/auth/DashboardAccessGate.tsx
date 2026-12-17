@@ -1,12 +1,14 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  ChevronLeft,
   Eye,
   EyeOff,
-  KeyRound,
+  HelpCircle,
   LockKeyhole,
   Mail,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { RdBrandIcon } from '../common/RdBrandIcon.tsx';
 import { NotFoundView } from '../views/NotFoundView.tsx';
@@ -18,25 +20,31 @@ import {
 } from '../../services/firebase.ts';
 import { resetSocket } from '../../services/socket.ts';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { validateLoginCredentials } from '../../prototype/authLogic.ts';
 
-/**
- * Auth state machine:
- *   loading         → Firebase hasn't emitted its first auth event yet
- *   authenticated   → Firebase confirmed a valid, authorized session
- *   unauthenticated → Firebase confirmed no session (or unauthorized)
- *
- * Only render protected content when state === 'authenticated'.
- * While state === 'loading', render the branded loading screen.
- * While state === 'unauthenticated', render the login form.
- *
- * NEVER use `firebaseAuth.currentUser` directly on initial load — it is null
- * during Firebase SDK initialization even for authenticated users. Instead,
- * always wait for the first `onAuthStateChanged` callback.
- */
+const WELCOME_SLIDES = [
+  {
+    id: 'timers',
+    eyebrow: 'Live Floor Control',
+    title: 'Track every console and timer in real time',
+    body: 'Monitor active setups, open timers, and upcoming reservations from one clear counter workspace.',
+  },
+  {
+    id: 'pos',
+    eyebrow: 'Food & Counter POS',
+    title: 'Attach snacks and settle Cash or UPI cleanly',
+    body: 'Manage session food orders, counter bills, split payments, and 58mm receipts without friction.',
+  },
+  {
+    id: 'insights',
+    eyebrow: 'Bookings & Analytics',
+    title: 'Stay ahead of peak hours and daily totals',
+    body: 'Check live availability, resolve schedule overlaps, and review real revenue trends in seconds.',
+  },
+] as const;
+
 type AuthState = 'loading' | 'authenticated' | 'unauthenticated';
 
-// Session-storage key used to remember where the user intended to navigate
-// before being redirected to /login. Cleared once consumed post-login.
 const INTENDED_PATH_KEY = 'rd_intended_path';
 
 export function getNormalizedRoutePath(): string {
@@ -78,18 +86,31 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
     'operations-board',
     'conflicts',
     'history',
+    'analytics',
+    'business-analytics',
     'pos-bills',
     'pos',
+    'tools',
+    'more',
+    'profile',
+    'account',
     'settings',
     'settings/food-menu',
     'food-menu',
+    'settings/hardware',
+    'settings/printer',
+    'hardware',
   ];
 
   if (validSections.includes(clean)) {
     return true;
   }
 
-  return clean === 'session-food' || /^sessions\/[^/]+\/food$/.test(clean);
+  return (
+    clean === 'session-food' ||
+    /^sessions\/[^/]+\/food$/.test(clean) ||
+    /^sessions\/[^/]+$/.test(clean)
+  );
 }
 
 /**
@@ -176,11 +197,17 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   const [authState, setAuthState] = useState<AuthState>('loading');
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Login form state
+  // Welcome & Login form state
+  const [authStep, setAuthStep] = useState<'welcome' | 'login'>(() =>
+    getNormalizedRoutePath() === '/login' ? 'login' : 'welcome',
+  );
+  const [slideIndex, setSlideIndex] = useState(0);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
+  const [helpOpen, setHelpOpen] = useState(false);
 
   // Track whether we've already saved the intended path this session
   const didSaveIntendedPath = useRef(false);
@@ -260,13 +287,23 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
       }
     };
 
+    // If Firebase is not configured in this environment, resolve cleanly to the
+    // unauthenticated sign-in screen with an actionable setup notice.
+    if (!firebaseAuth) {
+      setAuthError('Cloud sign-in is not configured yet. Add VITE_FIREBASE_* and VITE_SUPABASE_* environment variables to enable staff login.');
+      setAuthState('unauthenticated');
+      return;
+    }
+
+    const activeFirebaseAuth = firebaseAuth;
+
     // Hydrate Firebase persistence before subscribing to auth changes
     void firebaseAuthPersistenceReady
       .then(() => {
         if (disposed) return;
         // onAuthStateChanged fires exactly once on init with the current auth
         // state, then again on every future sign-in / sign-out event.
-        unsubscribe = onAuthStateChanged(firebaseAuth, (user) => {
+        unsubscribe = onAuthStateChanged(activeFirebaseAuth, (user) => {
           void handleUserChange(user);
         });
       })
@@ -327,21 +364,31 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
 
   const handleSignIn = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!email || !password || submitting) return;
+    if (submitting) return;
 
+    const validation = validateLoginCredentials(email, password);
+    if (!validation.valid) {
+      setFieldErrors({
+        ...(validation.emailError ? { email: validation.emailError } : {}),
+        ...(validation.passwordError ? { password: validation.passwordError } : {}),
+      });
+      return;
+    }
+
+    setFieldErrors({});
     setSubmitting(true);
     setAuthError(null);
 
     try {
       const user = await signInWithFirebaseEmailPassword(email.trim(), password);
       if (!user || user.isAnonymous || !user.uid) {
-        throw new Error('Anonymous accounts are not permitted. Sign in with a registered Firebase account.');
+        throw new Error('Anonymous accounts are not permitted. Sign in with a registered staff account.');
       }
       // Force-refresh token to ensure technical database claim is present
       const tokenResult = await getFirebaseIdTokenResult(true);
       if (!tokenResult || !hasAuthenticatedFirebaseClaim(tokenResult.claims)) {
         throw new Error(
-          'This Firebase account is missing the required Supabase authenticated token claim for RD Game Zone Dashboard.'
+          'This account does not have dashboard access enabled. Contact your manager to verify staff permissions.',
         );
       }
 
@@ -372,20 +419,25 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   // CRITICAL: Never render protected content before auth is resolved.
   if (authState === 'loading') {
     return (
-      <div
-        className="dashboard-access-page dashboard-access-page-loading"
+      <main
+        className="rd-auth-prod-page"
         aria-live="polite"
         aria-label="Checking authentication"
       >
-        <div className="dashboard-access-loading-brand">
-          <RdBrandIcon size={32} />
-          <strong>RD GAME ZONE</strong>
-        </div>
-        <div className="dashboard-access-loading-mark">
-          <ShieldCheck size={21} />
-        </div>
-        <span>Checking secure session…</span>
-      </div>
+        <section className="rd-auth-prod-frame">
+          <div className="rd-auth-prod-card" style={{ alignItems: 'center', textAlign: 'center', padding: '2.25rem 1.5rem' }}>
+            <div className="rd-auth-prod-logo" style={{ width: 52, height: 52, borderRadius: 18 }}>
+              <RdBrandIcon size={28} />
+            </div>
+            <div>
+              <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 900 }}>RD Time Dashboard</h1>
+              <p style={{ margin: '0.35rem 0 0', fontSize: '0.88rem', color: 'var(--rd-ink-muted)' }}>
+                Checking your staff session…
+              </p>
+            </div>
+          </div>
+        </section>
+      </main>
     );
   }
 
@@ -398,114 +450,292 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   // ─── Authenticated: render the protected application ─────────────────────
   if (authState === 'authenticated') return <>{children}</>;
 
-  // ─── Unauthenticated: render login form ───────────────────────────────────
+  const activeSlide = WELCOME_SLIDES[slideIndex] || WELCOME_SLIDES[0];
+
+  // ─── Unauthenticated: Pre-Login Welcome & Staff Login ────────────────────
   return (
-    <main className="dashboard-access-page">
-      <section
-        className="dashboard-access-stage dashboard-access-stage-compact"
-        aria-labelledby="dashboard-access-title"
-      >
-        <div className="dashboard-access-panel">
-          <div className="dashboard-access-brandbar">
-            <div className="dashboard-access-brand-mark">
-              <RdBrandIcon size={22} />
-            </div>
-            <div>
-              <strong>RD GAME ZONE</strong>
-              <span>Staff workspace</span>
-            </div>
-            <span className="dashboard-access-brandbar-status">
-              <span /> Secure
-            </span>
-          </div>
-          <div className="dashboard-access-emblem">
-            <LockKeyhole size={23} />
-          </div>
-          <p className="dashboard-access-kicker">STAFF SIGN-IN</p>
-          <h2 id="dashboard-access-title">Welcome back</h2>
-          <p className="dashboard-access-intro">
-            Sign in with your authorized staff email to enter the dashboard.
-          </p>
-
-          <form onSubmit={handleSignIn} className="dashboard-access-form">
-            <div className="dashboard-access-field">
-              <label htmlFor="dashboard-access-email">
-                <Mail size={15} /> Email address
-              </label>
-              <div className="dashboard-access-input-shell">
-                <Mail size={17} aria-hidden="true" />
-                <input
-                  id="dashboard-access-email"
-                  type="email"
-                  autoComplete="email"
-                  inputMode="email"
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  placeholder="staff@example.com"
-                  autoFocus
-                  required
-                />
+    <main className="rd-auth-prod-page">
+      <section className="rd-auth-prod-frame" aria-labelledby="rd-auth-heading">
+        {authStep === 'welcome' ? (
+          <div className="rd-auth-prod-card">
+            <div className="rd-auth-prod-brand">
+              <div className="rd-auth-prod-brand-left">
+                <div className="rd-auth-prod-logo">
+                  <RdBrandIcon size={22} />
+                </div>
+                <div>
+                  <strong style={{ display: 'block', fontFamily: 'var(--rd-font-display)', fontSize: '1.02rem', color: 'var(--rd-ink)' }}>
+                    RD Time
+                  </strong>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--rd-ink-subtle)' }}>
+                    Gaming Lounge Workspace
+                  </span>
+                </div>
               </div>
+              <button
+                type="button"
+                className="rd-auth-prod-link"
+                onClick={() => setAuthStep('login')}
+              >
+                Skip
+              </button>
             </div>
 
-            <div className="dashboard-access-field">
-              <label htmlFor="dashboard-access-password">
-                <KeyRound size={15} /> Password
-              </label>
-              <div className="dashboard-access-input-shell">
-                <LockKeyhole size={17} aria-hidden="true" />
-                <input
-                  id="dashboard-access-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  placeholder="Enter your password"
-                  required
+            <div className="rd-auth-prod-emblem">
+              <img
+                src="/assets/prototype/rd-welcome-emblem.png"
+                alt="RD Time 3D gaming emblem"
+              />
+            </div>
+
+            <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+              <span className="dashboard-kicker" style={{ fontSize: '0.72rem' }}>
+                {activeSlide.eyebrow}
+              </span>
+              <h1 id="rd-auth-heading" style={{ margin: 0, fontSize: '1.48rem', fontWeight: 900, lineHeight: 1.2 }}>
+                {activeSlide.title}
+              </h1>
+              <p style={{ margin: 0, fontSize: '0.89rem', color: 'var(--rd-ink-muted)', lineHeight: 1.5 }}>
+                {activeSlide.body}
+              </p>
+            </div>
+
+            <div className="rd-auth-prod-dots" role="tablist" aria-label="Welcome highlights">
+              {WELCOME_SLIDES.map((slide, index) => (
+                <button
+                  key={slide.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={slideIndex === index}
+                  aria-label={`Slide ${index + 1}: ${slide.eyebrow}`}
+                  className={`rd-auth-prod-dot ${slideIndex === index ? 'is-active' : ''}`}
+                  onClick={() => setSlideIndex(index)}
                 />
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginTop: '0.25rem' }}>
+              {slideIndex < WELCOME_SLIDES.length - 1 ? (
                 <button
                   type="button"
-                  className="dashboard-access-password-toggle"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  title={showPassword ? 'Hide password' : 'Show password'}
+                  className="rd-auth-prod-cta"
+                  onClick={() => setSlideIndex((i) => Math.min(WELCOME_SLIDES.length - 1, i + 1))}
                 >
-                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                  <span>Next</span>
+                  <ArrowRight size={18} />
                 </button>
+              ) : (
+                <button
+                  type="button"
+                  className="rd-auth-prod-cta"
+                  onClick={() => setAuthStep('login')}
+                >
+                  <span>Continue to Staff Sign-In</span>
+                  <ArrowRight size={18} />
+                </button>
+              )}
+
+              {slideIndex < WELCOME_SLIDES.length - 1 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ width: '100%', minHeight: '46px' }}
+                  onClick={() => setAuthStep('login')}
+                >
+                  Sign In
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="rd-auth-prod-card">
+            <div className="rd-auth-prod-brand">
+              <button
+                type="button"
+                className="rd-auth-prod-link"
+                style={{ paddingLeft: 0 }}
+                onClick={() => {
+                  setAuthStep('welcome');
+                  setFieldErrors({});
+                }}
+              >
+                <ChevronLeft size={18} />
+                <span>Welcome</span>
+              </button>
+              <div className="rd-auth-prod-brand-left">
+                <div className="rd-auth-prod-logo" style={{ width: 34, height: 34, borderRadius: 11 }}>
+                  <RdBrandIcon size={18} />
+                </div>
+                <strong style={{ fontFamily: 'var(--rd-font-display)', fontSize: '0.96rem', color: 'var(--rd-ink)' }}>
+                  RD Time
+                </strong>
               </div>
             </div>
 
-            <div
-              className="dashboard-access-method"
-              aria-label="Active sign-in method: Email and password"
-            >
-              <ShieldCheck size={17} />
-              <span>Email &amp; password</span>
-              <small>Secure staff access</small>
+            <div>
+              <span className="dashboard-kicker" style={{ fontSize: '0.72rem' }}>
+                STAFF SIGN-IN
+              </span>
+              <h1 id="rd-auth-heading" style={{ margin: '0.2rem 0 0.3rem', fontSize: '1.55rem', fontWeight: 900 }}>
+                Welcome back
+              </h1>
+              <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--rd-ink-muted)', lineHeight: 1.45 }}>
+                Sign in with your authorized staff email and password.
+              </p>
             </div>
 
-            {authError && (
-              <div className="dashboard-access-error" role="alert">
-                {authError}
+            <form onSubmit={handleSignIn} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
+              <div className="rd-auth-prod-field">
+                <label className="rd-auth-prod-label" htmlFor="dashboard-access-email">
+                  Staff Email
+                </label>
+                <div className="rd-auth-prod-input-wrap">
+                  <span className="rd-auth-prod-input-icon" aria-hidden="true">
+                    <Mail size={17} />
+                  </span>
+                  <input
+                    id="dashboard-access-email"
+                    className="rd-auth-prod-input"
+                    type="email"
+                    autoComplete="email"
+                    inputMode="email"
+                    value={email}
+                    onChange={(event) => {
+                      setEmail(event.target.value);
+                      if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                    }}
+                    placeholder="staff@rdgamezone.com"
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    required
+                  />
+                </div>
+                {fieldErrors.email && (
+                  <span role="alert" style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--rd-error)' }}>
+                    {fieldErrors.email}
+                  </span>
+                )}
               </div>
-            )}
 
+              <div className="rd-auth-prod-field">
+                <label className="rd-auth-prod-label" htmlFor="dashboard-access-password">
+                  Password
+                </label>
+                <div className="rd-auth-prod-input-wrap">
+                  <span className="rd-auth-prod-input-icon" aria-hidden="true">
+                    <LockKeyhole size={17} />
+                  </span>
+                  <input
+                    id="dashboard-access-password"
+                    className="rd-auth-prod-input"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(event) => {
+                      setPassword(event.target.value);
+                      if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                    }}
+                    placeholder="Enter your password"
+                    aria-invalid={Boolean(fieldErrors.password)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="rd-auth-prod-eye"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+                {fieldErrors.password && (
+                  <span role="alert" style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--rd-error)' }}>
+                    {fieldErrors.password}
+                  </span>
+                )}
+              </div>
+
+              {authError && (
+                <div className="apple-error-banner" role="alert" style={{ padding: '0.75rem 0.9rem', fontSize: '0.84rem', fontWeight: 600 }}>
+                  {authError}
+                </div>
+              )}
+
+              <button
+                className="rd-auth-prod-cta"
+                type="submit"
+                disabled={submitting}
+              >
+                <span>{submitting ? 'Signing in…' : 'Sign In'}</span>
+                <ArrowRight size={18} />
+              </button>
+            </form>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '0.35rem', borderTop: '1px solid var(--rd-outline-soft)' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem', fontWeight: 600, color: 'var(--rd-ink-subtle)' }}>
+                <ShieldCheck size={14} color="var(--rd-success)" />
+                <span>Authorized counter access</span>
+              </span>
+              <button
+                type="button"
+                className="rd-auth-prod-link"
+                onClick={() => setHelpOpen(true)}
+              >
+                <HelpCircle size={15} />
+                <span>Login Help</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {helpOpen && (
+        <div
+          className="apple-sheet-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rd-login-help-title"
+          onClick={() => setHelpOpen(false)}
+          style={{ position: 'fixed', inset: 0, zIndex: 1200, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+        >
+          <div
+            className="apple-sheet"
+            style={{ width: '100%', maxWidth: '420px', padding: '1.35rem' }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.85rem' }}>
+              <div>
+                <span className="dashboard-kicker" style={{ fontSize: '0.7rem' }}>STAFF SUPPORT</span>
+                <h2 id="rd-login-help-title" style={{ margin: '0.15rem 0 0', fontSize: '1.2rem', fontWeight: 900 }}>
+                  Login Help
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="apple-close-btn"
+                style={{ width: 38, height: 38, borderRadius: 12, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                onClick={() => setHelpOpen(false)}
+                aria-label="Close login help"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <ul style={{ margin: 0, paddingLeft: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.55rem', fontSize: '0.86rem', color: 'var(--rd-ink-muted)', lineHeight: 1.5 }}>
+              <li>Use the staff email and password registered by your lounge manager.</li>
+              <li>Check Caps Lock and use the eye button to verify your password before signing in.</li>
+              <li>If your account needs a password reset or dashboard access enabled, contact the lounge owner.</li>
+              <li>Customer lobby TVs should open <strong>/display</strong> directly — no staff login is needed.</li>
+            </ul>
             <button
-              className="dashboard-access-submit"
-              type="submit"
-              disabled={submitting || !email || !password}
+              type="button"
+              className="rd-auth-prod-cta"
+              style={{ marginTop: '1.1rem', minHeight: '44px' }}
+              onClick={() => setHelpOpen(false)}
             >
-              <span>{submitting ? 'Verifying secure access…' : 'Enter dashboard'}</span>
-              <ArrowRight size={17} />
+              Got it
             </button>
-          </form>
-
-          <div className="dashboard-access-footnote">
-            <ShieldCheck size={15} />
-            <span>Secure session remembered on this approved device.</span>
           </div>
         </div>
-      </section>
+      )}
     </main>
   );
 }

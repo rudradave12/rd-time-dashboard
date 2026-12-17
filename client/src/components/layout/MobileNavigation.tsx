@@ -1,49 +1,31 @@
-import { useEffect, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
-  CalendarCheck,
-  CalendarDays,
-  History,
+  CalendarPlus,
   LayoutDashboard,
-  MoreHorizontal,
   PlayCircle,
+  Plus,
   Receipt,
   Settings,
-  Tv,
-  X,
 } from 'lucide-react';
-import { NavItem } from './Sidebar.tsx';
+import {
+  FullAppRoute,
+  getActiveMobileTab,
+  getMobileFabConfig,
+} from '../../utils/navigationModel.ts';
 
 interface MobileNavigationProps {
-  currentView: NavItem;
-  onSelectView: (view: NavItem) => void;
+  currentView: FullAppRoute;
+  onSelectView: (view: FullAppRoute) => void;
   activeSessionsCount: number;
   conflictsCount?: number;
 }
 
-type NavigationItem = {
-  id: NavItem;
-  label: string;
-  icon: typeof LayoutDashboard;
-  badge?: number;
-  isDanger?: boolean;
-};
-
-const primaryItems: NavigationItem[] = [
-  { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
-  { id: 'sessions', label: 'Sessions', icon: PlayCircle },
-  { id: 'bookings', label: 'Bookings', icon: CalendarCheck },
-  { id: 'operations', label: 'Board', icon: CalendarDays },
-];
-
-const secondaryItems: NavigationItem[] = [
-  { id: 'availability', label: 'Availability', icon: Activity },
-  { id: 'conflicts', label: 'Conflicts', icon: AlertTriangle, isDanger: true },
-  { id: 'history', label: 'History', icon: History },
-  { id: 'pos-bills', label: 'POS Bills', icon: Receipt },
-  { id: 'display', label: 'TV Display', icon: Tv },
-  { id: 'settings', label: 'Settings', icon: Settings },
+const primaryTabs = [
+  { id: 'dashboard' as const, label: 'Home', icon: LayoutDashboard },
+  { id: 'sessions' as const, label: 'Sessions', icon: PlayCircle },
+  { id: 'availability' as const, label: 'Live', icon: Activity },
+  { id: 'pos-bills' as const, label: 'POS', icon: Receipt },
+  { id: 'settings' as const, label: 'More', icon: Settings },
 ];
 
 export function MobileNavigation({
@@ -52,98 +34,60 @@ export function MobileNavigation({
   activeSessionsCount,
   conflictsCount = 0,
 }: MobileNavigationProps) {
-  const [isMoreOpen, setIsMoreOpen] = useState(false);
-  const isSecondaryView = secondaryItems.some((item) => item.id === currentView);
-
-  useEffect(() => {
-    setIsMoreOpen(false);
-  }, [currentView]);
-
-  const itemBadge = (item: NavigationItem): number | undefined => {
-    if (item.id === 'sessions') return activeSessionsCount;
-    if (item.id === 'conflicts') return conflictsCount;
-    return item.badge;
-  };
-
-  const selectItem = (item: NavigationItem) => {
-    onSelectView(item.id);
-    setIsMoreOpen(false);
-  };
+  const activeTab = getActiveMobileTab(currentView);
+  const fab = getMobileFabConfig(currentView);
 
   return (
-    <>
-      {isMoreOpen && (
-        <div className="mobile-nav-more-backdrop" data-scroll-lock-overlay="true" onClick={() => setIsMoreOpen(false)}>
-          <section id="mobile-nav-more-sheet" className="mobile-nav-more-sheet" aria-label="More navigation" onClick={(event) => event.stopPropagation()} data-scrollable="true">
-            <div className="mobile-nav-more-header">
-              <div>
-                <span>MORE</span>
-                <strong>Workspace</strong>
-              </div>
-              <button type="button" onClick={() => setIsMoreOpen(false)} aria-label="Close more navigation">
-                <X size={18} />
-              </button>
-            </div>
-            <div className="mobile-nav-more-list">
-              {secondaryItems.map((item) => {
-                const Icon = item.icon;
-                const badge = itemBadge(item);
-                const isActive = currentView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`mobile-nav-more-item ${isActive ? 'active' : ''} ${item.isDanger && (badge || 0) > 0 ? 'attention' : ''}`}
-                    onClick={() => selectItem(item)}
-                  >
-                    <span className="mobile-nav-more-icon"><Icon size={19} /></span>
-                    <span>{item.label}</span>
-                    {badge && badge > 0 ? <em>{badge}</em> : <i>›</i>}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        </div>
-      )}
+    <div className={`mobile-nav-dock ${fab.visible ? 'has-fab' : 'no-fab'}`}>
+      <nav className="mobile-nav-pill" aria-label="Primary mobile navigation">
+        {primaryTabs.map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          const badge =
+            tab.id === 'sessions'
+              ? activeSessionsCount
+              : tab.id === 'settings'
+                ? conflictsCount
+                : 0;
+          const isDanger = tab.id === 'settings' && conflictsCount > 0;
 
-      <nav className="mobile-nav" aria-label="Primary navigation">
-        {primaryItems.map((item) => {
-          const Icon = item.icon;
-          const badge = itemBadge(item);
-          const isActive = currentView === item.id;
           return (
             <button
-              key={item.id}
-              id={`mobile-nav-${item.id}`}
+              key={tab.id}
+              id={`mobile-nav-${tab.id === 'settings' ? 'more' : tab.id}`}
               type="button"
-              className={`mobile-nav-item ${isActive ? 'active' : ''}`}
-              onClick={() => selectItem(item)}
+              className={`mobile-nav-btn ${isActive ? 'active' : ''}`}
+              onClick={() => onSelectView(tab.id)}
               aria-current={isActive ? 'page' : undefined}
             >
-              <span className="mobile-nav-icon-wrap">
-                <Icon size={19} />
-                {badge && badge > 0 ? <span className="mobile-nav-badge">{badge}</span> : null}
-              </span>
-              <span>{item.label}</span>
+              <Icon size={19} strokeWidth={isActive ? 2.4 : 2} />
+              <span>{tab.label}</span>
+              {badge > 0 ? (
+                <span className={`mobile-nav-badge-dot ${isDanger ? 'is-danger' : ''}`}>
+                  {badge}
+                </span>
+              ) : null}
             </button>
           );
         })}
-        <button
-          id="mobile-nav-more"
-          type="button"
-          className={`mobile-nav-item ${isSecondaryView ? 'active' : ''}`}
-          onClick={() => setIsMoreOpen((open) => !open)}
-          aria-expanded={isMoreOpen}
-          aria-controls="mobile-nav-more-sheet"
-        >
-          <span className="mobile-nav-icon-wrap">
-            <MoreHorizontal size={20} />
-            {conflictsCount > 0 ? <span className="mobile-nav-badge mobile-nav-danger-badge">{conflictsCount}</span> : null}
-          </span>
-          <span>More</span>
-        </button>
       </nav>
-    </>
+
+      {fab.visible && (
+        <button
+          id="mobile-nav-fab-action"
+          type="button"
+          className="mobile-nav-fab"
+          onClick={() => onSelectView(fab.target)}
+          aria-label={fab.label}
+          title={fab.label}
+        >
+          {fab.target === 'new-booking' ? (
+            <CalendarPlus size={22} strokeWidth={2.5} />
+          ) : (
+            <Plus size={24} strokeWidth={2.75} />
+          )}
+        </button>
+      )}
+    </div>
   );
 }

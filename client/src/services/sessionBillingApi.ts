@@ -42,6 +42,7 @@ import {
   type PrinterDeviceState,
   type PrinterTicketLine,
 } from './printerService.ts';
+import { hydrateFoodItemWithMedia } from './foodMediaStore.ts';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -287,10 +288,14 @@ export function normalizeSessionFoodCatalogItem(raw: JsonRecord): SessionFoodCat
   const parsedPrice = nullableInt(rawPrice);
   const priceInr = parsedPrice !== null && parsedPrice > 0 ? parsedPrice : null;
 
-  return {
+  return hydrateFoodItemWithMedia({
     id: str(raw.id).trim().toLowerCase(),
     code: str(raw.code, str(raw.id).toUpperCase()),
     name: str(raw.name ?? raw.display_name),
+    description: nullableStr(raw.description),
+    imageUrl: nullableStr(raw.imageUrl ?? raw.image_url),
+    imagePosition: (str(raw.imagePosition ?? raw.image_position) as SessionFoodCatalogItem['imagePosition']) || undefined,
+    imageFit: (str(raw.imageFit ?? raw.image_fit) as SessionFoodCatalogItem['imageFit']) || undefined,
     category: categoryId,
     categoryLabel: categoryName,
     categoryId,
@@ -300,7 +305,7 @@ export function normalizeSessionFoodCatalogItem(raw: JsonRecord): SessionFoodCat
     priceInr,
     sortOrder: intNum(raw.sortOrder ?? raw.sort_order, 0),
     isActive: raw.isActive !== undefined ? boolVal(raw.isActive, true) : boolVal(raw.is_active, true),
-  };
+  });
 }
 
 export function normalizeSessionFoodOrder(raw: JsonRecord): SessionFoodOrder {

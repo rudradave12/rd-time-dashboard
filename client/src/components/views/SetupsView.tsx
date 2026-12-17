@@ -1,5 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Tv, Monitor, RefreshCw, Plus } from 'lucide-react';
+import { RefreshCw, Plus } from 'lucide-react';
+import {
+  GamingSetupIcon,
+  resolveGamingPlatformKind,
+} from '../gaming/GamingPlatformIcons.tsx';
 import { PhysicalStationInfo } from '@rd-dashboard/shared';
 import { fetchSetupsList } from '../../services/api.ts';
 
@@ -35,7 +39,8 @@ export function SetupsView({ onStartBookingForStation }: SetupsViewProps) {
 
   const categories = [
     { key: '32_ps4', title: '32" PS4 Stations', subtitle: '3 physical units (A, B, C) • 1 player per setup' },
-    { key: '50_ps5', title: '50" PS5 Stations', subtitle: '3 physical units (A, B, C) • up to 2 players per setup' },
+    { key: '50_ps5', title: '50" PS5 Stations', subtitle: '2 physical units (A, B) • up to 2 players per setup' },
+    { key: '50_ps4', title: '50" PS4 Station', subtitle: '1 physical unit (C) • up to 2 players per setup' },
     { key: '65_ps5', title: '65" PS5 Stations', subtitle: '2 physical units (A, B) • up to 4 players per setup' },
     { key: 'pc', title: 'PC Arena', subtitle: '8 physical units (01 to 08) • regular and pro stations' },
   ];
@@ -122,7 +127,12 @@ export function SetupsView({ onStartBookingForStation }: SetupsViewProps) {
 
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                              {st.category === 'pc' ? <Monitor size={15} color="var(--accent-cyan)" /> : <Tv size={15} color="var(--accent-purple)" />}
+                              <GamingSetupIcon
+                                kind={resolveGamingPlatformKind({ stationId: st.id, category: st.category, name: st.name, setupTypeId: st.setupTypeId })}
+                                variant="glyph"
+                                size={17}
+                                className="rd-setup-row-ico"
+                              />
                               <span style={{ fontWeight: 700 }}>{st.name}</span>
                               {st.tier && <span className="badge badge-neutral" style={{ fontSize: '0.65rem' }}>{st.tier}</span>}
                             </div>

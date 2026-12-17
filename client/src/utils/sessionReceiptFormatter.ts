@@ -16,6 +16,7 @@ const IST_MONTH_SHORT = [
 ] as const;
 
 export interface SessionBillReceiptOptions {
+  /** Retained for caller/audit compatibility; never rendered inside receipt content. */
   readonly isReprint?: boolean;
   readonly includeLogo?: boolean;
   readonly printedAtIso?: string;
@@ -88,6 +89,14 @@ function formatIstParts(iso: string): {
   };
 }
 
+function formatInrSignedAscii(amount: number): string {
+  return amount < 0 ? `-Rs.${Math.abs(amount)}` : `Rs.${amount}`;
+}
+
+function formatInrSignedHtml(amount: number): string {
+  return amount < 0 ? `-&#8377;${Math.abs(amount)}` : `&#8377;${amount}`;
+}
+
 function asciiRow(left: string, right: string, maxWidth = LINE_WIDTH): string {
   const r = toPrinterText(right).slice(0, maxWidth);
   const availableLeft = Math.max(1, maxWidth - r.length - 1);
@@ -121,153 +130,175 @@ export function formatSessionBillHtml(
   bill: SessionBill,
   options: SessionBillReceiptOptions = {},
 ): string {
-  const isReprint = Boolean(options.isReprint);
   const includeLogo = options.includeLogo ?? true;
-  const printedAtIso = resolvePrintedAtIso(options.printedAtIso);
   const createdParts = formatIstParts(bill.createdAtIso);
-  const printedParts = formatIstParts(printedAtIso);
   const billDate = createdParts?.dateDisplay ?? bill.businessDate;
   const billTime = createdParts?.timeDisplay ?? '';
-  const printedAtDisplay = printedParts?.dateTimeDisplay ?? printedAtIso;
   const tokenText = bill.tokenDisplay || (bill.tokenNumber ? `#${String(bill.tokenNumber).padStart(3, '0')}` : '—');
-  const customerName = (bill.customerNameSnapshot || '').trim();
+  const customerName = (bill.customerNameSnapshot || '').trim() || 'Walk-in Guest';
   const customerPhone = (bill.customerPhoneSnapshot || '').trim();
-  const printStatusLabel = isReprint
-    ? 'REPRINT'
-    : bill.printStatus === 'PRINTED'
-      ? 'PRINTED'
-      : bill.printStatus === 'PRINT_FAILED'
-        ? 'RETRY PRINT'
-        : 'FINALIZED BILL';
+  const setupDisplay = bill.playerCountSnapshot > 0
+    ? `${bill.setupNameSnapshot} (${bill.playerCountSnapshot}P)`
+    : bill.setupNameSnapshot;
+  const adjustmentInr = bill.finalTotalInr - (bill.gameplayAmountInr + bill.foodSubtotalInr);
 
   return `
-    ${isReprint ? '<div class="center bold" style="border: 1px dashed #000; padding: 2px 0; margin-bottom: 4px; letter-spacing: 1px;">*** REPRINT ***</div>' : ''}
-    ${includeLogo ? '<div class="center" style="margin-bottom: 3px;"><img src="/icon.svg" alt="RD Game Zone" style="width: 30px; height: 30px; object-fit: contain; filter: grayscale(1) contrast(1.2);" /></div>' : ''}
-    <div class="center bold large">RD GAME ZONE</div>
-    <div class="center bold">SESSION BILL</div>
-    <div class="divider"></div>
-
-    <div class="row"><span>Bill ID:</span><strong>${escapeHtml(bill.billNumber)}</strong></div>
-    <div class="row"><span>Token:</span><strong>${escapeHtml(tokenText)}</strong></div>
-    ${customerName ? `<div class="row"><span>Customer:</span><strong>${escapeHtml(customerName)}</strong></div>` : ''}
-    ${customerPhone ? `<div class="row"><span>Phone:</span><span>${escapeHtml(customerPhone)}</span></div>` : ''}
-    <div class="row"><span>Setup:</span><strong>${escapeHtml(bill.setupNameSnapshot)}</strong></div>
-    <div class="row"><span>Playing Duration:</span><strong>${escapeHtml(bill.actualDurationDisplay)}</strong></div>
-    <div class="row"><span>Print Status:</span><strong>${escapeHtml(printStatusLabel)}</strong></div>
-    <div class="divider"></div>
-
-    <div class="bold" style="font-size: 10px; margin-bottom: 3px;">FOOD &amp; ADD-ONS</div>
-    ${bill.items.length > 0 ? bill.items.map((item) => `
-      <div style="margin-bottom: 4px; border-bottom: 1px dotted #999; padding-bottom: 2px;">
-        <div class="bold">${escapeHtml(item.foodNameSnapshot)}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} x ${item.quantity}</div>
-        <div class="row subtext">
-          <span>${escapeHtml(item.categoryLabelSnapshot)} &middot; &#8377;${item.unitPriceSnapshotInr}</span>
-          <span><strong>&#8377;${item.lineTotalInr}</strong></span>
-        </div>
+    <div class="rcpt">
+      <div class="rcpt-brand center">
+        ${includeLogo ? '<div class="rcpt-logo-wrap"><img src="/logo-256.png" alt="RD Game Zone" class="rcpt-logo" /></div>' : ''}
+        <div class="rcpt-brand-name bold large">RD GAME ZONE</div>
+        <div class="rcpt-tagline">NO GAMER NO ENTRY</div>
+        <div class="rcpt-doc-type bold">SESSION BILL</div>
       </div>
-    `).join('') : '<div class="subtext" style="margin-bottom: 4px;">No food items ordered.</div>'}
 
-    <div class="divider"></div>
-    <div class="row"><span>Game Charge:</span><strong>&#8377;${bill.gameplayAmountInr}</strong></div>
-    <div class="row"><span>Food Subtotal:</span><strong>&#8377;${bill.foodSubtotalInr}</strong></div>
-    <div class="divider"></div>
-    <div class="row large">
-      <span>Total Amount:</span>
-      <span>&#8377;${bill.finalTotalInr}</span>
+      <div class="divider"></div>
+
+      <div class="rcpt-section">
+        <div class="row rcpt-kv"><span class="rcpt-k">Bill ID</span><strong class="rcpt-v">${escapeHtml(bill.billNumber)}</strong></div>
+        <div class="row rcpt-kv"><span class="rcpt-k">Token</span><strong class="rcpt-v">${escapeHtml(tokenText)}</strong></div>
+        <div class="row rcpt-kv"><span class="rcpt-k">Date</span><span class="rcpt-v">${escapeHtml(billDate)}</span></div>
+        ${billTime ? `<div class="row rcpt-kv"><span class="rcpt-k">Time</span><span class="rcpt-v">${escapeHtml(billTime)}</span></div>` : ''}
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="rcpt-section">
+        <div class="rcpt-sec-title bold">SESSION DETAILS</div>
+        <div class="row rcpt-kv"><span class="rcpt-k">Customer</span><strong class="rcpt-v">${escapeHtml(customerName)}</strong></div>
+        ${customerPhone ? `<div class="row rcpt-kv"><span class="rcpt-k">Phone</span><span class="rcpt-v">${escapeHtml(customerPhone)}</span></div>` : ''}
+        <div class="row rcpt-kv"><span class="rcpt-k">Setup</span><strong class="rcpt-v">${escapeHtml(setupDisplay)}</strong></div>
+        <div class="row rcpt-kv"><span class="rcpt-k">Duration</span><strong class="rcpt-v">${escapeHtml(bill.actualDurationDisplay)}</strong></div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="rcpt-section">
+        <div class="rcpt-sec-title bold">FOOD &amp; ADD-ONS</div>
+        ${bill.items.length > 0 ? `
+          <table class="table rcpt-items-table">
+            <thead>
+              <tr>
+                <th class="rcpt-col-item">Item</th>
+                <th class="num rcpt-col-qty">Qty</th>
+                <th class="num rcpt-col-amt">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${bill.items.map((item) => `
+                <tr class="rcpt-item-row">
+                  <td class="rcpt-col-item">
+                    <div class="rcpt-item-name bold">${escapeHtml(item.foodNameSnapshot)}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''}</div>
+                    <div class="rcpt-item-sub subtext">${item.quantity} &times; &#8377;${item.unitPriceSnapshotInr}</div>
+                  </td>
+                  <td class="num rcpt-col-qty">${item.quantity}</td>
+                  <td class="num rcpt-col-amt bold">&#8377;${item.lineTotalInr}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        ` : '<div class="subtext rcpt-empty-note">No food items ordered</div>'}
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="rcpt-section">
+        <div class="rcpt-sec-title bold">BILLING SUMMARY</div>
+        <div class="row rcpt-kv"><span class="rcpt-k">Game Charges</span><strong class="rcpt-v">&#8377;${bill.gameplayAmountInr}</strong></div>
+        <div class="row rcpt-kv"><span class="rcpt-k">Food Subtotal</span><strong class="rcpt-v">&#8377;${bill.foodSubtotalInr}</strong></div>
+        ${adjustmentInr !== 0 ? `<div class="row rcpt-kv"><span class="rcpt-k">Adjustment</span><strong class="rcpt-v">${formatInrSignedHtml(adjustmentInr)}</strong></div>` : ''}
+      </div>
+
+      <div class="double-divider"></div>
+
+      <div class="row rcpt-total large">
+        <span>TOTAL AMOUNT</span>
+        <span class="rcpt-v">&#8377;${bill.finalTotalInr}</span>
+      </div>
+
+      <div class="double-divider"></div>
+
+      <div class="rcpt-footer center">
+        <div class="bold">THANK YOU FOR GAMING!</div>
+      </div>
     </div>
-    <div class="divider"></div>
-
-    <div class="row" style="font-size: 9.5px;"><span>Bill Date:</span><span>${escapeHtml(billDate)}</span></div>
-    <div class="row" style="font-size: 9.5px;"><span>Bill Time:</span><span>${escapeHtml(billTime)}</span></div>
-    <div class="row" style="font-size: 9.5px;"><strong>Printed At:</strong><strong>${escapeHtml(printedAtDisplay)}</strong></div>
-    <div class="double-divider"></div>
-    <div class="center bold" style="margin-top: 4px;">THANK YOU FOR GAMING!</div>
-    ${isReprint ? '<div class="center subtext">*** REPRINT ***</div>' : ''}
   `;
 }
 
 export function formatSessionBillEscPos(
   bill: SessionBill,
-  options: SessionBillReceiptOptions = {},
+  _options: SessionBillReceiptOptions = {},
 ): PrinterTicketLine[] {
-  const isReprint = Boolean(options.isReprint);
-  const printedAtIso = resolvePrintedAtIso(options.printedAtIso);
   const createdParts = formatIstParts(bill.createdAtIso);
-  const printedParts = formatIstParts(printedAtIso);
   const billDate = createdParts?.dateDisplay ?? bill.businessDate;
   const billTime = createdParts?.timeDisplay ?? '';
-  const printedAtCompact = printedParts?.compactDisplay ?? printedAtIso;
   const tokenText = bill.tokenDisplay || (bill.tokenNumber ? `#${String(bill.tokenNumber).padStart(3, '0')}` : '-');
-  const customerName = (bill.customerNameSnapshot || '').trim();
+  const customerName = (bill.customerNameSnapshot || '').trim() || 'Walk-in Guest';
   const customerPhone = (bill.customerPhoneSnapshot || '').trim();
-  const printStatusLabel = isReprint
-    ? 'REPRINT'
-    : bill.printStatus === 'PRINTED'
-      ? 'PRINTED'
-      : bill.printStatus === 'PRINT_FAILED'
-        ? 'RETRY PRINT'
-        : 'FINALIZED';
+  const setupDisplay = bill.playerCountSnapshot > 0
+    ? `${bill.setupNameSnapshot} (${bill.playerCountSnapshot}P)`
+    : bill.setupNameSnapshot;
+  const adjustmentInr = bill.finalTotalInr - (bill.gameplayAmountInr + bill.foodSubtotalInr);
 
-  const rawLines: PrinterTicketLine[] = [];
-
-  if (isReprint) {
-    rawLines.push({ text: '*** REPRINT ***', align: 'center', bold: true });
-  }
-
-  rawLines.push(
+  const rawLines: PrinterTicketLine[] = [
     { text: 'RD GAME ZONE', align: 'center', large: true },
+    { text: 'NO GAMER NO ENTRY', align: 'center', bold: true },
     { text: 'SESSION BILL', align: 'center', bold: true },
     { text: DIVIDER },
     { text: asciiRow('Bill ID:', bill.billNumber), bold: true },
     { text: asciiRow('Token:', tokenText), bold: true },
+    { text: asciiRow('Date:', billDate) },
+  ];
+
+  if (billTime) {
+    rawLines.push({ text: asciiRow('Time:', billTime) });
+  }
+
+  rawLines.push(
+    { text: DIVIDER },
+    { text: 'SESSION DETAILS', bold: true },
+    { text: asciiRow('Customer:', customerName) },
   );
 
-  if (customerName) {
-    rawLines.push({ text: asciiRow('Customer:', customerName) });
-  }
   if (customerPhone) {
     rawLines.push({ text: asciiRow('Phone:', customerPhone) });
   }
 
   rawLines.push(
-    { text: asciiRow('Setup:', bill.setupNameSnapshot) },
-    { text: asciiRow('Playing Duration:', bill.actualDurationDisplay) },
-    { text: asciiRow('Print Status:', printStatusLabel) },
+    { text: asciiRow('Setup:', setupDisplay) },
+    { text: asciiRow('Duration:', bill.actualDurationDisplay) },
     { text: DIVIDER },
+    { text: 'FOOD & ADD-ONS', bold: true },
   );
 
   if (bill.items.length > 0) {
-    rawLines.push({ text: 'FOOD ITEMS', bold: true });
     for (const item of bill.items) {
+      const label = `${item.foodNameSnapshot}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''}`;
+      rawLines.push({ text: label, bold: true });
       rawLines.push({
-        text: `${item.foodNameSnapshot}${item.itemTypeSnapshot === 'ADD_ON' ? ' [Add-on]' : ''} x ${item.quantity}`,
-        bold: true,
-      });
-      rawLines.push({
-        text: asciiRow(`Rs.${item.unitPriceSnapshotInr} x ${item.quantity}`, `Rs.${item.lineTotalInr}`),
+        text: asciiRow(`  ${item.quantity} x Rs.${item.unitPriceSnapshotInr}`, `Rs.${item.lineTotalInr}`),
       });
     }
   } else {
-    rawLines.push({ text: 'FOOD ITEMS: None' });
+    rawLines.push({ text: 'No food items ordered' });
   }
 
   rawLines.push(
     { text: DIVIDER },
-    { text: asciiRow('Game Charge:', `Rs.${bill.gameplayAmountInr}`) },
+    { text: 'BILLING SUMMARY', bold: true },
+    { text: asciiRow('Game Charges:', `Rs.${bill.gameplayAmountInr}`) },
     { text: asciiRow('Food Subtotal:', `Rs.${bill.foodSubtotalInr}`) },
-    { text: DIVIDER },
-    { text: asciiRow('Total Amount:', `Rs.${bill.finalTotalInr}`), bold: true },
-    { text: DIVIDER },
-    { text: asciiRow('Bill Date:', billDate) },
-    { text: asciiRow('Bill Time:', billTime) },
-    { text: `Printed At: ${printedAtCompact}`, bold: true },
+  );
+
+  if (adjustmentInr !== 0) {
+    rawLines.push({ text: asciiRow('Adjustment:', formatInrSignedAscii(adjustmentInr)) });
+  }
+
+  rawLines.push(
+    { text: DOUBLE_DIVIDER },
+    { text: asciiRow('TOTAL AMOUNT', `Rs.${bill.finalTotalInr}`), bold: true },
     { text: DOUBLE_DIVIDER },
     { text: 'THANK YOU FOR GAMING!', align: 'center', bold: true },
   );
-
-  if (isReprint) {
-    rawLines.push({ text: '*** REPRINT ***', align: 'center', bold: true });
-  }
 
   const bounded: PrinterTicketLine[] = [];
   for (const line of rawLines) {
@@ -287,10 +318,9 @@ export function formatSessionBillReceipt(
     printedAtIso,
   };
   const printedDisplay = formatIstParts(printedAtIso)?.dateTimeDisplay ?? printedAtIso;
-  const prefix = isReprint ? '[REPRINT] ' : '';
 
   return {
-    title: `${prefix}RD GAME ZONE - ${bill.billNumber}`,
+    title: `RD GAME ZONE - ${bill.billNumber}`,
     html: formatSessionBillHtml(bill, resolved),
     lines: formatSessionBillEscPos(bill, resolved),
     isReprint,

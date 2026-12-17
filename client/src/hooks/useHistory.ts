@@ -9,7 +9,11 @@ import {
 import { fetchHistoryBundle } from '../services/api.ts';
 import { getSocket } from '../services/socket.ts';
 
-export function useHistory(initialParams: HistoryFilterParams = {}) {
+export function useHistory(
+  initialParams: HistoryFilterParams = {},
+  options: { enabled?: boolean } = {},
+) {
+  const enabled = options.enabled !== false;
   const [params, setParams] = useState<HistoryFilterParams>({
     dateRange: 'today',
     mode: 'ALL',
@@ -24,12 +28,16 @@ export function useHistory(initialParams: HistoryFilterParams = {}) {
   const [data, setData] = useState<PaginatedHistoryResponse | null>(null);
   const [summary, setSummary] = useState<HistorySummary | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<HistoryRecord | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(enabled);
   const [error, setError] = useState<string | null>(null);
   const requestGenRef = useRef(0);
   const realtimeTimerRef = useRef<number | null>(null);
 
   const loadHistory = useCallback(async () => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     const currentGen = ++requestGenRef.current;
     setLoading(true);
     setError(null);
@@ -53,14 +61,16 @@ export function useHistory(initialParams: HistoryFilterParams = {}) {
         setLoading(false);
       }
     }
-  }, [params]);
+  }, [params, enabled]);
 
   useEffect(() => {
+    if (!enabled) return;
     void loadHistory();
-  }, [loadHistory]);
+  }, [loadHistory, enabled]);
 
   // Coalesced realtime update listener on session completion, billing, and cancellation
   useEffect(() => {
+    if (!enabled) return;
     const socket = getSocket();
     const handleRecordAdded = () => {
       if (realtimeTimerRef.current !== null) {
