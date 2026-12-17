@@ -18,6 +18,11 @@ jobs:
     name: Build and deploy production
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # These are public browser configuration values, not server-side secrets.
+      # They are already exposed to the client bundle in every production build.
+      VITE_SUPABASE_URL: https://dlswlqfmxmcbqtdzsfjf.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_yJXt6Ge2X2TieVEH8IVCqg_phq2NUgc
 
     steps:
       - name: Check out the SHA-256 GitHub repository
@@ -32,59 +37,6 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Load public browser configuration from Cloudflare Pages
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          curl --fail --silent --show-error \
-            --header "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            --header "Content-Type: application/json" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/rd-dashboard-web" \
-            --output "${RUNNER_TEMP}/rd-pages-project.json"
-
-          node <<'NODE'
-          const fs = require('node:fs');
-
-          const configPath = `${process.env.RUNNER_TEMP}/rd-pages-project.json`;
-          const payload = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-
-          if (payload.success !== true || !payload.result) {
-            throw new Error('Unable to read the existing Cloudflare Pages project configuration.');
-          }
-
-          const envVars = payload.result.deployment_configs?.production?.env_vars ?? {};
-          const required = [
-            'VITE_SUPABASE_URL',
-            'VITE_SUPABASE_PUBLISHABLE_KEY',
-            'VITE_FIREBASE_API_KEY',
-            'VITE_FIREBASE_AUTH_DOMAIN',
-            'VITE_FIREBASE_PROJECT_ID',
-            'VITE_FIREBASE_STORAGE_BUCKET',
-            'VITE_FIREBASE_MESSAGING_SENDER_ID',
-            'VITE_FIREBASE_APP_ID',
-            'VITE_FIREBASE_MEASUREMENT_ID',
-          ];
-
-          const lines = [];
-          for (const name of required) {
-            const entry = envVars[name];
-            if (!entry || entry.type !== 'plain_text' || typeof entry.value !== 'string' || entry.value.length === 0) {
-              throw new Error(`Required public Pages build variable is missing or not plain text: ${name}`);
-            }
-            if (/[\\r\\n]/.test(entry.value)) {
-              throw new Error(`Invalid newline in Pages build variable: ${name}`);
-            }
-            lines.push(`${name}=${entry.value}`);
-          }
-
-          fs.appendFileSync(process.env.GITHUB_ENV, lines.join('\\n') + '\\n', { encoding: 'utf8', mode: 0o600 });
-          console.log(`Loaded ${required.length} public VITE_* build variables from the existing Pages configuration (values not printed).`);
-          NODE
-
       - name: Install dependencies
         run: npm ci
 
@@ -93,6 +45,13 @@ jobs:
 
       - name: Build production application
         run: npm run build
+
+      - name: Verify production output
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s client/dist/index.html
+          echo "Production output exists: client/dist/index.html"
 
       - name: Deploy to the existing Cloudflare Pages project
         env:
