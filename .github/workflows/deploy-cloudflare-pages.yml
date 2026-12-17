@@ -19,8 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # These are public browser configuration values, not server-side secrets.
-      # They are already exposed to the client bundle in every production build.
+      # Public browser configuration already exposed in the client bundle.
       VITE_SUPABASE_URL: https://dlswlqfmxmcbqtdzsfjf.supabase.co
       VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_yJXt6Ge2X2TieVEH8IVCqg_phq2NUgc
 
@@ -37,8 +36,8 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies and reconcile lockfile
+        run: npm install --no-audit --no-fund
 
       - name: Run repository tests
         run: npm test
