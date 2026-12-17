@@ -229,11 +229,25 @@ const jsBundleFile = distFiles.find(f => f.endsWith('.js'));
 assert(Boolean(jsBundleFile), 'Production JavaScript bundle exists');
 const jsBundle = fs.readFileSync(path.join(distPath, 'assets', jsBundleFile), 'utf8');
 
-const envFile = fs.readFileSync(path.join(projectRoot, '.env'), 'utf8');
-const secretKeyMatch = envFile.match(/^SUPABASE_SECRET_KEY=(.*)$/m);
-const realSecretKey = secretKeyMatch ? secretKeyMatch[1].trim() : '';
+const envPath = path.join(projectRoot, '.env');
+let realSecretKey = '';
 
-assert(realSecretKey.length > 0 && !jsBundle.includes(realSecretKey), 'Real SUPABASE_SECRET_KEY is NOT in production bundle');
+if (fs.existsSync(envPath)) {
+  const envFile = fs.readFileSync(envPath, 'utf8');
+  const secretKeyMatch = envFile.match(/^SUPABASE_SECRET_KEY=(.*)$/m);
+  realSecretKey = secretKeyMatch ? secretKeyMatch[1].trim() : '';
+}
+
+if (realSecretKey) {
+  assert(!jsBundle.includes(realSecretKey), 'Real SUPABASE_SECRET_KEY is NOT in production bundle');
+} else {
+  console.log('  [INFO] No local .env secret supplied; direct value comparison skipped in clean CI.');
+  assert(
+    !/SUPABASE_(?:SECRET_KEY|SERVICE_ROLE_KEY)\\s*=/.test(jsBundle),
+    'No server-side Supabase key assignments in production bundle'
+  );
+}
+
 assert(!jsBundle.includes('BEGIN PRIVATE KEY'), 'No PEM private key material in bundle');
 assert(!jsBundle.includes('service_account'), 'No Google service account secret in bundle');
 
