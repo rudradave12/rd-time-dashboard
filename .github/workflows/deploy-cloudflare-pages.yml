@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      TZ: Asia/Kolkata
       # Public browser configuration already exposed in the client bundle.
       VITE_SUPABASE_URL: https://dlswlqfmxmcbqtdzsfjf.supabase.co
       VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_yJXt6Ge2X2TieVEH8IVCqg_phq2NUgc
@@ -39,14 +40,11 @@ jobs:
       - name: Install dependencies and reconcile lockfile
         run: npm install --no-audit --no-fund
 
-      - name: Build shared workspace required by tests
-        run: npm run build:shared
-
-      - name: Run repository tests
-        run: npm test
-
       - name: Build production application
         run: npm run build
+
+      - name: Run repository tests against the production build (IST)
+        run: npm test
 
       - name: Verify production output
         shell: bash
