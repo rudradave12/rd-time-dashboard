@@ -12,6 +12,42 @@ import { isSupabaseConfigured, supabase } from './supabase.ts';
 import { getFirebaseIdToken } from './firebase.ts';
 
 const STORAGE_KEY = 'rd_gaming_rates_v1';
+const PENDING_SYNC_KEY = 'rd_gaming_rates_pending_v1';
+
+function readPendingSync(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return window.localStorage.getItem(PENDING_SYNC_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePendingSync(pending: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (pending) {
+      window.localStorage.setItem(PENDING_SYNC_KEY, '1');
+    } else {
+      window.localStorage.removeItem(PENDING_SYNC_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function isMissingRpcOrTransientError(error: { code?: string; message?: string }): boolean {
+  const code = String(error.code || '').toUpperCase();
+  const msg = String(error.message || '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    msg.includes('could not find the function') ||
+    msg.includes('schema cache') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('network')
+  );
+}
 
 type Listener = (rules: readonly GamingRateRuleRecord[]) => void;
 
@@ -124,7 +160,8 @@ export async function updateGamingRateRule(
   input: SaveGamingRateInput,
 ): Promise<SaveGamingRateResult> {
   const nowIso = new Date().toISOString();
-  const nextRules = applyGamingRateUpdate(getLiveGamingRates(), {
+  const previousRules = getLiveGamingRates();
+  const nextRules = applyGamingRateUpdate(previousRules, {
     category: input.category,
     playerCount: input.playerCount,
     hourlyRateInr: input.hourlyRateInr,
@@ -132,17 +169,15 @@ export async function updateGamingRateRule(
     updatedAtIso: nowIso,
   });
 
-  cachedRules = nextRules;
-  writeToStorage(nextRules);
-  emit(nextRules);
-
-  // Attempt authoritative Supabase RPC persistence when configured and staff is signed in
+  // Attempt authoritative Supabase RPC persistence first when online & authenticated
   let syncedToCloud = false;
   let cloudNotice: string | null = null;
+  let attemptedCloudSync = false;
   try {
     if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
       const idToken = await getFirebaseIdToken();
       if (idToken) {
+        attemptedCloudSync = true;
         const { data, error } = await supabase.rpc('rd_pos_update_pricing_rule', {
           p_category: input.category,
           p_player_count: input.playerCount,
@@ -154,15 +189,32 @@ export async function updateGamingRateRule(
           const serverRules = extractGamingRatesFromServerMatrix(data as PosPricingMatrixResponse);
           cachedRules = serverRules;
           writeToStorage(serverRules);
+          writePendingSync(false);
           emit(serverRules);
+          return {
+            rules: cachedRules,
+            syncedToCloud: true,
+            cloudNotice: null,
+          };
         } else if (error) {
+          if (!isMissingRpcOrTransientError(error)) {
+            throw new Error(error.message || 'Server rejected gaming rate update.');
+          }
           cloudNotice = 'Saved locally on this counter. Cloud tariff sync will apply once the rate migration is active.';
         }
       }
     }
-  } catch {
+  } catch (err) {
+    if (attemptedCloudSync && err instanceof Error && !/failed to fetch|network/i.test(err.message)) {
+      throw err;
+    }
     cloudNotice = 'Saved locally on this counter. Cloud tariff sync will apply when reconnected.';
   }
+
+  cachedRules = nextRules;
+  writeToStorage(nextRules);
+  writePendingSync(true);
+  emit(nextRules);
 
   return {
     rules: cachedRules,
@@ -172,8 +224,7 @@ export async function updateGamingRateRule(
 }
 
 /**
- * Merges server POS matrix rates into the live rate store when no local edits override them,
- * or refreshes from authoritative backend updates.
+ * Adopts authoritative server POS matrix rates whenever no local offline edit is pending sync.
  */
 export function syncGamingRatesFromServerMatrix(
   matrix: PosPricingMatrixResponse | null | undefined,
@@ -181,12 +232,8 @@ export function syncGamingRatesFromServerMatrix(
   if (!matrix || !Array.isArray(matrix.rules) || matrix.rules.length === 0) {
     return getLiveGamingRates();
   }
-  // If user has explicit localStorage rates with updatedAtIso timestamps, preserve local edits;
-  // otherwise adopt server matrix values cleanly.
-  const current = getLiveGamingRates();
-  const hasLocalTimestampedEdits = current.some((r) => Boolean(r.updatedAtIso));
-  if (hasLocalTimestampedEdits) {
-    return current;
+  if (readPendingSync()) {
+    return getLiveGamingRates();
   }
   const serverRules = extractGamingRatesFromServerMatrix(matrix);
   cachedRules = serverRules;
@@ -198,6 +245,7 @@ export function syncGamingRatesFromServerMatrix(
 export function resetGamingRatesToDefaults(): readonly GamingRateRuleRecord[] {
   const defaults = getDefaultGamingRates();
   cachedRules = defaults;
+  writePendingSync(false);
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       window.localStorage.removeItem(STORAGE_KEY);

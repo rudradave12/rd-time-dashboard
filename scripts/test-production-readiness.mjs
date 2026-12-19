@@ -82,32 +82,23 @@ const earlyDate = new Date(2026, 8, 15, 9, 30, 0); // 9:30 AM
 const earlyBooking = validateBookingOperatingHours(earlyDate, 60);
 assert(earlyBooking.valid === false, 'Start before 10:00 AM is INVALID');
 
-// 5. Setup Inventory & Capacity Verification
+// 5. Setup Inventory & Capacity Verification (sourced from @rd-dashboard/shared)
 console.log('\n--- 5. Setup Inventory & Capacity Rules ---');
-const stationsConfig = [
-  { id: '32-ps4-a', type: '32" PS4', maxPlayers: 1 },
-  { id: '32-ps4-b', type: '32" PS4', maxPlayers: 1 },
-  { id: '32-ps4-c', type: '32" PS4', maxPlayers: 1 },
-  { id: '32-ps4-d', type: '32" PS4', maxPlayers: 1 },
-  { id: '50-ps5-a', type: '50" PS5', maxPlayers: 2 },
-  { id: '50-ps5-b', type: '50" PS5', maxPlayers: 2 },
-  { id: '65-ps5-a', type: '65" PS5', maxPlayers: 4 },
-  { id: '65-ps5-b', type: '65" PS5', maxPlayers: 4 },
-  { id: 'pc-01', type: 'PRO PC', maxPlayers: 1 },
-  { id: 'pc-02', type: 'PRO PC', maxPlayers: 1 },
-  { id: 'pc-03', type: 'Regular PC', maxPlayers: 1 },
-  { id: 'pc-04', type: 'Regular PC', maxPlayers: 1 },
-  { id: 'pc-05', type: 'Regular PC', maxPlayers: 1 },
-  { id: 'pc-06', type: 'Regular PC', maxPlayers: 1 },
-  { id: 'pc-07', type: 'Pro PC', maxPlayers: 1 },
-  { id: 'pc-08', type: 'Pro PC', maxPlayers: 1 },
-];
-assert(stationsConfig.length === 16, 'Total stations is exactly 16');
-assert(!stationsConfig.some(s => s.type.includes('50" PS4')), '50" PS4 does NOT exist');
-assert(stationsConfig.find(s => s.id === '32-ps4-a')?.maxPlayers === 1, '32" PS4 max 1 player');
-assert(stationsConfig.find(s => s.id === '50-ps5-a')?.maxPlayers === 2, '50" PS5 max 2 players');
-assert(stationsConfig.find(s => s.id === '65-ps5-a')?.maxPlayers === 4, '65" PS5 max 4 players');
-assert(stationsConfig.find(s => s.id === 'pc-01')?.maxPlayers === 1, 'PC max 1 player');
+const { EXACT_16_PUBLIC_SETUPS, INITIAL_STATIONS } = await import('../shared/dist/index.js');
+assert(EXACT_16_PUBLIC_SETUPS.length === 16, 'Total public setups is exactly 16');
+assert(INITIAL_STATIONS.length === 16, 'Total initial stations is exactly 16');
+assert(EXACT_16_PUBLIC_SETUPS.filter(s => s.category === '50_ps4').length === 1, 'Exactly one 50" PS4 station exists (50 C PS4)');
+assert(EXACT_16_PUBLIC_SETUPS.filter(s => s.category === '50_ps5').length === 2, 'Exactly two 50" PS5 stations exist (50 A/B PS5)');
+assert(EXACT_16_PUBLIC_SETUPS.find(s => s.id === '32-ps4-d')?.name === '50 C PS4', 'Historical station ID 32-ps4-d maps to 50 C PS4');
+assert(EXACT_16_PUBLIC_SETUPS.find(s => s.id === '32-ps4-d')?.maxPlayers === 2, '50" PS4 max 2 players');
+assert(EXACT_16_PUBLIC_SETUPS.find(s => s.id === '32-ps4-a')?.maxPlayers === 1, '32" PS4 max 1 player');
+assert(EXACT_16_PUBLIC_SETUPS.find(s => s.id === '50-ps5-a')?.maxPlayers === 2, '50" PS5 max 2 players');
+assert(EXACT_16_PUBLIC_SETUPS.find(s => s.id === '65-ps5-a')?.maxPlayers === 4, '65" PS5 max 4 players');
+assert(INITIAL_STATIONS.find(s => s.id === 'pc-01')?.tier === 'PRO', 'pc-01 is PRO PC');
+assert(INITIAL_STATIONS.find(s => s.id === 'pc-02')?.tier === 'PRO', 'pc-02 is PRO PC');
+assert(INITIAL_STATIONS.find(s => s.id === 'pc-07')?.tier === 'REG', 'pc-07 is Regular PC');
+assert(INITIAL_STATIONS.find(s => s.id === 'pc-08')?.tier === 'REG', 'pc-08 is Regular PC');
+assert(EXACT_16_PUBLIC_SETUPS.find(s => s.id === 'pc-01')?.maxPlayers === 1, 'PC max 1 player');
 
 // 6. Conflict Detection Logic
 console.log('\n--- 6. Conflict Detection Logic ---');
@@ -225,9 +216,12 @@ console.log('\n--- 12. Production Bundle Security Verification ---');
 const distPath = path.join(projectRoot, 'client', 'dist');
 assert(fs.existsSync(distPath), 'client/dist build directory exists');
 const distFiles = fs.readdirSync(path.join(distPath, 'assets'));
-const jsBundleFile = distFiles.find(f => f.endsWith('.js'));
-assert(Boolean(jsBundleFile), 'Production JavaScript bundle exists');
-const jsBundle = fs.readFileSync(path.join(distPath, 'assets', jsBundleFile), 'utf8');
+const jsBundleFiles = distFiles.filter(f => f.endsWith('.js'));
+assert(jsBundleFiles.length > 0, 'Production JavaScript bundles exist');
+const jsBundles = jsBundleFiles.map(f => ({
+  file: f,
+  content: fs.readFileSync(path.join(distPath, 'assets', f), 'utf8'),
+}));
 
 const envPath = path.join(projectRoot, '.env');
 let realSecretKey = '';
@@ -239,17 +233,20 @@ if (fs.existsSync(envPath)) {
 }
 
 if (realSecretKey) {
-  assert(!jsBundle.includes(realSecretKey), 'Real SUPABASE_SECRET_KEY is NOT in production bundle');
+  assert(
+    jsBundles.every(b => !b.content.includes(realSecretKey)),
+    'Real SUPABASE_SECRET_KEY is NOT in any production JS bundle'
+  );
 } else {
   console.log('  [INFO] No local .env secret supplied; direct value comparison skipped in clean CI.');
   assert(
-    !/SUPABASE_(?:SECRET_KEY|SERVICE_ROLE_KEY)\\s*=/.test(jsBundle),
-    'No server-side Supabase key assignments in production bundle'
+    jsBundles.every(b => !/SUPABASE_(?:SECRET_KEY|SERVICE_ROLE_KEY)\s*=/.test(b.content)),
+    'No server-side Supabase key assignments in any production JS bundle'
   );
 }
 
-assert(!jsBundle.includes('BEGIN PRIVATE KEY'), 'No PEM private key material in bundle');
-assert(!jsBundle.includes('service_account'), 'No Google service account secret in bundle');
+assert(jsBundles.every(b => !b.content.includes('BEGIN PRIVATE KEY')), 'No PEM private key material in any bundle');
+assert(jsBundles.every(b => !b.content.includes('service_account')), 'No Google service account secret in any bundle');
 
 console.log('\n====================================================');
 console.log(`  TOTAL: ${passed + failed} | PASSED: ${passed} | FAILED: ${failed}`);

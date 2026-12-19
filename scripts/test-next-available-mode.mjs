@@ -271,7 +271,7 @@ runTest('K', 'Multiple setups → pick earliest valid start time', () => {
   const bA = makeBooking('50-ps5-a', 14, 0, 16, 0);
   // Setup B: occupied until 2:00 PM
   const bB = makeBooking('50-ps5-b', 13, 0, 14, 0);
-  // Setup C (50 C PS5 / 32-ps4-d): occupied until 5:00 PM
+  // Setup C (50 C PS4 / 32-ps4-d): independent 50_ps4 unit (not part of 50_ps5)
   const bC = makeBooking('32-ps4-d', 13, 0, 17, 0);
 
   const res = findNextAvailableSlot(60, [], [bA, bB, bC], '50_ps5', now);
@@ -310,20 +310,23 @@ runTest('M', 'Near 11:30 PM → never cross 11:30 PM hard close', () => {
 });
 
 // -------------------------------------------------------------
-// Test N: Multi-setup Advanced Booking → preserve group logic
+// Test N: Multi-setup Advanced Booking → preserve 50_ps5 (A & B) vs 50_ps4 (C) separation
 // -------------------------------------------------------------
-runTest('N', 'Multi-setup Advanced Booking (50 A, 50 B & 50 C booked together) → correctly marks all occupied', () => {
+runTest('N', 'Multi-setup Advanced Booking (50 A & 50 B booked) → marks 50_ps5 occupied while 50 C PS4 stays free', () => {
   const now = timeMs(13, 0);
   const b1 = makeBooking('50-ps5-a', 13, 0, 15, 0);
   const b2 = makeBooking('50-ps5-b', 13, 0, 15, 0);
-  const resWithCFree = findNextAvailableSlot(60, [], [b1, b2], '50_ps5', now);
-  assert.equal(resWithCFree.bestSlot?.stationId, '32-ps4-d', '50 C PS5 must still be free now when only 50 A & 50 B are booked');
+  const resPs5Full = findNextAvailableSlot(60, [], [b1, b2], '50_ps5', now);
+  assert.ok(resPs5Full.bestSlot);
+  assert.equal(resPs5Full.bestSlot.startMs, timeMs(15, 0), 'Both 50_ps5 setups (50 A & 50 B) occupied, earliest slot is 3:00 PM');
+
+  const resPs4Free = findNextAvailableSlot(60, [], [b1, b2], '50_ps4', now);
+  assert.equal(resPs4Free.bestSlot?.stationId, '32-ps4-d', '50 C PS4 must remain free when only 50 A & 50 B PS5 are booked');
+  assert.equal(resPs4Free.bestSlot?.isAvailableNow, true, '50 C PS4 must be available NOW');
 
   const b3 = makeBooking('32-ps4-d', 13, 0, 15, 0);
-  const res = findNextAvailableSlot(60, [], [b1, b2, b3], '50_ps5', now);
-  assert.ok(res.bestSlot);
-  // 50 A, 50 B, and 50 C are all occupied until 3:00 PM
-  assert.equal(res.bestSlot.startMs, timeMs(15, 0), 'All 50_ps5 setups occupied, earliest slot is 3:00 PM');
+  const resPs4Booked = findNextAvailableSlot(60, [], [b1, b2, b3], '50_ps4', now);
+  assert.equal(resPs4Booked.bestSlot?.startMs, timeMs(15, 0), '50 C PS4 booked until 3:00 PM');
 });
 
 // -------------------------------------------------------------

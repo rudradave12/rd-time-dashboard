@@ -87,7 +87,7 @@ export function useStaffProfile(previewUser?: PreviewUserSeed): UseStaffProfileR
       void getFirebaseIdTokenResult(false).then((tokenResult) => {
         if (!active || !tokenResult) return;
         const claims = tokenResult.claims || {};
-        if (claims.admin === true || claims.role === 'admin' || email === 'chintudave12345@gmail.com') {
+        if (claims.admin === true || claims.role === 'admin') {
           setRoleLabel('Lounge Administrator');
         } else if (typeof claims.role === 'string' && claims.role.trim()) {
           setRoleLabel(claims.role.trim());

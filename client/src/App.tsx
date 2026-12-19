@@ -125,6 +125,7 @@ const DesignSystemPreview = lazy(() =>
 export type AppView = FullAppRoute;
 
 function isPrototypeRoute(): boolean {
+  if (!import.meta.env.DEV) return false;
   const path = window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
   const hash = window.location.hash.toLowerCase().replace(/^#\/?/, '').replace(/\/+$/, '');
   return (

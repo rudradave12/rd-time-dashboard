@@ -90,15 +90,36 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
     'business-analytics',
     'pos-bills',
     'pos',
+    'pos/new',
+    'pos/bills',
+    'pos/food',
+    'pos/cart',
+    'pos/checkout',
+    'pos/financials',
+    'pos/financials/food-revenue',
+    'pos/financials/setup-revenue',
+    'pos/financials/exports',
+    'history/food-orders',
     'tools',
     'more',
     'profile',
+    'profile/edit',
     'account',
     'settings',
     'settings/food-menu',
     'food-menu',
     'settings/hardware',
     'settings/printer',
+    'settings/notifications',
+    'settings/preferences',
+    'settings/security',
+    'settings/payments',
+    'settings/payments/add-card',
+    'settings/add-card',
+    'settings/setups',
+    'settings/devices',
+    'settings/help',
+    'settings/about',
     'hardware',
   ];
 
@@ -109,7 +130,13 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
   return (
     clean === 'session-food' ||
     /^sessions\/[^/]+\/food$/.test(clean) ||
-    /^sessions\/[^/]+$/.test(clean)
+    /^sessions\/[^/]+$/.test(clean) ||
+    /^setups\/[^/]+$/.test(clean) ||
+    /^bookings\/[^/]+\/edit$/.test(clean) ||
+    /^bookings\/[^/]+$/.test(clean) ||
+    /^history\/sessions\/[^/]+$/.test(clean) ||
+    /^history\/food-orders\/[^/]+$/.test(clean) ||
+    /^pos\/bills\/[^/]+$/.test(clean)
   );
 }
 

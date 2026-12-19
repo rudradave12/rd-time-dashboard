@@ -202,12 +202,17 @@ export function initDatabase(options: DatabaseOptions = {}): Database.Database {
     );
   `);
 
+  // Seed core setup types, pricing rules, and 16 physical stations on fresh DBs
+  // BEFORE incremental migrations insert individual setup_types rows (e.g. tv50_ps4).
+  seedPricingAndStations(dbInstance);
+
   try {
     const sCols = dbInstance.prepare("PRAGMA table_info(sessions)").all().map((c: any) => c.name);
     if (!sCols.includes('planned_duration_minutes')) dbInstance.prepare("ALTER TABLE sessions ADD COLUMN planned_duration_minutes INTEGER DEFAULT 60").run();
     if (!sCols.includes('actual_start_time')) dbInstance.prepare("ALTER TABLE sessions ADD COLUMN actual_start_time TEXT").run();
     if (!sCols.includes('current_end_time')) dbInstance.prepare("ALTER TABLE sessions ADD COLUMN current_end_time TEXT").run();
     if (!sCols.includes('final_end_time')) dbInstance.prepare("ALTER TABLE sessions ADD COLUMN final_end_time TEXT").run();
+    if (!sCols.includes('completed_at')) dbInstance.prepare("ALTER TABLE sessions ADD COLUMN completed_at TEXT").run();
     if (!sCols.includes('is_paused')) dbInstance.prepare("ALTER TABLE sessions ADD COLUMN is_paused INTEGER DEFAULT 0").run();
     if (!sCols.includes('current_pause_start')) dbInstance.prepare("ALTER TABLE sessions ADD COLUMN current_pause_start TEXT").run();
     if (!sCols.includes('total_pause_seconds')) dbInstance.prepare("ALTER TABLE sessions ADD COLUMN total_pause_seconds INTEGER DEFAULT 0").run();
@@ -258,7 +263,6 @@ export function initDatabase(options: DatabaseOptions = {}): Database.Database {
     console.error('Migration error:', err);
   }
 
-  seedPricingAndStations(dbInstance);
   return dbInstance;
 }
 
