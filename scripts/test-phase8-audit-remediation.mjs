@@ -73,6 +73,7 @@ await runTest('AUD-01: DashboardAccessGate runtime route validator accepts /pos-
       build.onLoad({ filter: /.*/, namespace: 'stub-client-auth' }, () => ({
         contents: `
           export const supabase = { rpc: async () => ({ data: null, error: null }), realtime: { setAuth: async () => {} } };
+          export const isSupabaseConfigured = () => true;
           export const firebaseAuth = { onIdTokenChanged: () => () => {} };
           export const firebaseAuthPersistenceReady = Promise.resolve();
           export const getFirebaseIdToken = async () => null;

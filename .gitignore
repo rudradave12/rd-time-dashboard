@@ -20,6 +20,7 @@ supabase/.branches/
 node_modules/
 **/node_modules/
 **/dist/
+*.tsbuildinfo
 .runtime/
 .wrangler/
 

@@ -79,6 +79,7 @@ async function loadBundledPosUiModule() {
       build.onLoad({ filter: /.*/, namespace: 'stub-client-auth' }, () => ({
         contents: `
           export const supabase = { rpc: async () => ({ data: null, error: null }), realtime: { setAuth: async () => {} } };
+          export const isSupabaseConfigured = () => true;
           export const firebaseAuth = { onIdTokenChanged: () => () => {} };
           export const getFirebaseIdToken = async () => null;
           export default {};

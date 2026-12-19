@@ -12,6 +12,7 @@ import {
   type StaffProfileRecord,
   clampAvatarCrop,
   normalizeUsername,
+  validateAndSanitizeSvg,
 } from '../utils/profileMedia.ts';
 
 const PROFILE_STORAGE_PREFIX = 'rd_staff_profile_v1:';
@@ -37,7 +38,7 @@ export function buildDefaultStaffProfile(params: {
     displayName: cleanName.slice(0, 80),
     username: normalizeUsername(emailLocal.replace(/[^a-zA-Z0-9._-]/g, '')),
     statusTag: 'On Shift · Counter Desk',
-    avatarKind: isPresetPhoto ? 'preset' : 'preset',
+    avatarKind: 'preset',
     avatarPresetId: isPresetPhoto ? rawPhoto.slice('rd-avatar:'.length) : 'game-arena-visor',
     avatarDataUrl: '',
     avatarCrop: { ...DEFAULT_AVATAR_CROP },
@@ -176,13 +177,26 @@ export async function saveStaffProfile(
   nextProfile: StaffProfileRecord,
   options?: { isPreview?: boolean },
 ): Promise<SaveProfileOutcome> {
-  const safeAvatarDataUrl =
-    nextProfile.avatarKind === 'custom' &&
-    /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(
-      nextProfile.avatarDataUrl.trim(),
-    )
-      ? nextProfile.avatarDataUrl.trim().slice(0, MAX_STORED_AVATAR_DATA_URL_LEN)
-      : '';
+  let safeAvatarDataUrl = '';
+  if (nextProfile.avatarKind === 'custom') {
+    const candidate = nextProfile.avatarDataUrl.trim();
+    if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(candidate)) {
+      safeAvatarDataUrl = candidate.slice(0, MAX_STORED_AVATAR_DATA_URL_LEN);
+    } else if (/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(candidate)) {
+      try {
+        const b64 = candidate.slice('data:image/svg+xml;base64,'.length);
+        const binary = atob(b64);
+        const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+        const decodedSvg = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        const check = validateAndSanitizeSvg(decodedSvg);
+        if (check.ok && check.dataUrl) {
+          safeAvatarDataUrl = check.dataUrl.slice(0, MAX_STORED_AVATAR_DATA_URL_LEN);
+        }
+      } catch {
+        safeAvatarDataUrl = '';
+      }
+    }
+  }
 
   const sanitized: StaffProfileRecord = {
     uid: nextProfile.uid,

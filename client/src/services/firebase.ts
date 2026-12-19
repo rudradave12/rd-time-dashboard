@@ -10,8 +10,6 @@ import {
   type User,
 } from 'firebase/auth';
 import {
-  doc,
-  getDocFromServer,
   getFirestore,
   type Firestore,
 } from 'firebase/firestore';
@@ -100,14 +98,14 @@ export function handleFirestoreError(
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: firebaseAuth?.currentUser?.uid,
-      email: firebaseAuth?.currentUser?.email,
+      email: firebaseAuth?.currentUser?.email ? '[redacted]' : null,
       emailVerified: firebaseAuth?.currentUser?.emailVerified,
       isAnonymous: firebaseAuth?.currentUser?.isAnonymous,
       tenantId: firebaseAuth?.currentUser?.tenantId,
       providerInfo:
         firebaseAuth?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
-          email: provider.email,
+          email: provider.email ? '[redacted]' : null,
         })) || [],
     },
     operationType,
@@ -115,21 +113,6 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
-}
-
-async function testConnection(): Promise<void> {
-  if (!db) return;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-if (typeof window !== 'undefined' && db) {
-  void testConnection();
 }
 
 export async function signInWithFirebaseEmailPassword(email: string, password: string): Promise<User> {

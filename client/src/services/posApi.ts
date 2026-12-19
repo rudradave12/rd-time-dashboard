@@ -789,6 +789,17 @@ export function createPosApi(deps: PosApiDeps) {
               sortOrder: s.sortOrder,
             }))
         : [];
+      if (matrixSetups.length === 0) {
+        throw new PosApiError(
+          'Creating an offline Cash POS bill requires a cached pricing catalog. Reconnect once to sync prices before billing offline.',
+          {
+            code: 'OFFLINE_PAYMENT_BLOCKED',
+            mutationId,
+            isNetworkError: true,
+            isUnresolved: false,
+          },
+        );
+      }
       const matrixRules = (cachedMatrix?.rules ?? [])
         .filter((r) => r.isActive)
         .map((r) => ({
