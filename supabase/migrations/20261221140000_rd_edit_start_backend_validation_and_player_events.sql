@@ -102,13 +102,11 @@ begin
   end if;
 
   v_open := (
-    ((v_corrected_start at time zone 'Asia/Kolkata')::date)::timestamp
-    + time '10:00'
+    (v_corrected_start at time zone 'Asia/Kolkata')::date + time '10:00'
   ) at time zone 'Asia/Kolkata';
 
   v_close := (
-    ((v_corrected_start at time zone 'Asia/Kolkata')::date)::timestamp
-    + time '23:30'
+    (v_corrected_start at time zone 'Asia/Kolkata')::date + time '23:30'
   ) at time zone 'Asia/Kolkata';
 
   if v_corrected_start < v_open or v_corrected_start >= v_close then
