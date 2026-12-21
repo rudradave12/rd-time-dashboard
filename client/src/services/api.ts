@@ -614,7 +614,13 @@ function dispatchOperationEvents(operation: string, result: OperationResult): vo
       } else if (operation === 'extend_session') {
         dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_EXTENDED, session);
       } else if (operation === 'change_players' || operation === 'change_player_count') {
-        dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_PLAYER_ADDED, session);
+        const lastPlayerChange = session.playerChanges?.[session.playerChanges.length - 1];
+        if (lastPlayerChange) {
+          dispatchLocalSocketEvent(
+            lastPlayerChange.delta < 0 ? SOCKET_EVENTS.SESSION_PLAYER_REMOVED : SOCKET_EVENTS.SESSION_PLAYER_ADDED,
+            session,
+          );
+        }
       }
     }
   }
@@ -1306,8 +1312,10 @@ export async function extendSessionApi(sessionId: string, addedMinutes: number, 
 }
 
 /** Correct an already-running session's real start time without changing its mode. */
-export async function editSessionStartTimeApi(sessionId: string, actualStartTime: string): Promise<GameSession> {
-  const result = await applyOperation('edit_session_start_time', { sessionId, actualStartTime });
+export async function editSessionStartTimeApi(sessionId: string, actualStartTime: string, expectedVersion?: number): Promise<GameSession> {
+  const payload: JsonRecord = { sessionId, actualStartTime };
+  if (typeof expectedVersion === 'number') payload.expectedVersion = expectedVersion;
+  const result = await applyOperation('edit_session_start_time', payload);
   if (!result.session) throw new CloudOperationError('Start-time edit was queued but no local copy is available yet.', { queued: true });
   return result.session;
 }
