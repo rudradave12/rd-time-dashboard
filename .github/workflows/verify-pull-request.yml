@@ -1,0 +1,58 @@
+name: Verify RD Dashboard Pull Requests
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rd-dashboard-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build and test without production deployment
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Asia/Kolkata
+      DATABASE_PATH: /tmp/rd-dashboard-pr-test.db
+      VITE_SUPABASE_URL: https://dlswlqfmxmcbqtdzsfjf.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_yJXt6Ge2X2TieVEH8IVCqg_phq2NUgc
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build production application
+        run: npm run build
+
+      - name: Type-check client workspace
+        run: npm run lint
+
+      - name: Build database and server workspaces
+        run: npm run build:database && npm run build:server
+
+      - name: Prepare isolated SQLite data
+        run: node scripts/prepare-ci-db.mjs
+
+      - name: Run full repository tests and security checks
+        run: npm test
+
+      - name: Verify production build output
+        run: test -s client/dist/index.html
