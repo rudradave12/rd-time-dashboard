@@ -25,7 +25,7 @@ assert.match(editStartFunction, /time '10:00'/i, 'The 10:00 AM operating start b
 assert.match(editStartFunction, /time '23:30'/i, 'The 11:30 PM operating close boundary must be validated.');
 assert.match(
   editStartFunction,
-  /make_interval\\(secs\s*=>\s*greatest\\(0,\s*coalesce\\(v_session\.total_pause_seconds,\s*0\\)\\)\\)/i,
+  /make_interval\(secs\s*=>\s*greatest\(0,\s*coalesce\(v_session\.total_pause_seconds,\s*0\)\)\)/i,
   'Fixed-session end calculation must retain accumulated pause time.',
 );
 assert.match(editStartFunction, /v_corrected_end\s*>\s*v_close/i, 'Fixed sessions must not be recalculated past closing.');
