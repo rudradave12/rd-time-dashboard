@@ -16,7 +16,7 @@ const editStartFunction = migration.match(
 
 assert.ok(editStartFunction, 'The migration must replace rd_edit_session_start_time.');
 
-assert.match(editStartFunction, /where id = p_payload->>'sessionId' for update/i, 'The session row must be locked during correction.');
+assert.match(editStartFunction, /where id = p_payload->>'sessionId'\s+for update/i, 'The session row must be locked during correction.');
 assert.match(editStartFunction, /v_corrected_start\s*>\s*v_now/i, 'Future start timestamps must be rejected using server time.');
 assert.match(editStartFunction, /expectedVersion/i, 'The RPC must reject stale session versions when supplied.');
 assert.match(editStartFunction, /v_session\.status\s*<>\s*'active'/i, 'Only active sessions may be corrected.');
