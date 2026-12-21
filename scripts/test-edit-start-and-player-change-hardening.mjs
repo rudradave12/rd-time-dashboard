@@ -11,7 +11,7 @@ const migrationPath = path.join(migrationDir, migrationName);
 assert.ok(fs.existsSync(migrationPath), 'The edit-start hardening migration must exist.');
 const migration = fs.readFileSync(migrationPath, 'utf8');
 const editStartFunction = migration.match(
-  /create or replace function public\\.rd_edit_session_start_time[\\s\\S]*?\\n\\$\\$;/i,
+  /create or replace function public\.rd_edit_session_start_time[\s\S]*?\n\$\$;/i,
 )?.[0];
 
 assert.ok(editStartFunction, 'The migration must replace rd_edit_session_start_time.');
