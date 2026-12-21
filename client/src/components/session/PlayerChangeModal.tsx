@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, UserPlus, UserMinus, AlertCircle } from 'lucide-react';
-import { GameSession, getPublicSetupName } from '@rd-dashboard/shared';
+import { GameSession } from '@rd-dashboard/shared';
 import { addPlayersApi, removePlayersApi } from '../../services/api.ts';
 
 interface PlayerChangeModalProps {
@@ -16,23 +16,19 @@ export function PlayerChangeModal({ session, onClose, onSuccess }: PlayerChangeM
 
   if (!session) return null;
 
-  const displayName = getPublicSetupName(session.stationId, session.stationName);
-
-  // Exact station capacity rules:
-  // 32" PS4 -> 1P
-  // 50" PS5 -> 2P
-  // 65" PS5 -> 4P
-  // PC -> 1P
+  // Station capacity follows the active setup configuration.
+  // 32" PS4 / PC -> 1P, 50" PS4 / PS5 -> 2P, 65" PS5 -> 4P.
   let maxPlayers = 1;
-  if (session.setupTypeId === 'tv50_ps5' || session.stationId.startsWith('50-ps5')) {
+  if (
+    session.setupTypeId === 'tv50_ps4' ||
+    session.stationId === '32-ps4-d' ||
+    session.setupTypeId === 'tv50_ps5' ||
+    session.stationId.startsWith('50-ps5')
+  ) {
     maxPlayers = 2;
   } else if (session.setupTypeId === 'tv65_ps5' || session.stationId.startsWith('65-ps5')) {
     maxPlayers = 4;
-  } else {
-    maxPlayers = 1; // 32" PS4 and PC
   }
-
-  const isAtMaxCapacity = session.playerCount >= maxPlayers;
 
   const handleAdd = async (count: number) => {
     if (submitting) return;
@@ -85,19 +81,14 @@ export function PlayerChangeModal({ session, onClose, onSuccess }: PlayerChangeM
             </div>
           )}
 
-          {/* Current Session Recap */}
+          {/* Minimal context for the player controls */}
           <div className="booking-summary-card" style={{ marginBottom: '1.25rem' }}>
             <div style={{ fontWeight: 700, fontSize: '1rem', marginBottom: '0.25rem' }}>
-              {displayName} • {session.customerName}
+              {session.stationName}
             </div>
             <div style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
-              Currently: <strong style={{ color: 'var(--accent-cyan)' }}>{session.playerCount} {session.playerCount === 1 ? 'Player' : 'Players'}</strong> (Max: {maxPlayers} {maxPlayers === 1 ? 'Player' : 'Players'})
+              Players <strong style={{ color: 'var(--accent-cyan)' }}>{session.playerCount}</strong>
             </div>
-            {isAtMaxCapacity && (
-              <div style={{ marginTop: '0.5rem', fontSize: '0.75rem', color: 'var(--accent-amber)', fontWeight: 600 }}>
-                Station is at maximum capacity ({maxPlayers}P). Cannot add more players.
-              </div>
-            )}
           </div>
 
           {/* Add Players Section */}
