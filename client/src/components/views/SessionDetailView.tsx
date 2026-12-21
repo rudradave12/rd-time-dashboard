@@ -697,6 +697,37 @@ export function SessionDetailView({
             </dl>
           </section>
 
+          {session.playerChanges.length > 0 && (
+            <section className="rd-sd-glass-card" aria-label="Player count change history">
+              <div className="rd-sd-card-head">
+                <h2>Player Changes</h2>
+                <span>{session.playerChanges.length} updates</span>
+              </div>
+              <ol style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                {session.playerChanges.map((change) => {
+                  const previousPlayerCount = change.newPlayerCount - change.delta;
+                  return (
+                    <li
+                      key={change.id}
+                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}
+                    >
+                      <span className="tabular-nums">
+                        {previousPlayerCount} → {change.newPlayerCount} players
+                      </span>
+                      <time
+                        className="tabular-nums"
+                        dateTime={change.timestamp}
+                        style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}
+                      >
+                        {formatClockTime12(change.timestamp)}
+                      </time>
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          )}
+
           {/* Current Billing & Food Summary Card (Real data only — never invented rates) */}
           <section className="rd-sd-glass-card">
             <div className="rd-sd-card-head">
