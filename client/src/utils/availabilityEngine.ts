@@ -79,6 +79,29 @@ export const INTERNAL_SAFETY_BUFFER_MS = 60_000;
 export const MAX_NORMAL_DURATION_MINUTES = 300; // 5 hours max for normal booking/session selector
 export const MAX_FIXED_DURATION_MINUTES = 600; // 10 hours architectural safety limit
 export const MIN_FIXED_DURATION_MINUTES = 60; // 1 hour minimum for normal selection
+export const SHORT_GAP_MIN_MINUTES = 10; // minimum short-gap duration when justified by upcoming booking
+export const SHORT_GAP_PREP_BUFFER_MINUTES = 5;
+export const SHORT_GAP_PREP_BUFFER_MS = SHORT_GAP_PREP_BUFFER_MINUTES * 60_000;
+
+export interface UpcomingBookingGapConstraint {
+  hasUpcomingBooking: boolean;
+  earliestBooking: BookingRecord | null;
+  earliestBookingStationId: string | null;
+  earliestBookingStationName: string | null;
+  nextBookingStartMs: number | null;
+  nextBookingStartLabel: string | null;
+  latestPermittedEndMs: number;
+  latestPermittedEndLabel: string;
+  maxDurationMinutes: number;
+  isShortGapEligible: boolean;
+  prepBufferMinutes: number;
+}
+
+export interface SlotAvailabilityOptions {
+  hasUpcomingGroupBooking?: boolean;
+  ignoreBookingIds?: readonly string[];
+  enforceUpcomingFiveMinBuffer?: boolean;
+}
 
 export interface SetupCapacityRule {
   id: string;
@@ -168,6 +191,74 @@ export function formatConflictExplanation(conflicts: ConflictDetail[]): string {
 // ─── Slot Availability Check ─────────────────────────────────────────────────
 
 /**
+ * Resolves the earliest qualifying upcoming confirmed booking ('SCHEDULED' or 'READY')
+ * across a list of setup IDs after `startMs`, together with the exact 5-minute preparation
+ * buffer boundary (`latestPermittedEndMs = min(closeMs, nextBookingStartMs - 5m)`).
+ */
+export function getUpcomingBookingGapConstraint(params: {
+  stationIds: readonly string[];
+  startMs: number;
+  bookings: readonly BookingRecord[];
+  ignoreBookingId?: string;
+  ignoreBookingIds?: readonly string[];
+  closeMs?: number;
+}): UpcomingBookingGapConstraint {
+  const { closeTime } = getOperatingDayLimits(params.startMs);
+  const effectiveCloseMs = params.closeMs ?? closeTime.getTime();
+  const stationSet = new Set(params.stationIds.filter(Boolean));
+  const ignored = new Set<string>(params.ignoreBookingIds ?? []);
+  if (params.ignoreBookingId) ignored.add(params.ignoreBookingId);
+
+  let earliestBooking: BookingRecord | null = null;
+  let nextBookingStartMs: number | null = null;
+
+  if (stationSet.size > 0) {
+    for (const booking of params.bookings) {
+      if (!stationSet.has(booking.stationId)) continue;
+      if (booking.status !== 'SCHEDULED' && booking.status !== 'READY') continue;
+      if (ignored.has(booking.id)) continue;
+      const bStart = new Date(booking.scheduledStartTime).getTime();
+      if (!Number.isFinite(bStart)) continue;
+      if (bStart <= params.startMs || bStart > effectiveCloseMs) continue;
+      if (nextBookingStartMs === null || bStart < nextBookingStartMs) {
+        nextBookingStartMs = bStart;
+        earliestBooking = booking;
+      }
+    }
+  }
+
+  const rawLatestPermittedEndMs =
+    nextBookingStartMs !== null
+      ? Math.min(effectiveCloseMs, nextBookingStartMs - SHORT_GAP_PREP_BUFFER_MS)
+      : effectiveCloseMs;
+  const latestPermittedEndMs = Math.floor(rawLatestPermittedEndMs / 60_000) * 60_000;
+
+  const rawMaxMins = Math.floor((latestPermittedEndMs - params.startMs) / 60_000);
+  const maxDurationMinutes = Math.max(0, Math.min(MAX_NORMAL_DURATION_MINUTES, rawMaxMins));
+  const earliestStationName = earliestBooking
+    ? SETUP_CAPACITY_REGISTRY[earliestBooking.stationId]?.name ||
+      earliestBooking.stationName ||
+      earliestBooking.stationId
+    : null;
+
+  return {
+    hasUpcomingBooking: earliestBooking !== null,
+    earliestBooking,
+    earliestBookingStationId: earliestBooking?.stationId ?? null,
+    earliestBookingStationName: earliestStationName,
+    nextBookingStartMs,
+    nextBookingStartLabel:
+      nextBookingStartMs !== null ? formatClockTime12(nextBookingStartMs) : null,
+    latestPermittedEndMs,
+    latestPermittedEndLabel: formatClockTime12(latestPermittedEndMs),
+    maxDurationMinutes,
+    isShortGapEligible:
+      earliestBooking !== null && maxDurationMinutes >= SHORT_GAP_MIN_MINUTES,
+    prepBufferMinutes: SHORT_GAP_PREP_BUFFER_MINUTES,
+  };
+}
+
+/**
  * Check if a station is available for a given time window.
  *
  * @param stationId The station to check
@@ -188,10 +279,14 @@ export function checkSlotAvailability(
   playerCount?: number,
   isOpenTimer?: boolean,
   currentNowMs?: number,
+  allowShortGap?: boolean,
+  options?: SlotAvailabilityOptions,
 ): SlotAvailabilityResult {
   const conflicts: ConflictDetail[] = [];
   const setupRule = SETUP_CAPACITY_REGISTRY[stationId];
   const stationDisplayName = setupRule?.name || stationId;
+  const excludedIds = new Set<string>(options?.ignoreBookingIds ?? []);
+  if (excludeBookingId) excludedIds.add(excludeBookingId);
 
   // 0. Check capacity if player count provided
   if (playerCount !== undefined) {
@@ -235,10 +330,56 @@ export function checkSlotAvailability(
     });
   }
 
-  // Duration sanity check (60 to 300 minutes normal range; 600m technical safety cap)
+  const stationBookings = bookings.filter(
+    (b) =>
+      b.stationId === stationId &&
+      ['SCHEDULED', 'READY', 'ACTIVE'].includes(b.status) &&
+      !excludedIds.has(b.id),
+  );
+
+  const hasStationUpcomingConfirmed = stationBookings.some((b) => {
+    if (b.status !== 'SCHEDULED' && b.status !== 'READY') return false;
+    const bStart = new Date(b.scheduledStartTime).getTime();
+    return Number.isFinite(bStart) && bStart > startMs && bStart <= closeMs;
+  });
+
+  // Duration sanity check (60 to 300 minutes normal range; 10 to 300m when short-gap justified)
   if (!isOpenTimer) {
     const requestedDurationMins = Math.round((endMs - startMs) / 60000);
-    if (requestedDurationMins < MIN_FIXED_DURATION_MINUTES) {
+    const usesShortGap =
+      Boolean(allowShortGap) &&
+      (requestedDurationMins < MIN_FIXED_DURATION_MINUTES || requestedDurationMins % 30 !== 0);
+
+    if (usesShortGap) {
+      if (requestedDurationMins < SHORT_GAP_MIN_MINUTES) {
+        conflicts.push({
+          type: 'OUTSIDE_HOURS',
+          description: `Short-gap duration (${formatDurationHumanFriendly(requestedDurationMins)}) is below the 10-minute minimum`,
+          entityId: '',
+          entityName: 'Session Limit',
+          overlapStartMs: startMs,
+          overlapEndMs: endMs,
+        });
+      } else if (requestedDurationMins > MAX_NORMAL_DURATION_MINUTES) {
+        conflicts.push({
+          type: 'OUTSIDE_HOURS',
+          description: `Duration (${formatDurationHumanFriendly(requestedDurationMins)}) exceeds maximum allowed length (5 hours / 300 min)`,
+          entityId: '',
+          entityName: 'Session Limit',
+          overlapStartMs: startMs,
+          overlapEndMs: endMs,
+        });
+      } else if (!hasStationUpcomingConfirmed && !options?.hasUpcomingGroupBooking) {
+        conflicts.push({
+          type: 'OUTSIDE_HOURS',
+          description: `Duration (${formatDurationHumanFriendly(requestedDurationMins)}) requires an upcoming confirmed booking on a selected setup`,
+          entityId: '',
+          entityName: 'Session Limit',
+          overlapStartMs: startMs,
+          overlapEndMs: endMs,
+        });
+      }
+    } else if (requestedDurationMins < MIN_FIXED_DURATION_MINUTES) {
       conflicts.push({
         type: 'OUTSIDE_HOURS',
         description: `Duration (${formatDurationHumanFriendly(requestedDurationMins)}) is below minimum allowed session length (1 hour / 60 min)`,
@@ -313,16 +454,13 @@ export function checkSlotAvailability(
   }
 
   // 3. Check existing bookings on this station
-  const stationBookings = bookings.filter(
-    (b) =>
-      b.stationId === stationId &&
-      ['SCHEDULED', 'READY', 'ACTIVE'].includes(b.status) &&
-      b.id !== excludeBookingId,
-  );
+  const enforceFiveMinBuffer = Boolean(allowShortGap) || Boolean(options?.enforceUpcomingFiveMinBuffer);
 
   for (const booking of stationBookings) {
     const bStart = new Date(booking.scheduledStartTime).getTime();
     const bEnd = new Date(booking.scheduledEndTime).getTime();
+    const isUpcomingConfirmed =
+      (booking.status === 'SCHEDULED' || booking.status === 'READY') && bStart > startMs;
 
     if (isOpenTimer && bStart >= startMs && bStart <= closeMs) {
       // Future Advanced Booking strictly blocks Open Timer on this physical setup!
@@ -342,6 +480,21 @@ export function checkSlotAvailability(
         entityName: booking.customerName,
         overlapStartMs: Math.max(startMs, bStart),
         overlapEndMs: Math.min(endMs, bEnd),
+      });
+    } else if (
+      !isOpenTimer &&
+      enforceFiveMinBuffer &&
+      isUpcomingConfirmed &&
+      endMs > bStart - SHORT_GAP_PREP_BUFFER_MS
+    ) {
+      const latestPermitted = formatClockTime12(bStart - SHORT_GAP_PREP_BUFFER_MS);
+      conflicts.push({
+        type: 'BOOKING_OVERLAP',
+        description: `Must end by ${latestPermitted} (5-minute preparation gap before ${formatClockTime12(booking.scheduledStartTime)} booking for ${booking.customerName})`,
+        entityId: booking.id,
+        entityName: booking.customerName,
+        overlapStartMs: Math.max(startMs, bStart - SHORT_GAP_PREP_BUFFER_MS),
+        overlapEndMs: bStart,
       });
     }
   }
@@ -368,7 +521,12 @@ export function checkSlotAvailability(
   for (const booking of stationBookings) {
     const bStart = new Date(booking.scheduledStartTime).getTime();
     if (bStart > startMs) {
-      maxEndMs = Math.min(maxEndMs, bStart);
+      const isUpcomingConfirmed = booking.status === 'SCHEDULED' || booking.status === 'READY';
+      const limit =
+        enforceFiveMinBuffer && isUpcomingConfirmed
+          ? Math.max(startMs, bStart - SHORT_GAP_PREP_BUFFER_MS)
+          : bStart;
+      maxEndMs = Math.min(maxEndMs, limit);
     }
   }
 

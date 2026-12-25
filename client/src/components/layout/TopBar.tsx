@@ -28,6 +28,7 @@ const VIEW_TITLES: Record<FullAppRoute, string> = {
   conflicts: 'Conflicts',
   'pos-bills': 'POS Counter',
   'pos-new-sale': 'New Sale',
+  'pos-collection': "Today's Collection",
   'pos-all-bills': 'POS Bills',
   'pos-bill-detail': 'POS Bill Details',
   'pos-food': 'POS Food Order',
@@ -53,7 +54,7 @@ const VIEW_TITLES: Record<FullAppRoute, string> = {
   'settings-preferences': 'Preferences',
   'settings-security': 'Security & Sessions',
   'settings-payments': 'Payment Methods',
-  'settings-add-card': 'Add Card',
+  'settings-digital-wallet': 'Digital Wallet',
   'settings-setups': 'Gaming Setups',
   'settings-devices': 'Device Links & Sync',
   'settings-help': 'Help & Support',
@@ -104,12 +105,16 @@ export function TopBar({
           onClick={() => onSelectView?.('dashboard')}
           aria-label="Go to Dashboard"
         >
-          <div className="topbar-brand-badge">
-            <RdBrandIcon size={20} />
-          </div>
+          {currentView !== 'dashboard' && (
+            <div className="topbar-brand-badge" style={{ background: 'transparent', overflow: 'hidden' }}>
+              <RdBrandIcon size={34} withOuterFrame={false} />
+            </div>
+          )}
           <div className="topbar-brand-copy">
-            <span className="topbar-brand-name">RD Time</span>
-            <span className="topbar-brand-sub">{pageTitle}</span>
+            <span className="topbar-brand-name">RD GAME ZONE</span>
+            {currentView !== 'dashboard' && (
+              <span className="topbar-brand-sub">{pageTitle}</span>
+            )}
           </div>
         </button>
 

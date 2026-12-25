@@ -23,6 +23,8 @@ import type {
   SessionPendingFoodBill,
   SetupTypeOption,
   TimelineItem,
+  TransferSessionGroupDTO,
+  TransferSessionGroupResult,
   UpdateBookingDTO,
   UpdateDisplayProfileDTO,
 } from '@rd-dashboard/shared';
@@ -44,7 +46,13 @@ import {
   type OfflineMutation,
 } from './offlineStore.ts';
 import { supabase } from './supabase.ts';
+import { linkRecordWalletMember } from './walletApi.ts';
 import { isSessionActiveInOperatingDay } from '../utils/sessionTiming.ts';
+import { evaluateMultiSetupTransferOptions } from '../utils/transferEligibility.ts';
+import {
+  applyPureSessionGroupTransfer,
+  validateTransferSplitPlan,
+} from '../utils/transferSplitEngine.ts';
 import {
   MAX_HISTORY_CHILD_BATCH_SIZE,
   chunkIds,
@@ -62,8 +70,17 @@ import {
   normalizeSessionFoodOrder,
   normalizeSessionPendingFoodBill,
 } from './sessionBillingApi.ts';
-import { validateRegularDurationMinutes, getOperatingBusinessDateStr, isShopClosed } from '../utils/timeFormat.ts';
-import { checkSlotAvailability, checkExtensionAvailability } from '../utils/availabilityEngine.ts';
+import {
+  getOperatingBusinessDateStr,
+  isShopClosed,
+  validateBookingDurationMinutes,
+  validateRegularDurationMinutes,
+} from '../utils/timeFormat.ts';
+import {
+  checkExtensionAvailability,
+  checkSlotAvailability,
+  getUpcomingBookingGapConstraint,
+} from '../utils/availabilityEngine.ts';
 import {
   normalizeBookingFoodSelections,
   parseAndValidateBookingAmountInput,
@@ -85,6 +102,10 @@ interface OperationResult {
   ok: boolean;
   queued?: boolean;
   session?: GameSession;
+  updatedSessions?: GameSession[];
+  createdSessions?: GameSession[];
+  scenario?: string;
+  transferIds?: string[];
   booking?: BookingRecord;
   bookings?: BookingRecord[];
   displayProfile?: DisplayProfile;
@@ -202,10 +223,10 @@ function mapStation(raw: JsonRecord): PhysicalStationInfo {
   const isFiftyPs4Unit = id === '32-ps4-d';
   return {
     id,
-    setupTypeId,
+    setupTypeId: isFiftyPs4Unit ? 'tv50_ps4' : setupTypeId,
     name: isFiftyPs4Unit ? '50 C PS4' : stringValue(raw.name),
     label: stringValue(raw.label),
-    type: stringValue(raw.type),
+    type: isFiftyPs4Unit ? '50" TV • PS4' : stringValue(raw.type),
     category: isFiftyPs4Unit ? '50_ps4' : parseCategory(raw.category),
     tier: nullableString(raw.tier) as PhysicalStationInfo['tier'],
     status: ['available', 'active', 'maintenance'].includes(stringValue(raw.status))
@@ -255,13 +276,25 @@ function mapPause(raw: JsonRecord): GameSession['pauseIntervals'][number] {
 }
 
 function mapTransfer(raw: JsonRecord): NonNullable<GameSession['transfers']>[number] {
+  const rawSlots = raw.transferredPlayerSlots ?? raw.transferred_player_slots;
+  const slots = Array.isArray(rawSlots)
+    ? rawSlots.map((slot) => stringValue(slot)).filter(Boolean)
+    : undefined;
   return {
     id: stringValue(raw.id),
     sessionId: stringValue(raw.sessionId ?? raw.session_id),
+    sourceSessionId: nullableString(raw.sourceSessionId ?? raw.source_session_id),
+    targetSessionId: nullableString(raw.targetSessionId ?? raw.target_session_id),
     fromStationId: stringValue(raw.fromStationId ?? raw.from_station_id),
     fromStationName: stringValue(raw.fromStationName ?? raw.from_station_name),
     toStationId: stringValue(raw.toStationId ?? raw.to_station_id),
     toStationName: stringValue(raw.toStationName ?? raw.to_station_name),
+    transferredPlayerCount: nullableNumber(raw.transferredPlayerCount ?? raw.transferred_player_count) ?? undefined,
+    transferredPlayerSlots: slots,
+    segmentElapsedSeconds: nullableNumber(raw.segmentElapsedSeconds ?? raw.segment_elapsed_seconds) ?? undefined,
+    previousVersion: nullableNumber(raw.previousVersion ?? raw.previous_version),
+    newVersion: nullableNumber(raw.newVersion ?? raw.new_version),
+    actorUid: nullableString(raw.actorUid ?? raw.actor_uid),
     reason: stringValue(raw.reason, 'Staff Adjustment'),
     markSourceOutOfService: booleanValue(raw.markSourceOutOfService ?? raw.mark_source_out_of_service),
     transferredAt: stringValue(raw.transferredAt ?? raw.transferred_at ?? raw.createdAt ?? raw.created_at),
@@ -277,6 +310,10 @@ function mapSession(raw: JsonRecord, station?: PhysicalStationInfo): GameSession
     name: stringValue(raw.stationName ?? raw.station_name),
     label: stringValue(raw.stationLabel ?? raw.station_label),
   };
+  const rawAssignedSlots = raw.assignedPlayerSlots ?? raw.assigned_player_slots;
+  const assignedPlayerSlots = Array.isArray(rawAssignedSlots)
+    ? rawAssignedSlots.map((slot) => stringValue(slot)).filter(Boolean)
+    : undefined;
   return {
     // Anonymous display responses intentionally omit internal session IDs.
     // Derive a stable, presentation-only key from visible session fields.
@@ -289,6 +326,11 @@ function mapSession(raw: JsonRecord, station?: PhysicalStationInfo): GameSession
     platform: stringValue(raw.platform),
     playerCount: numberValue(raw.playerCount ?? raw.player_count, 1),
     initialPlayerCount: numberValue(raw.initialPlayerCount ?? raw.initial_player_count ?? raw.playerCount ?? raw.player_count, 1),
+    assignedPlayerSlots: assignedPlayerSlots?.length ? assignedPlayerSlots : undefined,
+    originSessionId: nullableString(raw.originSessionId ?? raw.origin_session_id),
+    parentSessionId: nullableString(raw.parentSessionId ?? raw.parent_session_id),
+    segmentStartTime: nullableString(raw.segmentStartTime ?? raw.segment_start_time),
+    segmentPauseSeconds: nullableNumber(raw.segmentPauseSeconds ?? raw.segment_pause_seconds) ?? undefined,
     actualStartTime: stringValue(raw.actualStartTime ?? raw.actual_start_time ?? raw.startTime ?? raw.start_time),
     startTime: stringValue(raw.startTime ?? raw.start_time ?? raw.actualStartTime ?? raw.actual_start_time),
     endTime: stringValue(raw.endTime ?? raw.end_time),
@@ -303,6 +345,8 @@ function mapSession(raw: JsonRecord, station?: PhysicalStationInfo): GameSession
     status: parseSessionStatus(raw.status),
     customerName: stringValue(raw.customerName ?? raw.customer_name, 'Customer'),
     customerPhone: nullableString(raw.customerPhone ?? raw.customer_phone) || undefined,
+    memberId: nullableString(raw.memberId ?? raw.member_id),
+    memberCode: nullableString(raw.memberCode ?? raw.member_code),
     startMethod: stringValue(raw.startMethod ?? raw.start_method, 'MANUAL') === 'AUTO' ? 'AUTO' : 'MANUAL',
     // The public TV payload carries only a boolean advance-session marker,
     // never an internal booking ID. Preserve the existing card treatment in
@@ -357,6 +401,8 @@ function mapBooking(raw: JsonRecord, station?: PhysicalStationInfo): BookingReco
     playerCount: numberValue(raw.playerCount ?? raw.player_count, 1),
     customerName: stringValue(raw.customerName ?? raw.customer_name, 'Customer').trim() || 'Customer',
     customerPhone: nullableString(raw.customerPhone ?? raw.customer_phone) || undefined,
+    memberId: nullableString(raw.memberId ?? raw.member_id),
+    memberCode: nullableString(raw.memberCode ?? raw.member_code),
     scheduledDate: stringValue(raw.scheduledDate ?? raw.scheduled_date ?? raw.scheduledStartTime ?? raw.scheduled_start_time).slice(0, 10),
     scheduledStartTime: stringValue(raw.scheduledStartTime ?? raw.scheduled_start_time),
     scheduledEndTime: stringValue(raw.scheduledEndTime ?? raw.scheduled_end_time),
@@ -526,13 +572,31 @@ function dispatchLocalSocketEvent(event: string, data: unknown): void {
 }
 
 async function persistOperationResult(result: OperationResult): Promise<void> {
-  if (result.session) {
+  const sessionList: GameSession[] = [];
+  const seenSessionIds = new Set<string>();
+  for (const cand of [
+    ...(result.updatedSessions || []),
+    ...(result.createdSessions || []),
+    ...(result.session ? [result.session] : []),
+  ]) {
+    if (cand && cand.id && !seenSessionIds.has(cand.id)) {
+      seenSessionIds.add(cand.id);
+      sessionList.push(cand);
+    }
+  }
+  if (sessionList.length > 0) {
     const current = await readRecords<GameSession & JsonRecord>('sessions');
-    const next = current.filter((item) => item.id !== result.session?.id);
-    if (result.session.status === 'completed' || result.session.status === 'cancelled') {
-      await upsertHistoryRecords([historyRecordFromSession(result.session) as unknown as JsonRecord]);
-    } else {
-      next.push(result.session as unknown as GameSession & JsonRecord);
+    const next = current.filter((item) => !seenSessionIds.has(item.id));
+    const historyToUpsert: JsonRecord[] = [];
+    for (const ses of sessionList) {
+      if (ses.status === 'completed' || ses.status === 'cancelled') {
+        historyToUpsert.push(historyRecordFromSession(ses) as unknown as JsonRecord);
+      } else {
+        next.push(ses as unknown as GameSession & JsonRecord);
+      }
+    }
+    if (historyToUpsert.length > 0) {
+      await upsertHistoryRecords(historyToUpsert);
     }
     await cacheRecords('sessions', next as unknown as JsonRecord[]);
   }
@@ -584,9 +648,22 @@ function mapOperationResult(raw: JsonRecord): OperationResult {
   const primaryBooking = raw.booking
     ? mapBooking(asRecord(raw.booking))
     : mappedBookings?.[0];
+  const updatedSessions = Array.isArray(raw.updatedSessions)
+    ? asRecords(raw.updatedSessions).map((item) => mapSession(item))
+    : undefined;
+  const createdSessions = Array.isArray(raw.createdSessions)
+    ? asRecords(raw.createdSessions).map((item) => mapSession(item))
+    : undefined;
+  const transferIds = Array.isArray(raw.transferIds)
+    ? raw.transferIds.map((id) => stringValue(id)).filter(Boolean)
+    : undefined;
   return {
     ok: booleanValue(raw.ok),
-    session: raw.session ? mapSession(asRecord(raw.session)) : undefined,
+    session: raw.session ? mapSession(asRecord(raw.session)) : updatedSessions?.[0],
+    updatedSessions,
+    createdSessions,
+    scenario: nullableString(raw.scenario) || undefined,
+    transferIds,
     booking: primaryBooking,
     bookings: mappedBookings?.length ? mappedBookings : primaryBooking ? [primaryBooking] : undefined,
     displayProfile: raw.displayProfile ? mapDisplayProfile(asRecord(raw.displayProfile)) : undefined,
@@ -596,7 +673,18 @@ function mapOperationResult(raw: JsonRecord): OperationResult {
 }
 
 function dispatchOperationEvents(operation: string, result: OperationResult): void {
-  if (result.session) {
+  if (operation === 'transfer_session_group') {
+    for (const updated of result.updatedSessions || []) {
+      dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_TRANSFERRED, updated);
+      dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_UPDATED, updated);
+      dispatchLocalSocketEvent(SOCKET_EVENTS.STATION_STATUS_CHANGED, { stationId: updated.stationId, status: 'active' });
+    }
+    for (const created of result.createdSessions || []) {
+      dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_STARTED, created);
+      dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_TRANSFERRED, created);
+      dispatchLocalSocketEvent(SOCKET_EVENTS.STATION_STATUS_CHANGED, { stationId: created.stationId, status: 'active' });
+    }
+  } else if (result.session) {
     const session = result.session;
     if (operation === 'create_session' || operation === 'start_booking') {
       dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_STARTED, session);
@@ -615,6 +703,8 @@ function dispatchOperationEvents(operation: string, result: OperationResult): vo
         dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_EXTENDED, session);
       } else if (operation === 'change_players' || operation === 'change_player_count') {
         dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_PLAYER_ADDED, session);
+      } else if (operation === 'transfer_session') {
+        dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_TRANSFERRED, session);
       }
     }
   }
@@ -654,7 +744,8 @@ async function sendOperation(
     p_client_timestamp: clientTimestamp,
   });
   if (response.error) throw new Error(response.error.message);
-  const result = mapOperationResult(asRecord(response.data));
+  const rawResponse = asRecord(response.data);
+  const result = mapOperationResult(rawResponse);
   if (!result.ok) {
     let cleanMsg = result.message || 'SETUP NO LONGER AVAILABLE';
     const lower = cleanMsg.toLowerCase();
@@ -662,7 +753,7 @@ async function sendOperation(
       cleanMsg = 'SETUP NO LONGER AVAILABLE';
     }
     throw new CloudOperationError(cleanMsg, {
-      conflict: true,
+      conflict: booleanValue(rawResponse.conflict, Boolean(result.conflictData)),
       conflictData: result.conflictData,
     });
   }
@@ -829,7 +920,7 @@ async function optimisticOperation(
         updatedAt: now,
       };
     }
-  } else if (operation.includes('session')) {
+  } else if (operation.includes('session') || operation === 'change_player_count' || operation === 'change_players') {
     const current = sessions.find((session) => session.id === stringValue(payload.sessionId));
     if (current) {
       const next: GameSession = { ...current, updatedAt: now };
@@ -929,6 +1020,58 @@ async function optimisticOperation(
             }
           }
         }
+      } else if (operation === 'transfer_session_group') {
+        const destRecords = asRecords(payload.destinations);
+        const allocations: Record<string, number> = {};
+        const explicitSlotsByStation: Record<string, string[]> = {};
+        for (const d of destRecords) {
+          const stId = stringValue(d.stationId);
+          const count = numberValue(d.playerCount, 0);
+          if (stId && count > 0) {
+            allocations[stId] = count;
+            if (Array.isArray(d.playerSlots)) {
+              explicitSlotsByStation[stId] = d.playerSlots.map((s) => stringValue(s)).filter(Boolean);
+            }
+          }
+        }
+        const options = evaluateMultiSetupTransferOptions(
+          current,
+          stations,
+          sessions,
+          bookings,
+          Date.now(),
+        );
+        const plan = validateTransferSplitPlan({
+          session: current,
+          options,
+          allocations,
+          explicitSlotsByStation,
+          markSourceOutOfService: Boolean(payload.markSourceOutOfService),
+        });
+        if (!plan.valid) {
+          throw new CloudOperationError(plan.errors[0] || 'Transfer plan is invalid.');
+        }
+        const applied = applyPureSessionGroupTransfer({
+          sessions,
+          sourceSessionId: current.id,
+          plan,
+          reason: stringValue(payload.reason, 'Staff Adjustment'),
+          markSourceOutOfService: Boolean(payload.markSourceOutOfService),
+          nowIso: now,
+          idPrefix: `local-${mutationId}`,
+        });
+        const updated = applied.nextSessions.filter((s) => s.id === current.id);
+        const created = applied.nextSessions.filter((s) => applied.createdSessionIds.includes(s.id));
+        result.session = updated[0] || current;
+        result.updatedSessions = updated;
+        result.createdSessions = created;
+        result.scenario = plan.scenario;
+        result.transferIds = [`local-sxf-${mutationId}`];
+        return (async () => {
+          await persistOperationResult(result);
+          dispatchOperationEvents(operation, result);
+          return result;
+        })();
       } else if (operation === 'end_session') {
         const allowAutoClose = booleanValue(payload.allowUnbilledFoodAutoClose);
         const hasOfflineFood = Boolean((next.foodOrders && next.foodOrders.length > 0) || next.hasUnbilledFood);
@@ -1040,9 +1183,32 @@ async function queueOperation(operation: string, payload: JsonRecord, mutationId
   return optimisticOperation(operation, payload, mutationId);
 }
 
-async function applyOperation(operation: string, payload: JsonRecord): Promise<OperationResult> {
-  const mutationId = `mut_${identifier()}`;
+const NON_QUEUEABLE_OPERATIONS = new Set(['edit_session_start_time']);
+
+async function applyOperation(
+  operation: string,
+  payload: JsonRecord,
+  explicitMutationId?: string,
+): Promise<OperationResult> {
+  const mutationId = explicitMutationId?.trim() || `mut_${identifier()}`;
   const clientTimestamp = new Date().toISOString();
+  if (NON_QUEUEABLE_OPERATIONS.has(operation)) {
+    if (isBrowserOffline()) {
+      throw new CloudOperationError(
+        'An active server connection is required to edit session start time. Reconnect and try again.',
+      );
+    }
+    try {
+      return await sendOperation(operation, payload, mutationId, clientTimestamp);
+    } catch (error) {
+      if (isNetworkError(error)) {
+        throw new CloudOperationError(
+          'Unable to reach the server to save the corrected start time. Reconnect and try again.',
+        );
+      }
+      throw error;
+    }
+  }
   if (isBrowserOffline()) return queueOperation(operation, payload, mutationId, clientTimestamp);
   try {
     return await sendOperation(operation, payload, mutationId, clientTimestamp);
@@ -1059,6 +1225,13 @@ export async function syncQueuedMutations(): Promise<{ synced: number; remaining
   }
   let synced = 0;
   for (const mutation of await readQueuedMutations()) {
+    if (mutation.operation === 'edit_session_start_time') {
+      await updateOfflineMutation(mutation.id, {
+        status: 'failed',
+        lastError: 'Stale offline start-time correction discarded; edit online from live session.',
+      });
+      continue;
+    }
     await updateOfflineMutation(mutation.id, { status: 'syncing', attempts: mutation.attempts + 1, lastError: undefined });
     try {
       await sendOperation(mutation.operation, mutation.payload, mutation.id, mutation.clientTimestamp);
@@ -1191,38 +1364,76 @@ export async function fetchActiveSessions(): Promise<GameSession[]> {
 
 export async function createSessionApi(dto: CreateSessionDTO): Promise<GameSession | GameSession[]> {
   const isRegular = (dto.mode || 'FIXED') !== 'OPEN_TIMER';
-  if (isRegular) {
-    const duration = dto.plannedDurationMinutes || 60;
-    const validation = validateRegularDurationMinutes(duration);
-    if (!validation.valid) {
-      throw new CloudOperationError(validation.error || 'Regular session duration must be strictly 1, 2, 3, 4, or 5 hours.');
-    }
-  }
+  const duration = dto.plannedDurationMinutes || 60;
   const allocations = dto.stations?.length
     ? dto.stations
     : dto.stationId ? [{ stationId: dto.stationId, playerCount: dto.playerCount || 1, setupTypeId: dto.setupTypeId }] : [];
   if (allocations.length === 0) throw new CloudOperationError('Please select at least one setup.');
 
-  if (!dto.overrideConflict) {
+  let isShortGapQualified = false;
+  if (!dto.overrideConflict || (isRegular && !validateRegularDurationMinutes(duration).valid)) {
     const snapshot = await getSnapshot();
     const nowMs = Date.now();
     const activeSessions = snapshot.sessions.filter((session) => isSessionActiveInOperatingDay(session, nowMs));
     const startMs = dto.startTime ? new Date(dto.startTime).getTime() : nowMs;
-    const endMs = isRegular ? (startMs + (dto.plannedDurationMinutes || 60) * 60_000) : (startMs + 60_000);
-    for (const allocation of allocations) {
-      const check = checkSlotAvailability(
-        allocation.stationId,
-        startMs,
-        endMs,
-        activeSessions,
-        snapshot.bookings,
-        dto.bookingId || undefined,
-        allocation.playerCount,
-        !isRegular,
-        nowMs
-      );
-      if (!check.available) {
-        throw new CloudOperationError(check.reason || 'This setup is currently unavailable.');
+    const endMs = isRegular ? (startMs + duration * 60_000) : (startMs + 60_000);
+    const stationIds = allocations.map((a) => a.stationId);
+    const gapConstraint = isRegular
+      ? getUpcomingBookingGapConstraint({
+          stationIds,
+          startMs,
+          bookings: snapshot.bookings,
+          ignoreBookingId: dto.bookingId || undefined,
+        })
+      : null;
+
+    if (isRegular) {
+      const standardCheck = validateRegularDurationMinutes(duration);
+      if (!standardCheck.valid) {
+        isShortGapQualified = Boolean(
+          gapConstraint?.hasUpcomingBooking &&
+            duration >= 10 &&
+            duration <= 300 &&
+            endMs <= gapConstraint.latestPermittedEndMs,
+        );
+        if (!dto.overrideConflict && !isShortGapQualified) {
+          const shortGapErr =
+            gapConstraint?.hasUpcomingBooking &&
+            duration >= 10 &&
+            duration <= 300 &&
+            endMs > gapConstraint.latestPermittedEndMs
+              ? `Short-gap session must finish by ${gapConstraint.latestPermittedEndLabel} (5-minute preparation gap before ${gapConstraint.nextBookingStartLabel} booking).`
+              : standardCheck.error || 'Regular session duration must be strictly 1, 2, 3, 4, or 5 hours.';
+          throw new CloudOperationError(shortGapErr);
+        }
+        const boundsCheck = validateRegularDurationMinutes(duration, true);
+        if (!boundsCheck.valid) {
+          throw new CloudOperationError(boundsCheck.error || 'Session duration must be between 10 minutes and 5 hours.');
+        }
+      }
+    }
+
+    if (!dto.overrideConflict) {
+      for (const allocation of allocations) {
+        const check = checkSlotAvailability(
+          allocation.stationId,
+          startMs,
+          endMs,
+          activeSessions,
+          snapshot.bookings,
+          dto.bookingId || undefined,
+          allocation.playerCount,
+          !isRegular,
+          nowMs,
+          isShortGapQualified,
+          {
+            hasUpcomingGroupBooking: Boolean(gapConstraint?.hasUpcomingBooking),
+            enforceUpcomingFiveMinBuffer: isShortGapQualified,
+          },
+        );
+        if (!check.available) {
+          throw new CloudOperationError(check.reason || 'This setup is currently unavailable.');
+        }
       }
     }
   }
@@ -1235,13 +1446,14 @@ export async function createSessionApi(dto: CreateSessionDTO): Promise<GameSessi
         setupTypeId: allocation.setupTypeId || dto.setupTypeId || '',
         playerCount: allocation.playerCount,
         mode: dto.mode || 'FIXED',
-        plannedDurationMinutes: isRegular ? (dto.plannedDurationMinutes || 60) : 0,
+        plannedDurationMinutes: isRegular ? duration : 0,
         startTime: dto.startTime || '',
         customerName: dto.customerName || 'Customer',
         customerPhone: dto.customerPhone || '',
         bookingId: dto.bookingId || '',
         groupId: dto.groupId || '',
         overrideConflict: Boolean(dto.overrideConflict),
+        isShortGap: isShortGapQualified,
       });
       if (result.session) created.push(result.session);
     }
@@ -1256,6 +1468,22 @@ export async function createSessionApi(dto: CreateSessionDTO): Promise<GameSessi
       }
     }
     throw error;
+  }
+  const selectedMemberId = dto.memberId?.trim() || null;
+  if (selectedMemberId && created.length > 0) {
+    for (const session of created) {
+      try {
+        const linked = await linkRecordWalletMember({
+          recordType: 'SESSION',
+          recordId: session.id,
+          memberId: selectedMemberId,
+        });
+        session.memberId = linked.memberId;
+        session.memberCode = linked.memberCode || dto.memberCode || null;
+      } catch (linkError) {
+        console.warn('[DigitalWallet] Unable to link member to newly created session:', linkError);
+      }
+    }
   }
   return allocations.length === 1 ? created[0] : created;
 }
@@ -1306,9 +1534,65 @@ export async function extendSessionApi(sessionId: string, addedMinutes: number, 
 }
 
 /** Correct an already-running session's real start time without changing its mode. */
-export async function editSessionStartTimeApi(sessionId: string, actualStartTime: string): Promise<GameSession> {
-  const result = await applyOperation('edit_session_start_time', { sessionId, actualStartTime });
-  if (!result.session) throw new CloudOperationError('Start-time edit was queued but no local copy is available yet.', { queued: true });
+export async function editSessionStartTimeApi(
+  sessionId: string,
+  actualStartTime: string,
+  options?: { expectedVersion?: number; overrideConflict?: boolean },
+): Promise<GameSession> {
+  const payload: JsonRecord = { sessionId, actualStartTime };
+  if (typeof options?.expectedVersion === 'number' && Number.isFinite(options.expectedVersion)) {
+    payload.expectedVersion = options.expectedVersion;
+  }
+  if (options?.overrideConflict) {
+    payload.overrideConflict = true;
+  }
+  const result = await applyOperation('edit_session_start_time', payload);
+  if (!result.session) {
+    throw new CloudOperationError('Server did not return the updated session. Refresh and verify.');
+  }
+  return result.session;
+}
+
+export async function updateSessionPlayerCountApi(
+  sessionId: string,
+  newPlayerCount: number,
+  options?: { expectedVersion?: number },
+): Promise<GameSession> {
+  const targetCount = Math.trunc(newPlayerCount);
+  if (!Number.isFinite(targetCount) || targetCount < 1) {
+    throw new CloudOperationError('Player count must be at least 1.');
+  }
+  const snapshot = await getSnapshot();
+  const current = snapshot.sessions.find((item) => item.id === sessionId);
+  if (!current) {
+    throw new CloudOperationError('Active session not found.');
+  }
+  const station = snapshot.stations.find((item) => item.id === current.stationId);
+  const setupAllowed = station?.allowedPlayerCounts?.length
+    ? station.allowedPlayerCounts
+    : current.setupTypeId === 'tv65_ps5' || current.stationId.startsWith('65-ps5')
+      ? [1, 2, 3, 4]
+      : current.setupTypeId === 'tv50_ps5' ||
+          current.setupTypeId === 'tv50_ps4' ||
+          current.stationId.startsWith('50-ps5') ||
+          current.stationId === '32-ps4-d'
+        ? [1, 2]
+        : [1];
+  if (!setupAllowed.includes(targetCount)) {
+    throw new CloudOperationError(
+      `Player count ${targetCount} exceeds setup capacity for ${station?.name || current.stationName}.`,
+    );
+  }
+  const payload: JsonRecord = { sessionId, newPlayerCount: targetCount };
+  if (typeof options?.expectedVersion === 'number' && Number.isFinite(options.expectedVersion)) {
+    payload.expectedVersion = options.expectedVersion;
+  }
+  const result = await applyOperation('change_player_count', payload);
+  if (!result.session) {
+    throw new CloudOperationError('Player change was queued but no local copy is available yet.', {
+      queued: true,
+    });
+  }
   return result.session;
 }
 
@@ -1356,6 +1640,46 @@ export async function transferSessionApi(
   });
   if (!result.session) throw new CloudOperationError('Session transfer was queued but no local copy is available yet.', { queued: true });
   return result.session;
+}
+
+export async function transferSessionGroupApi(
+  dto: TransferSessionGroupDTO,
+): Promise<TransferSessionGroupResult> {
+  const payload: JsonRecord = {
+    sessionId: dto.sessionId,
+    destinations: dto.destinations.map((dest) => ({
+      stationId: dest.stationId,
+      playerCount: dest.playerCount,
+      ...(dest.playerSlots?.length ? { playerSlots: dest.playerSlots } : {}),
+    })),
+    reason: dto.reason || 'Customer Requested Change',
+    markSourceOutOfService: Boolean(dto.markSourceOutOfService),
+    overrideConflict: Boolean(dto.overrideConflict),
+  };
+  if (typeof dto.expectedVersion === 'number' && Number.isFinite(dto.expectedVersion)) {
+    payload.expectedVersion = dto.expectedVersion;
+  }
+
+  const result = await applyOperation('transfer_session_group', payload, dto.mutationId);
+  const updatedSessions = result.updatedSessions?.length
+    ? result.updatedSessions
+    : result.session
+      ? [result.session]
+      : [];
+  const createdSessions = result.createdSessions || [];
+  const primary = result.session || updatedSessions[0] || createdSessions[0];
+  if (!primary) {
+    throw new CloudOperationError('Session transfer was queued but no local copy is available yet.', {
+      queued: true,
+    });
+  }
+  return {
+    session: primary,
+    updatedSessions,
+    createdSessions,
+    scenario: result.scenario || 'COMPLETE_GROUP_TRANSFER',
+    transferIds: result.transferIds || [],
+  };
 }
 
 export async function endSessionApi(
@@ -1521,9 +1845,9 @@ export async function createBookingBatchApi(
     throw new CloudOperationError('Booking cannot start outside operating hours (10:00 AM – 11:30 PM IST).');
   }
 
-  const durationValidation = validateRegularDurationMinutes(source.durationMinutes);
-  if (!durationValidation.valid) {
-    throw new CloudOperationError(durationValidation.error || 'Booking duration must be between 1 hour and 5 hours in 30-minute increments.');
+  const boundsValidation = validateBookingDurationMinutes(source.durationMinutes, true);
+  if (!boundsValidation.valid) {
+    throw new CloudOperationError(boundsValidation.error || 'Booking duration must be between 10 minutes and 5 hours.');
   }
 
   const foodValidation = validateBookingFoodSelections(source.foodItems);
@@ -1545,22 +1869,61 @@ export async function createBookingBatchApi(
     : source.stationId ? [{ stationId: source.stationId, playerCount: source.playerCount }] : [];
   if (allocations.length === 0) throw new CloudOperationError('Please select at least one setup.');
 
-  if (!source.allowConflict) {
+  const isCustomDuration = source.durationMinutes < 60 || source.durationMinutes % 30 !== 0;
+  const stationIds = allocations.map((a) => a.stationId);
+
+  if (!source.allowConflict || isCustomDuration) {
     const snapshot = await getSnapshot();
     const startMs = new Date(source.scheduledStartTime).getTime();
     const endMs = startMs + source.durationMinutes * 60_000;
-    for (const allocation of allocations) {
-      const check = checkSlotAvailability(
-        allocation.stationId,
-        startMs,
-        endMs,
-        snapshot.sessions,
-        snapshot.bookings,
-        undefined,
-        allocation.playerCount,
+    const gapConstraint = getUpcomingBookingGapConstraint({
+      stationIds,
+      startMs,
+      bookings: snapshot.bookings,
+    });
+
+    if (!source.allowConflict) {
+      const durationCheck = validateBookingDurationMinutes(
+        source.durationMinutes,
+        isCustomDuration && gapConstraint.hasUpcomingBooking,
       );
-      if (!check.available) {
-        throw new CloudOperationError(check.reason || 'Requested setup or time slot is unavailable.');
+      if (!durationCheck.valid) {
+        throw new CloudOperationError(
+          durationCheck.error ||
+            'Booking duration must be between 1 hour and 5 hours in 30-minute increments.',
+        );
+      }
+
+      if (
+        gapConstraint.hasUpcomingBooking &&
+        endMs > gapConstraint.latestPermittedEndMs &&
+        endMs <= (gapConstraint.nextBookingStartMs ?? Infinity)
+      ) {
+        throw new CloudOperationError(
+          `Must finish by ${gapConstraint.latestPermittedEndLabel} (5-minute preparation gap before upcoming booking at ${gapConstraint.nextBookingStartLabel} on ${gapConstraint.earliestBookingStationName || 'selected setup'}).`,
+        );
+      }
+
+      for (const allocation of allocations) {
+        const check = checkSlotAvailability(
+          allocation.stationId,
+          startMs,
+          endMs,
+          snapshot.sessions,
+          snapshot.bookings,
+          undefined,
+          allocation.playerCount,
+          false,
+          Date.now(),
+          isCustomDuration,
+          {
+            hasUpcomingGroupBooking: gapConstraint.hasUpcomingBooking,
+            enforceUpcomingFiveMinBuffer: true,
+          },
+        );
+        if (!check.available) {
+          throw new CloudOperationError(check.reason || 'Requested setup or time slot is unavailable.');
+        }
       }
     }
   }
@@ -1581,6 +1944,9 @@ export async function createBookingBatchApi(
         groupName: groupId ? ((source.customerName || '').trim() || 'Customer') : '',
         foodItems: foodValidation.items,
       };
+      if (allocations.length > 1) {
+        mutationPayload.groupStationIds = stationIds;
+      }
       if (source.paymentStatus !== undefined) {
         mutationPayload.paymentStatus = source.paymentStatus;
       }
@@ -1604,6 +1970,22 @@ export async function createBookingBatchApi(
     throw error;
   }
   if (!created[0]) throw new CloudOperationError('Booking was queued but no local copy is available yet.', { queued: true });
+  const selectedMemberId = source.memberId?.trim() || null;
+  if (selectedMemberId) {
+    for (const booking of created) {
+      try {
+        const linked = await linkRecordWalletMember({
+          recordType: 'BOOKING',
+          recordId: booking.id,
+          memberId: selectedMemberId,
+        });
+        booking.memberId = linked.memberId;
+        booking.memberCode = linked.memberCode || source.memberCode || null;
+      } catch (linkError) {
+        console.warn('[DigitalWallet] Unable to link member to newly created booking:', linkError);
+      }
+    }
+  }
   return { primary: created[0], bookings: created };
 }
 
@@ -1620,6 +2002,62 @@ export async function updateBookingApi(bookingId: string, dto: UpdateBookingDTO)
   if (dto.customerName !== undefined) payload.customerName = dto.customerName.trim() || 'Customer';
   if (dto.customerPhone !== undefined) payload.customerPhone = dto.customerPhone;
   if (dto.playerCount !== undefined) payload.playerCount = dto.playerCount;
+
+  if (
+    dto.stationId !== undefined ||
+    dto.scheduledStartTime !== undefined ||
+    dto.durationMinutes !== undefined
+  ) {
+    const snapshot = await getSnapshot();
+    const current = snapshot.bookings.find((b) => b.id === bookingId);
+    const targetStationId = dto.stationId ?? current?.stationId;
+    const targetStartIso = dto.scheduledStartTime ?? current?.scheduledStartTime;
+    const targetDuration = dto.durationMinutes ?? current?.durationMinutes;
+    if (targetStationId && targetStartIso && typeof targetDuration === 'number') {
+      const boundsCheck = validateBookingDurationMinutes(targetDuration, true);
+      if (!boundsCheck.valid) {
+        throw new CloudOperationError(boundsCheck.error || 'Invalid booking duration.');
+      }
+      const startMs = new Date(targetStartIso).getTime();
+      const endMs = startMs + targetDuration * 60_000;
+      const isCustomDuration = targetDuration < 60 || targetDuration % 30 !== 0;
+      const gapConstraint = getUpcomingBookingGapConstraint({
+        stationIds: [targetStationId],
+        startMs,
+        bookings: snapshot.bookings,
+        ignoreBookingId: bookingId,
+      });
+      const durationCheck = validateBookingDurationMinutes(
+        targetDuration,
+        isCustomDuration && gapConstraint.hasUpcomingBooking,
+      );
+      if (!durationCheck.valid) {
+        throw new CloudOperationError(
+          durationCheck.error ||
+            'Booking duration must be between 1 hour and 5 hours in 30-minute increments.',
+        );
+      }
+      const check = checkSlotAvailability(
+        targetStationId,
+        startMs,
+        endMs,
+        snapshot.sessions,
+        snapshot.bookings,
+        bookingId,
+        dto.playerCount ?? current?.playerCount ?? 1,
+        false,
+        Date.now(),
+        isCustomDuration,
+        {
+          hasUpcomingGroupBooking: gapConstraint.hasUpcomingBooking,
+          enforceUpcomingFiveMinBuffer: true,
+        },
+      );
+      if (!check.available) {
+        throw new CloudOperationError(check.reason || 'Requested booking slot is unavailable.');
+      }
+    }
+  }
 
   if ('foodItems' in dto) {
     const foodValidation = validateBookingFoodSelections(dto.foodItems);
@@ -1689,9 +2127,30 @@ export async function rescheduleBookingApi(
   const current = snapshot.bookings.find((b) => b.id === bookingId);
   const targetStationId = dto.stationId || current?.stationId;
   const duration = dto.durationMinutes || current?.durationMinutes || 60;
+  const boundsCheck = validateBookingDurationMinutes(duration, true);
+  if (!boundsCheck.valid) {
+    throw new CloudOperationError(boundsCheck.error || 'Invalid booking duration.');
+  }
   if (targetStationId) {
     const startMs = new Date(dto.scheduledStartTime).getTime();
     const endMs = startMs + duration * 60_000;
+    const isCustomDuration = duration < 60 || duration % 30 !== 0;
+    const gapConstraint = getUpcomingBookingGapConstraint({
+      stationIds: [targetStationId],
+      startMs,
+      bookings: snapshot.bookings,
+      ignoreBookingId: bookingId,
+    });
+    const durationCheck = validateBookingDurationMinutes(
+      duration,
+      isCustomDuration && gapConstraint.hasUpcomingBooking,
+    );
+    if (!durationCheck.valid) {
+      throw new CloudOperationError(
+        durationCheck.error ||
+          'Booking duration must be between 1 hour and 5 hours in 30-minute increments.',
+      );
+    }
     const check = checkSlotAvailability(
       targetStationId,
       startMs,
@@ -1700,9 +2159,16 @@ export async function rescheduleBookingApi(
       snapshot.bookings,
       bookingId,
       current?.playerCount || 1,
+      false,
+      Date.now(),
+      isCustomDuration,
+      {
+        hasUpcomingGroupBooking: gapConstraint.hasUpcomingBooking,
+        enforceUpcomingFiveMinBuffer: true,
+      },
     );
     if (!check.available) {
-      throw new CloudOperationError('RESCHEDULE NOT AVAILABLE', {
+      throw new CloudOperationError(check.reason || 'RESCHEDULE NOT AVAILABLE', {
         conflict: true,
         conflictData: check.conflicts,
       });
@@ -1718,9 +2184,34 @@ export async function rescheduleBookingGroupApi(
   assignments: Array<{ bookingId: string; stationId: string }>,
   dto: { scheduledStartTime: string; durationMinutes: number },
 ): Promise<BookingRecord> {
+  const boundsCheck = validateBookingDurationMinutes(dto.durationMinutes, true);
+  if (!boundsCheck.valid) {
+    throw new CloudOperationError(boundsCheck.error || 'Invalid booking duration.');
+  }
   const snapshot = await getSnapshot();
   const startMs = new Date(dto.scheduledStartTime).getTime();
   const endMs = startMs + dto.durationMinutes * 60_000;
+  const ignoreBookingIds = assignments.map((a) => a.bookingId);
+  const stationIds = assignments.map((a) => a.stationId);
+  const isCustomDuration = dto.durationMinutes < 60 || dto.durationMinutes % 30 !== 0;
+  const gapConstraint = getUpcomingBookingGapConstraint({
+    stationIds,
+    startMs,
+    bookings: snapshot.bookings,
+    ignoreBookingIds,
+  });
+
+  const durationCheck = validateBookingDurationMinutes(
+    dto.durationMinutes,
+    isCustomDuration && gapConstraint.hasUpcomingBooking,
+  );
+  if (!durationCheck.valid) {
+    throw new CloudOperationError(
+      durationCheck.error ||
+        'Booking duration must be between 1 hour and 5 hours in 30-minute increments.',
+    );
+  }
+
   for (const assignment of assignments) {
     const current = snapshot.bookings.find((b) => b.id === assignment.bookingId);
     const check = checkSlotAvailability(
@@ -1731,9 +2222,17 @@ export async function rescheduleBookingGroupApi(
       snapshot.bookings,
       assignment.bookingId,
       current?.playerCount || 1,
+      false,
+      Date.now(),
+      isCustomDuration,
+      {
+        hasUpcomingGroupBooking: gapConstraint.hasUpcomingBooking,
+        ignoreBookingIds,
+        enforceUpcomingFiveMinBuffer: true,
+      },
     );
     if (!check.available) {
-      throw new CloudOperationError('RESCHEDULE NOT AVAILABLE', {
+      throw new CloudOperationError(check.reason || 'RESCHEDULE NOT AVAILABLE', {
         conflict: true,
         conflictData: check.conflicts,
       });

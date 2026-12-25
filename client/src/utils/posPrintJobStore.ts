@@ -173,3 +173,36 @@ export function migratePosPrintJobAfterSync(
   writeAllJobs(jobs, storage);
   return migrated;
 }
+
+/**
+ * Removes any pending/recorded print job associated with a permanently deleted POS bill
+ * (matching by billId, originating mutationId, or billNumber) so no stale receipt job remains.
+ */
+export function removePosPrintJob(
+  billId: string,
+  mutationId?: string,
+  billNumber?: string,
+  storage?: KeyValueStorageLike,
+): boolean {
+  const jobs = readAllJobs(storage);
+  let removed = false;
+  const normalizedNumber = billNumber?.trim().toUpperCase();
+
+  for (const [key, job] of Object.entries(jobs)) {
+    const matchesId = key === billId || job.billId === billId;
+    const matchesMutation = Boolean(mutationId && job.mutationId === mutationId);
+    const matchesNumber = Boolean(
+      normalizedNumber && job.billNumber.trim().toUpperCase() === normalizedNumber,
+    );
+    if (matchesId || matchesMutation || matchesNumber) {
+      delete jobs[key];
+      removed = true;
+    }
+  }
+
+  if (removed) {
+    writeAllJobs(jobs, storage);
+  }
+  return removed;
+}
+

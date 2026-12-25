@@ -30,7 +30,7 @@ console.log('===================================================================
 await runTest('1. server requireRole rejects spoofed x-user-role header and enforces server-side role', async () => {
   const middleware = requireRole(['admin']);
 
-  // Client spoof attempt via x-user-role header MUST be denied
+  // Client spoof attempt via x-user-role header without trusted server role MUST fail closed (ROLE_REQUIRED)
   let spoofStatus = 0;
   let spoofBody = null;
   let spoofNextCalled = false;
@@ -52,7 +52,31 @@ await runTest('1. server requireRole rejects spoofed x-user-role header and enfo
   );
   assert.equal(spoofNextCalled, false);
   assert.equal(spoofStatus, 403);
-  assert.equal(spoofBody?.code, 'ROLE_FORBIDDEN');
+  assert.equal(spoofBody?.code, 'ROLE_REQUIRED');
+
+  // Verified staff role attempting admin route MUST be rejected with ROLE_FORBIDDEN even with spoofed header
+  let staffStatus = 0;
+  let staffBody = null;
+  let staffNextCalled = false;
+  middleware(
+    { headers: { 'x-user-role': 'admin' }, userRole: 'staff' },
+    {
+      status(code) {
+        staffStatus = code;
+        return this;
+      },
+      json(body) {
+        staffBody = body;
+        return this;
+      },
+    },
+    () => {
+      staffNextCalled = true;
+    },
+  );
+  assert.equal(staffNextCalled, false);
+  assert.equal(staffStatus, 403);
+  assert.equal(staffBody?.code, 'ROLE_FORBIDDEN');
 
   // Trusted server-set userRole succeeds
   let adminNextCalled = false;
@@ -76,10 +100,10 @@ await runTest('2. DashboardAccessGate isLegitimateAppRoute covers every navigati
     'pos-bills', 'history', 'analytics', 'tools', 'display', 'settings', 'profile',
     'session-detail', 'new-session', 'new-booking', 'booking-detail', 'booking-edit',
     'session-food', 'history-session-detail', 'history-food-orders', 'history-food-order-detail',
-    'pos-new-sale', 'pos-all-bills', 'pos-bill-detail', 'pos-food', 'pos-cart', 'pos-checkout',
+    'pos-new-sale', 'pos-collection', 'pos-all-bills', 'pos-bill-detail', 'pos-food', 'pos-cart', 'pos-checkout',
     'pos-financials', 'pos-financials-food', 'pos-financials-setup', 'pos-financials-exports',
     'food-menu', 'settings-hardware', 'profile-edit', 'settings-notifications',
-    'settings-preferences', 'settings-security', 'settings-payments', 'settings-add-card',
+    'settings-preferences', 'settings-security', 'settings-payments', 'settings-digital-wallet',
     'settings-setups', 'settings-devices', 'settings-help', 'settings-about',
   ];
 
@@ -114,11 +138,16 @@ await runTest('2. DashboardAccessGate isLegitimateAppRoute covers every navigati
   assert.equal(staticSet.has('definitely-invalid-route'), false);
 });
 
-await runTest('3. App.tsx restricts /prototype preview strictly to DEV mode', async () => {
+await runTest('3. App.tsx & devAuthFixture.ts restrict /prototype & test fixtures strictly to DEV mode', async () => {
   const appSrc = fs.readFileSync(path.join(rootDir, 'client/src/App.tsx'), 'utf8');
   const fnMatch = appSrc.match(/function isPrototypeRoute\(\)[\s\S]*?\n\}/);
   assert.ok(fnMatch, 'isPrototypeRoute must exist');
   assert.match(fnMatch[0], /if \(!import\.meta\.env\.DEV\) return false;/);
+
+  const fixtureSrc = fs.readFileSync(path.join(rootDir, 'client/src/services/devAuthFixture.ts'), 'utf8');
+  assert.match(fixtureSrc, /if \(!import\.meta\.env\.DEV\b/);
+  const gateSrc = fs.readFileSync(path.join(rootDir, 'client/src/components/auth/DashboardAccessGate.tsx'), 'utf8');
+  assert.match(gateSrc, /if \(import\.meta\.env\.DEV\)[\s\S]*devAuthFixture/);
 });
 
 await runTest('4. firebase.ts removes boot-time test/connection probe and redacts emails in logs', async () => {

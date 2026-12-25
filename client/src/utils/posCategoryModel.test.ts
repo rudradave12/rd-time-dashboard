@@ -1,15 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { POS_SETUPS, type PosBill, type PosFoodItem } from '@rd-dashboard/shared';
+import { POS_PRICING_RULES, POS_SETUPS, type PosBill, type PosFoodItem } from '@rd-dashboard/shared';
 import {
+  buildPosAllCategorySections,
+  buildPosAllProductCategorySections,
   buildPosSidebarCategories,
   clampPosInitialHours,
   classifyPosFoodBucket,
+  DEFAULT_POS_SIDEBAR_CATEGORY,
   filterTodayIstBills,
   getFoodItemsForPosCategory,
   getSetupsForPosCategory,
   LOCKED_POS_CATEGORIES,
 } from './posCategoryModel.ts';
+import { buildPosGamingProductCatalog } from './posGamingProducts.ts';
 
 const SAMPLE_MENU: PosFoodItem[] = [
   {
@@ -89,10 +93,12 @@ const SAMPLE_MENU: PosFoodItem[] = [
   },
 ];
 
-test('LOCKED_POS_CATEGORIES contains strictly the 8 approved categories in exact order', () => {
+test('LOCKED_POS_CATEGORIES contains strictly the 9 approved categories starting with All', () => {
+  assert.equal(DEFAULT_POS_SIDEBAR_CATEGORY, 'all');
   assert.deepEqual(
     LOCKED_POS_CATEGORIES.map((c) => c.label),
     [
+      'All',
       '32-inch PS4',
       '50-inch PS4',
       '50-inch PS5',
@@ -103,7 +109,7 @@ test('LOCKED_POS_CATEGORIES contains strictly the 8 approved categories in exact
       'Milkshakes & Beverages',
     ],
   );
-  assert.equal(LOCKED_POS_CATEGORIES.length, 8);
+  assert.equal(LOCKED_POS_CATEGORIES.length, 9);
 });
 
 test('gaming categories enforce exact physical hardware separation', () => {
@@ -146,7 +152,7 @@ test('food items and milkshakes/beverages partition cleanly with zero overlap', 
   assert.deepEqual(drinkList.map((i) => i.id), ['cold-coffee', 'strawberry-shake']);
 });
 
-test('buildPosSidebarCategories computes total counts and selected badges accurately', () => {
+test('buildPosSidebarCategories computes All and category total/selected counts accurately', () => {
   const sidebar = buildPosSidebarCategories(
     POS_SETUPS,
     SAMPLE_MENU,
@@ -155,6 +161,8 @@ test('buildPosSidebarCategories computes total counts and selected badges accura
   );
 
   const byId = new Map(sidebar.map((c) => [c.id, c]));
+  assert.equal(byId.get('all')?.totalItemCount, POS_SETUPS.length + SAMPLE_MENU.length);
+  assert.equal(byId.get('all')?.selectedCount, 7);
   assert.equal(byId.get('50_ps4')?.totalItemCount, 1);
   assert.equal(byId.get('50_ps4')?.selectedCount, 1);
   assert.equal(byId.get('50_ps5')?.totalItemCount, 2);
@@ -163,6 +171,31 @@ test('buildPosSidebarCategories computes total counts and selected badges accura
   assert.equal(byId.get('food_items')?.selectedCount, 2);
   assert.equal(byId.get('milkshakes_beverages')?.totalItemCount, 2);
   assert.equal(byId.get('milkshakes_beverages')?.selectedCount, 3);
+});
+
+test('buildPosAllCategorySections groups all gaming setups, food items, and beverages with zero duplication and supports search', () => {
+  const sections = buildPosAllCategorySections(POS_SETUPS, SAMPLE_MENU, '');
+  assert.equal(sections.gamingGroups.length, 6);
+  const allSetupIds = sections.gamingGroups.flatMap((g) => g.setups.map((s) => s.id));
+  assert.equal(new Set(allSetupIds).size, POS_SETUPS.length);
+  assert.equal(allSetupIds.length, POS_SETUPS.length);
+  assert.deepEqual(
+    sections.gamingGroups.find((g) => g.categoryId === '50_ps4')?.setups.map((s) => s.id),
+    ['50-C'],
+  );
+  assert.deepEqual(
+    sections.gamingGroups.find((g) => g.categoryId === '50_ps5')?.setups.map((s) => s.id),
+    ['50-A', '50-B'],
+  );
+  assert.deepEqual(sections.foodItems.map((i) => i.id), ['khichiya', 'fries', 'dip']);
+  assert.deepEqual(sections.beverages.map((i) => i.id), ['cold-coffee', 'strawberry-shake']);
+  assert.equal(sections.totalGamingCount, POS_SETUPS.length);
+
+  const searchMilk = buildPosAllCategorySections(POS_SETUPS, SAMPLE_MENU, 'strawberry');
+  assert.equal(searchMilk.gamingGroups.length, 0);
+  assert.equal(searchMilk.totalGamingCount, 0);
+  assert.equal(searchMilk.foodItems.length, 0);
+  assert.deepEqual(searchMilk.beverages.map((i) => i.id), ['strawberry-shake']);
 });
 
 test('clampPosInitialHours enforces permitted 1-5 hour bounds', () => {
@@ -212,5 +245,26 @@ test('filterTodayIstBills keeps only current IST business date bills ordered new
   assert.deepEqual(
     today.map((b) => b.id),
     ['00102', '00101'],
+  );
+});
+
+test('buildPosAllProductCategorySections builds distinct model subgroups for variant categories and matches model search queries', () => {
+  const catalog = buildPosGamingProductCatalog(POS_SETUPS, POS_PRICING_RULES);
+  const sections = buildPosAllProductCategorySections(catalog, SAMPLE_MENU, '');
+  const group65 = sections.gamingGroups.find((g) => g.categoryId === '65_ps5');
+  const group50Ps5 = sections.gamingGroups.find((g) => g.categoryId === '50_ps5');
+  const group50Ps4 = sections.gamingGroups.find((g) => g.categoryId === '50_ps4');
+  const group32 = sections.gamingGroups.find((g) => g.categoryId === '32_ps4');
+
+  assert.deepEqual(group65?.subgroups.map((s) => s.modelId), ['65-A', '65-B']);
+  assert.deepEqual(group50Ps5?.subgroups.map((s) => s.modelId), ['50-A', '50-B']);
+  assert.deepEqual(group50Ps4?.subgroups.map((s) => s.modelId), ['50-C']);
+  assert.equal(group32?.subgroups.length, 0);
+
+  const search65B = buildPosAllProductCategorySections(catalog, SAMPLE_MENU, '65 b');
+  assert.equal(search65B.gamingGroups.length, 1);
+  assert.deepEqual(
+    search65B.gamingGroups[0].subgroups.map((s) => s.label),
+    ['65 B PS5'],
   );
 });

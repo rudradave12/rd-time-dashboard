@@ -254,7 +254,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <span className="rd-ps-row-icon"><CreditCard size={17} /></span>
               <span className="rd-ps-row-copy">
                 <span className="rd-ps-row-label">Payment Methods</span>
-                <span className="rd-ps-row-sub">Cash, UPI / QR &amp; Add Card page</span>
+                <span className="rd-ps-row-sub">Cash, UPI / QR &amp; counter split settlement</span>
               </span>
               <ChevronRight size={16} className="rd-ps-row-chevron" />
             </button>

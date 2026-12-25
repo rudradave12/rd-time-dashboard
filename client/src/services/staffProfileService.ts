@@ -169,6 +169,29 @@ export interface SaveProfileOutcome {
   notice?: string;
 }
 
+function sanitizeAvatarDataUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return trimmed.slice(0, MAX_STORED_AVATAR_DATA_URL_LEN);
+  }
+  const svgMatch = /^data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)$/.exec(trimmed);
+  if (!svgMatch?.[1]) {
+    return '';
+  }
+  try {
+    const binary = globalThis.atob(svgMatch[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const decodedSvg = new TextDecoder().decode(bytes);
+    const sanitized = validateAndSanitizeSvg(decodedSvg);
+    return sanitized.ok && sanitized.dataUrl ? sanitized.dataUrl : '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Saves editable staff profile identity, avatar, and preferences cleanly.
  * Never mutates Firebase Auth email or privileged role claims.
@@ -177,26 +200,10 @@ export async function saveStaffProfile(
   nextProfile: StaffProfileRecord,
   options?: { isPreview?: boolean },
 ): Promise<SaveProfileOutcome> {
-  let safeAvatarDataUrl = '';
-  if (nextProfile.avatarKind === 'custom') {
-    const candidate = nextProfile.avatarDataUrl.trim();
-    if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(candidate)) {
-      safeAvatarDataUrl = candidate.slice(0, MAX_STORED_AVATAR_DATA_URL_LEN);
-    } else if (/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(candidate)) {
-      try {
-        const b64 = candidate.slice('data:image/svg+xml;base64,'.length);
-        const binary = atob(b64);
-        const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-        const decodedSvg = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-        const check = validateAndSanitizeSvg(decodedSvg);
-        if (check.ok && check.dataUrl) {
-          safeAvatarDataUrl = check.dataUrl.slice(0, MAX_STORED_AVATAR_DATA_URL_LEN);
-        }
-      } catch {
-        safeAvatarDataUrl = '';
-      }
-    }
-  }
+  const safeAvatarDataUrl =
+    nextProfile.avatarKind === 'custom'
+      ? sanitizeAvatarDataUrl(nextProfile.avatarDataUrl)
+      : '';
 
   const sanitized: StaffProfileRecord = {
     uid: nextProfile.uid,

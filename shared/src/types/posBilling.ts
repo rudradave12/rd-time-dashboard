@@ -14,21 +14,40 @@ export type PosRevenueCategory = PosSetupCategory | PosFoodCategory;
 
 export type PosPlatform = 'PS4' | 'PS5' | 'PC';
 
-export type PosPaymentMethod = 'CASH' | 'UPI';
+export type PosPaymentMethod = 'CASH' | 'UPI' | 'WALLET';
 
-export type PosPaymentMode = 'FULL_CASH' | 'FULL_UPI' | 'PARTIAL_CASH_UPI';
+export type PosPaymentMode =
+  | 'FULL_CASH'
+  | 'FULL_UPI'
+  | 'PARTIAL_CASH_UPI'
+  | 'FULL_WALLET'
+  | 'PARTIAL_WALLET';
 
 export type PosPaymentEntryType = 'INITIAL' | 'CORRECTION_ADJUSTMENT';
 
 export type PosBillPaymentStatus = 'PAID';
 
+export interface PosPricingDurationOption {
+  readonly id: string;
+  readonly durationMinutes: number;
+  readonly label: string;
+  readonly priceInr: number;
+  readonly isActive: boolean;
+  readonly sortOrder: number;
+}
+
 export interface PosPricingRule {
   readonly id: string;
+  readonly setupId?: string | null;
+  readonly setupCode?: string | null;
   readonly category: PosSetupCategory;
   readonly categoryLabel: string;
   readonly playerCount: number;
   readonly hourlyRateInr: number;
   readonly extensionRate30mInr: number;
+  readonly twoHourRateInr?: number;
+  readonly durationOptions?: readonly PosPricingDurationOption[];
+  readonly isActive?: boolean;
   readonly currency: 'INR';
 }
 
@@ -63,6 +82,10 @@ export interface PosBillItem {
   readonly initialAmountInr: number;
   readonly extensionAmountInr: number;
   readonly lineTotalInr: number;
+  readonly productSku?: string | null;
+  readonly durationMinutes?: number | null;
+  readonly quantity?: number;
+  readonly unitPriceSnapshotInr?: number | null;
   readonly pricingRuleIdSnapshot?: string;
   readonly pricingVersionSnapshot: string;
   readonly createdAtIso: string;
@@ -89,6 +112,7 @@ export interface PosPaymentCalculation {
   readonly totalAmountInr: number;
   readonly cashAmountInr: number;
   readonly upiAmountInr: number;
+  readonly walletAmountInr?: number;
   readonly totalReceivedInr: number;
   readonly received: boolean;
   readonly isValid: boolean;
@@ -122,6 +146,7 @@ export interface PosBillDeletionAudit {
   readonly deletedTotalInr: number;
   readonly cashAmountInr: number;
   readonly upiAmountInr: number;
+  readonly walletAmountInr?: number;
   readonly deletionReason: string;
   readonly deletedBy: string;
   readonly deletedAtIso: string;
@@ -216,6 +241,8 @@ export interface PosBill {
   readonly businessDate: string;
   readonly customerName: string;
   readonly customerPhone: string | null;
+  readonly memberId?: string | null;
+  readonly memberCode?: string | null;
   readonly items: readonly PosBillItem[];
   readonly foodItems?: readonly PosBillFoodItem[];
   readonly categorySubtotals: readonly PosCategorySubtotal[];
@@ -229,6 +256,7 @@ export interface PosBill {
   readonly paymentStatus: PosBillPaymentStatus;
   readonly cashAmountInr: number;
   readonly upiAmountInr: number;
+  readonly walletAmountInr?: number;
   readonly totalReceivedInr: number;
   readonly payments: readonly PosBillPayment[];
   readonly correctionCount: number;
@@ -249,8 +277,12 @@ export interface PosBill {
 
 export interface PosBillCreateLineInput {
   readonly setupId: string;
+  readonly category?: PosSetupCategory;
+  readonly productSku?: string | null;
   readonly playerCount: number;
   readonly initialHours: number;
+  readonly durationMinutes?: number;
+  readonly quantity?: number;
   readonly extensionCount?: number;
 }
 
@@ -259,6 +291,7 @@ export interface PosBillPaymentInput {
   readonly manualCashAmountInr?: number;
   readonly cashAmountInr?: number;
   readonly upiAmountInr?: number;
+  readonly walletAmountInr?: number;
   readonly referenceNote?: string | null;
 }
 
@@ -267,6 +300,8 @@ export interface PosBillCreateInput {
   readonly billNumber?: string;
   readonly customerName?: string;
   readonly customerPhone?: string | null;
+  readonly memberId?: string | null;
+  readonly memberCode?: string | null;
   readonly lines?: readonly PosBillCreateLineInput[];
   readonly foodLines?: readonly PosBillFoodLineInput[];
   readonly payment: PosBillPaymentInput;
@@ -283,6 +318,7 @@ export interface PosBillCorrectInput {
   readonly foodLines?: readonly PosBillFoodLineInput[];
   readonly cashAmountInr: number;
   readonly upiAmountInr: number;
+  readonly walletAmountInr?: number;
   readonly referenceNote?: string | null;
   readonly mutationId?: string;
 }
@@ -290,7 +326,8 @@ export interface PosBillCorrectInput {
 export interface PosBillDeleteInput {
   readonly billId: string;
   readonly expectedVersion?: number;
-  readonly deletionReason: string;
+  readonly acknowledged?: boolean;
+  readonly deletionReason?: string;
   readonly mutationId?: string;
 }
 
@@ -303,6 +340,7 @@ export interface PosBillDeleteResult {
   readonly ok: boolean;
   readonly deletedBillId: string;
   readonly billNumber: string;
+  readonly deleteMode?: 'HARD_DELETE' | 'VOID_REVERSAL';
   readonly deletionAudit: PosBillDeletionAudit;
 }
 
@@ -336,9 +374,11 @@ export interface PosBillSummary {
   readonly totalFoodBilledInr?: number;
   readonly totalCashInr: number;
   readonly totalUpiInr: number;
+  readonly totalWalletInr?: number;
   readonly totalReceivedInr: number;
   readonly fullCashCount: number;
   readonly fullUpiCount: number;
+  readonly fullWalletCount?: number;
   readonly partialSplitCount: number;
 }
 
@@ -377,12 +417,17 @@ export interface PosPaymentModeBreakdown {
   readonly fullCashTotalInr: number;
   readonly fullUpiCount: number;
   readonly fullUpiTotalInr: number;
+  readonly fullWalletCount?: number;
+  readonly fullWalletTotalInr?: number;
   readonly partialSplitCount: number;
   readonly partialCashInr: number;
   readonly partialUpiInr: number;
+  readonly partialWalletCount?: number;
+  readonly partialWalletInr?: number;
   readonly partialTotalInr: number;
   readonly ledgerCashInr: number;
   readonly ledgerUpiInr: number;
+  readonly ledgerWalletInr?: number;
 }
 
 export interface PosDailyFinancialRow {
@@ -393,6 +438,7 @@ export interface PosDailyFinancialRow {
   readonly totalFoodSalesInr?: number;
   readonly totalCashInr: number;
   readonly totalUpiInr: number;
+  readonly totalWalletInr?: number;
   readonly totalReceivedInr: number;
 }
 
@@ -407,6 +453,7 @@ export interface PosFinancialsReport {
   readonly totalFoodSalesInr?: number;
   readonly totalCashInr: number;
   readonly totalUpiInr: number;
+  readonly totalWalletInr?: number;
   readonly totalReceivedInr: number;
   readonly paymentBreakdown: PosPaymentModeBreakdown;
   readonly setupRevenue: readonly PosSetupRevenueRow[];
@@ -427,6 +474,8 @@ export interface PosPricingMatrixEntry {
   readonly playerCount: number;
   readonly hourlyRateInr: number;
   readonly extensionRateInr: number;
+  readonly twoHourRateInr?: number;
+  readonly durationOptions?: readonly PosPricingDurationOption[];
   readonly isActive: boolean;
 }
 
@@ -453,9 +502,11 @@ export interface PosPricingMatrixResponse {
 
 export interface FoodMenuAccessContext {
   readonly uid: string;
+  readonly role?: 'admin' | 'staff' | null;
   readonly authProvider: 'FIREBASE';
   readonly authenticated: boolean;
   readonly canManageMenu: boolean;
+  readonly canManageAdmins?: boolean;
 }
 
 export interface FoodMenuCatalogResponse {
@@ -564,7 +615,67 @@ export const POS_SETUPS: readonly PosSetup[] = [
   { id: 'PC-06', code: 'PC-06', name: 'PC-06', category: 'regular_pc', categoryLabel: 'Regular PC', platform: 'PC', maxPlayers: 1, sortOrder: 16 },
 ];
 
-export const POS_PRICING_RULES: readonly PosPricingRule[] = [
+export function isTwoHourDurationAllowedForCategory(category: PosSetupCategory): boolean {
+  return category === 'regular_pc' || category === 'pro_pc';
+}
+
+export function formatStandardDurationLabel(minutes: number): string {
+  const safe = Math.max(1, Math.trunc(minutes));
+  if (safe === 30) return '30 Minutes';
+  if (safe === 60) return '1 Hour';
+  if (safe % 60 === 0) {
+    const hrs = safe / 60;
+    return hrs === 1 ? '1 Hour' : `${hrs} Hours`;
+  }
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  return hrs > 0 ? `${hrs}h ${mins}m` : `${mins} Minutes`;
+}
+
+export function buildDefaultDurationOptionsForRule(
+  category: PosSetupCategory,
+  rates: {
+    readonly extensionRate30mInr: number;
+    readonly hourlyRateInr: number;
+    readonly twoHourRateInr?: number | null;
+  },
+): PosPricingDurationOption[] {
+  const options: PosPricingDurationOption[] = [
+    {
+      id: 'dur-30m',
+      durationMinutes: 30,
+      label: '30 Minutes',
+      priceInr: rates.extensionRate30mInr,
+      isActive: true,
+      sortOrder: 1,
+    },
+    {
+      id: 'dur-60m',
+      durationMinutes: 60,
+      label: '1 Hour',
+      priceInr: rates.hourlyRateInr,
+      isActive: true,
+      sortOrder: 2,
+    },
+  ];
+  if (isTwoHourDurationAllowedForCategory(category)) {
+    const twoHourPrice =
+      typeof rates.twoHourRateInr === 'number' && Number.isInteger(rates.twoHourRateInr) && rates.twoHourRateInr >= 0
+        ? rates.twoHourRateInr
+        : rates.hourlyRateInr * 2;
+    options.push({
+      id: 'dur-120m',
+      durationMinutes: 120,
+      label: '2 Hours',
+      priceInr: twoHourPrice,
+      isActive: true,
+      sortOrder: 3,
+    });
+  }
+  return options;
+}
+
+const BASE_POS_PRICING_RULES: readonly PosPricingRule[] = [
   { id: 'pos-rule-32-ps4-1p', category: '32_ps4', categoryLabel: '32-inch PS4', playerCount: 1, hourlyRateInr: 100, extensionRate30mInr: 50, currency: 'INR' },
   { id: 'pos-rule-50-ps5-1p', category: '50_ps5', categoryLabel: '50-inch PS5', playerCount: 1, hourlyRateInr: 130, extensionRate30mInr: 70, currency: 'INR' },
   { id: 'pos-rule-50-ps5-2p', category: '50_ps5', categoryLabel: '50-inch PS5', playerCount: 2, hourlyRateInr: 220, extensionRate30mInr: 120, currency: 'INR' },
@@ -574,6 +685,11 @@ export const POS_PRICING_RULES: readonly PosPricingRule[] = [
   { id: 'pos-rule-65-ps5-2p', category: '65_ps5', categoryLabel: '65-inch PS5', playerCount: 2, hourlyRateInr: 250, extensionRate30mInr: 130, currency: 'INR' },
   { id: 'pos-rule-65-ps5-3p', category: '65_ps5', categoryLabel: '65-inch PS5', playerCount: 3, hourlyRateInr: 300, extensionRate30mInr: 150, currency: 'INR' },
   { id: 'pos-rule-65-ps5-4p', category: '65_ps5', categoryLabel: '65-inch PS5', playerCount: 4, hourlyRateInr: 400, extensionRate30mInr: 200, currency: 'INR' },
-  { id: 'pos-rule-pro-pc-1p', category: 'pro_pc', categoryLabel: 'Pro PC', playerCount: 1, hourlyRateInr: 130, extensionRate30mInr: 70, currency: 'INR' },
-  { id: 'pos-rule-regular-pc-1p', category: 'regular_pc', categoryLabel: 'Regular PC', playerCount: 1, hourlyRateInr: 100, extensionRate30mInr: 50, currency: 'INR' },
+  { id: 'pos-rule-pro-pc-1p', category: 'pro_pc', categoryLabel: 'Pro PC', playerCount: 1, hourlyRateInr: 130, extensionRate30mInr: 70, twoHourRateInr: 260, currency: 'INR' },
+  { id: 'pos-rule-regular-pc-1p', category: 'regular_pc', categoryLabel: 'Regular PC', playerCount: 1, hourlyRateInr: 100, extensionRate30mInr: 50, twoHourRateInr: 200, currency: 'INR' },
 ];
+
+export const POS_PRICING_RULES: readonly PosPricingRule[] = BASE_POS_PRICING_RULES.map((rule) => ({
+  ...rule,
+  durationOptions: buildDefaultDurationOptionsForRule(rule.category, rule),
+}));

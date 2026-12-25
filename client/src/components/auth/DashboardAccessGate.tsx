@@ -15,11 +15,31 @@ import { NotFoundView } from '../views/NotFoundView.tsx';
 import {
   firebaseAuth,
   firebaseAuthPersistenceReady,
+  getFirebaseIdToken,
   getFirebaseIdTokenResult,
   signInWithFirebaseEmailPassword,
+  signOutFromFirebase,
 } from '../../services/firebase.ts';
+import {
+  checkOrClaimDeviceSession,
+  clearDeviceSessionState,
+  getStoredDeviceSessionVersion,
+  SESSION_SUPERSEDED_MESSAGE,
+  takeoverDeviceSession,
+  verifyDeviceSessionHeartbeat,
+} from '../../services/deviceSessionApi.ts';
+import {
+  DeviceTakeoverConfirm,
+  type DeviceTakeoverConflict,
+} from './DeviceTakeoverConfirm.tsx';
+import {
+  getVerifiedRoleLabel,
+  resolveVerifiedFirebaseAccountRole,
+  StaffAuthRoleContext,
+  type VerifiedAccountRole,
+} from '../../services/staffRoleService.ts';
 import { resetSocket } from '../../services/socket.ts';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { onIdTokenChanged, type User } from 'firebase/auth';
 import { validateLoginCredentials } from '../../prototype/authLogic.ts';
 
 const WELCOME_SLIDES = [
@@ -86,41 +106,58 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
     'operations-board',
     'conflicts',
     'history',
+    'history/food-orders',
     'analytics',
     'business-analytics',
     'pos-bills',
     'pos',
     'pos/new',
+    'pos/new-sale',
+    'pos-new-sale',
+    'pos/collection',
+    'pos-collection',
     'pos/bills',
+    'pos/all-bills',
+    'pos-all-bills',
     'pos/food',
+    'pos-food',
     'pos/cart',
+    'pos-cart',
     'pos/checkout',
+    'pos-checkout',
     'pos/financials',
+    'pos-financials',
     'pos/financials/food-revenue',
+    'pos-financials-food',
     'pos/financials/setup-revenue',
+    'pos-financials-setup',
     'pos/financials/exports',
-    'history/food-orders',
+    'pos-financials-exports',
     'tools',
     'more',
     'profile',
     'profile/edit',
+    'profile-edit',
     'account',
+    'account/edit',
     'settings',
     'settings/food-menu',
     'food-menu',
     'settings/hardware',
     'settings/printer',
+    'hardware',
     'settings/notifications',
     'settings/preferences',
     'settings/security',
     'settings/payments',
     'settings/payments/add-card',
     'settings/add-card',
+    'settings/digital-wallet',
+    'digital-wallet',
     'settings/setups',
     'settings/devices',
     'settings/help',
     'settings/about',
-    'hardware',
   ];
 
   if (validSections.includes(clean)) {
@@ -235,9 +272,16 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
   const [helpOpen, setHelpOpen] = useState(false);
+  const [takeoverConflict, setTakeoverConflict] = useState<DeviceTakeoverConflict | null>(null);
+  const [takeoverBusy, setTakeoverBusy] = useState(false);
+  const [takeoverError, setTakeoverError] = useState<string | null>(null);
+  const [verifiedRole, setVerifiedRole] = useState<VerifiedAccountRole | null>(null);
 
   // Track whether we've already saved the intended path this session
   const didSaveIntendedPath = useRef(false);
+  const takeoverPendingRef = useRef(false);
+  const lastVerifiedTokenRef = useRef<string | null>(null);
+  const pendingReauthMessageRef = useRef<string | null>(null);
 
   // Track URL changes to respond to navigation to/from /display
   useEffect(() => {
@@ -252,13 +296,11 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   }, []);
 
   /**
-   * Core Firebase auth listener.
+   * Core Firebase auth listener (`onIdTokenChanged`).
    *
    * Waits for `firebaseAuthPersistenceReady` before subscribing so that the
-   * IndexedDB-persisted session is fully hydrated first.
-   *
-   * Uses `onAuthStateChanged` which guarantees one initial callback with the
-   * correct User | null — never trusts `firebaseAuth.currentUser` before this.
+   * IndexedDB-persisted session is fully hydrated first, and re-runs
+   * verification whenever ID tokens or custom claims refresh.
    */
   useEffect(() => {
     if (isDisplayRoute) return;
@@ -266,86 +308,223 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
 
-    const handleUserChange = async (user: User | null) => {
-      if (disposed) return;
-
-      if (!user) {
-        // Firebase confirmed: no authenticated session
-        resetSocket();
-        if (!disposed) {
-          setAuthState('unauthenticated');
+    const initAuthGate = async () => {
+      if (import.meta.env.DEV) {
+        const { getActiveDevAuthFixture } = await import('../../services/devAuthFixture.ts');
+        if (disposed) return;
+        const fixture = getActiveDevAuthFixture();
+        if (fixture) {
+          if (fixture.unknownUid || !fixture.role) {
+            lastVerifiedTokenRef.current = null;
+            resetSocket();
+            setVerifiedRole(null);
+            setAuthState('unauthenticated');
+            setAuthStep('login');
+            setAuthError('This account is not approved for dashboard access.');
+            return;
+          }
+          setVerifiedRole(fixture.role);
+          if (fixture.deviceConflict) {
+            takeoverPendingRef.current = true;
+            setTakeoverConflict(fixture.deviceConflict);
+            setTakeoverError(null);
+            setAuthState('unauthenticated');
+            return;
+          }
+          takeoverPendingRef.current = false;
+          setTakeoverConflict(null);
+          setAuthState('authenticated');
           setAuthError(null);
+          return;
         }
-        return;
       }
 
-      // Firebase confirmed a signed-in user — verify non-anonymous identity & technical Postgres role claim
-      try {
-        if (user.isAnonymous || !user.uid) {
+      const handleUserChange = async (user: User | null) => {
+        if (disposed) return;
+
+        if (!user) {
+          // Firebase confirmed: no authenticated session
+          lastVerifiedTokenRef.current = null;
           resetSocket();
-          setAuthState('unauthenticated');
-          setAuthError('Anonymous sessions cannot access the RD Game Zone dashboard. Sign in with a Firebase account.');
+          if (!disposed) {
+            setVerifiedRole(null);
+            setAuthState('unauthenticated');
+            setAuthError(pendingReauthMessageRef.current);
+          }
           return;
         }
 
-        const tokenResult = await user.getIdTokenResult();
-        if (disposed) return;
+        // Firebase confirmed a signed-in user — verify non-anonymous identity & technical Postgres role claim
+        try {
+          if (user.isAnonymous || !user.uid) {
+            resetSocket();
+            await signOutFromFirebase().catch(() => undefined);
+            setVerifiedRole(null);
+            setAuthState('unauthenticated');
+            setAuthError('Anonymous sessions cannot access the RD Game Zone dashboard. Sign in with a Firebase account.');
+            return;
+          }
 
-        if (!tokenResult || !hasAuthenticatedFirebaseClaim(tokenResult.claims)) {
+          const tokenResult = await user.getIdTokenResult();
+          if (disposed) return;
+
+          if (!tokenResult || !hasAuthenticatedFirebaseClaim(tokenResult.claims)) {
+            lastVerifiedTokenRef.current = null;
+            resetSocket();
+            clearDeviceSessionState();
+            await signOutFromFirebase().catch(() => undefined);
+            setVerifiedRole(null);
+            setAuthState('unauthenticated');
+            setAuthError(
+              'This Firebase account is missing the required Supabase authenticated token claim for RD Game Zone Dashboard.'
+            );
+            return;
+          }
+
+          const tokenKey = `${user.uid}:${tokenResult.token}`;
+          const alreadyVerifiedSameToken = lastVerifiedTokenRef.current === tokenKey;
+
+          // Verify allowlisted application role via `public.rd_get_current_firebase_role()`
+          const roleResult = await resolveVerifiedFirebaseAccountRole();
+          if (disposed) return;
+          if (!roleResult.allowed || !roleResult.role) {
+            lastVerifiedTokenRef.current = null;
+            resetSocket();
+            clearDeviceSessionState();
+            await signOutFromFirebase().catch(() => undefined);
+            setVerifiedRole(null);
+            setAuthState('unauthenticated');
+            setAuthStep('login');
+            setAuthError(roleResult.error || 'This account is not approved for dashboard access.');
+            return;
+          }
+
+          setVerifiedRole(roleResult.role);
+
+          if (takeoverPendingRef.current) {
+            return;
+          }
+
+          if (!alreadyVerifiedSameToken) {
+            const check = await checkOrClaimDeviceSession(tokenResult.token);
+            if (disposed) return;
+
+            if (check.status === 'UNAUTHORIZED') {
+              lastVerifiedTokenRef.current = null;
+              resetSocket();
+              clearDeviceSessionState();
+              await signOutFromFirebase().catch(() => undefined);
+              setVerifiedRole(null);
+              setAuthState('unauthenticated');
+              setAuthStep('login');
+              setAuthError(check.reason || 'This account is not authorized for dashboard access.');
+              return;
+            }
+
+            if (check.status === 'CONFLICT') {
+              lastVerifiedTokenRef.current = null;
+              resetSocket();
+              takeoverPendingRef.current = true;
+              setTakeoverConflict({
+                activeDeviceLabel: check.activeDeviceLabel,
+                lastActiveAtIso: check.lastActiveAtIso,
+              });
+              setTakeoverError(null);
+              setAuthState('unauthenticated');
+              return;
+            }
+            lastVerifiedTokenRef.current = tokenKey;
+          }
+
+          setTakeoverConflict(null);
+          setAuthState('authenticated');
+          setAuthError(null);
+        } catch (reason) {
+          if (disposed) return;
+          lastVerifiedTokenRef.current = null;
           resetSocket();
           setAuthState('unauthenticated');
           setAuthError(
-            'This Firebase account is missing the required Supabase authenticated token claim for RD Game Zone Dashboard.'
+            reason instanceof Error
+              ? reason.message
+              : 'Could not verify the secure dashboard session.'
           );
-          return;
         }
+      };
 
-        setAuthState('authenticated');
-        setAuthError(null);
-      } catch (reason) {
-        if (disposed) return;
-        resetSocket();
+      // If Firebase is not configured in this environment, resolve cleanly to the
+      // unauthenticated sign-in screen with an actionable setup notice.
+      if (!firebaseAuth) {
+        setAuthError('Cloud sign-in is not configured yet. Add VITE_FIREBASE_* and VITE_SUPABASE_* environment variables to enable staff login.');
         setAuthState('unauthenticated');
-        setAuthError(
-          reason instanceof Error
-            ? reason.message
-            : 'Could not verify the secure dashboard session.'
-        );
+        return;
       }
+
+      const activeFirebaseAuth = firebaseAuth;
+
+      // Hydrate Firebase persistence before subscribing to auth & ID token changes
+      await firebaseAuthPersistenceReady;
+      if (disposed) return;
+      unsubscribe = onIdTokenChanged(activeFirebaseAuth, (user) => {
+        void handleUserChange(user);
+      });
     };
 
-    // If Firebase is not configured in this environment, resolve cleanly to the
-    // unauthenticated sign-in screen with an actionable setup notice.
-    if (!firebaseAuth) {
-      setAuthError('Cloud sign-in is not configured yet. Add VITE_FIREBASE_* and VITE_SUPABASE_* environment variables to enable staff login.');
-      setAuthState('unauthenticated');
-      return;
-    }
-
-    const activeFirebaseAuth = firebaseAuth;
-
-    // Hydrate Firebase persistence before subscribing to auth changes
-    void firebaseAuthPersistenceReady
-      .then(() => {
-        if (disposed) return;
-        // onAuthStateChanged fires exactly once on init with the current auth
-        // state, then again on every future sign-in / sign-out event.
-        unsubscribe = onAuthStateChanged(activeFirebaseAuth, (user) => {
-          void handleUserChange(user);
-        });
-      })
-      .catch(() => {
-        if (!disposed) {
-          setAuthError('Secure browser session storage is unavailable on this device.');
-          setAuthState('unauthenticated');
-        }
-      });
+    void initAuthGate().catch(() => {
+      if (!disposed) {
+        setAuthError('Secure browser session storage is unavailable on this device.');
+        setAuthState('unauthenticated');
+      }
+    });
 
     return () => {
       disposed = true;
       unsubscribe?.();
     };
   }, [isDisplayRoute]);
+
+  // Periodically verify this device still owns the active session.
+  useEffect(() => {
+    if (isDisplayRoute || authState !== 'authenticated') return;
+    if (getStoredDeviceSessionVersion() === null) return;
+
+    let cancelled = false;
+    const checkActiveSession = async () => {
+      const token = await getFirebaseIdToken(false);
+      if (!token || cancelled) return;
+      const status = await verifyDeviceSessionHeartbeat(token);
+      if (cancelled || !status.superseded) return;
+
+      clearDeviceSessionState();
+      resetSocket();
+      await signOutFromFirebase().catch(() => undefined);
+      if (cancelled) return;
+      setAuthState('unauthenticated');
+      setAuthStep('login');
+      setAuthError(status.message || SESSION_SUPERSEDED_MESSAGE);
+    };
+
+    const intervalId = window.setInterval(() => {
+      void checkActiveSession();
+    }, 45_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void checkActiveSession();
+      }
+    };
+    const onFocus = () => {
+      void checkActiveSession();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isDisplayRoute, authState]);
 
   // Handle route transitions for unauthenticated / authenticated states
   useEffect(() => {
@@ -414,10 +593,48 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
       // Force-refresh token to ensure technical database claim is present
       const tokenResult = await getFirebaseIdTokenResult(true);
       if (!tokenResult || !hasAuthenticatedFirebaseClaim(tokenResult.claims)) {
+        await signOutFromFirebase().catch(() => undefined);
         throw new Error(
           'This account does not have dashboard access enabled. Contact your manager to verify staff permissions.',
         );
       }
+
+      // Verify allowlisted application role (`admin` | `staff`) from Supabase
+      const roleResult = await resolveVerifiedFirebaseAccountRole();
+      if (!roleResult.allowed || !roleResult.role) {
+        resetSocket();
+        clearDeviceSessionState();
+        await signOutFromFirebase().catch(() => undefined);
+        setVerifiedRole(null);
+        throw new Error(
+          roleResult.error || 'This account is not approved for RD Game Zone dashboard access.',
+        );
+      }
+      setVerifiedRole(roleResult.role);
+
+      const sessionCheck = await checkOrClaimDeviceSession(tokenResult.token);
+      if (sessionCheck.status === 'UNAUTHORIZED') {
+        lastVerifiedTokenRef.current = null;
+        resetSocket();
+        clearDeviceSessionState();
+        await signOutFromFirebase().catch(() => undefined);
+        setVerifiedRole(null);
+        throw new Error(sessionCheck.reason || 'This account is not approved for dashboard access.');
+      }
+      if (sessionCheck.status === 'CONFLICT') {
+        lastVerifiedTokenRef.current = null;
+        resetSocket();
+        takeoverPendingRef.current = true;
+        setTakeoverConflict({
+          activeDeviceLabel: sessionCheck.activeDeviceLabel,
+          lastActiveAtIso: sessionCheck.lastActiveAtIso,
+        });
+        setTakeoverError(null);
+        setAuthError(null);
+        setAuthState('unauthenticated');
+        return;
+      }
+      lastVerifiedTokenRef.current = `${user.uid}:${tokenResult.token}`;
 
       // Auth successful — redirect to originally intended path (or /dashboard)
       const destination = consumeIntendedPath();
@@ -428,6 +645,8 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
         // fallback — leave at current URL
       }
       resetSocket();
+      pendingReauthMessageRef.current = null;
+      setTakeoverConflict(null);
       setAuthState('authenticated');
       setAuthError(null);
     } catch (reason) {
@@ -436,6 +655,88 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
     } finally {
       setPassword('');
       setSubmitting(false);
+    }
+  };
+
+  const handleCancelTakeover = async () => {
+    setTakeoverBusy(true);
+    setTakeoverError(null);
+    try {
+      clearDeviceSessionState();
+      resetSocket();
+      await signOutFromFirebase().catch(() => undefined);
+    } finally {
+      takeoverPendingRef.current = false;
+      pendingReauthMessageRef.current = null;
+      setTakeoverConflict(null);
+      setTakeoverBusy(false);
+      setAuthState('unauthenticated');
+      setAuthStep('login');
+      setAuthError(null);
+    }
+  };
+
+  const handleConfirmTakeover = async () => {
+    setTakeoverBusy(true);
+    setTakeoverError(null);
+    try {
+      if (import.meta.env.DEV) {
+        const { getActiveDevAuthFixture, clearDevAuthFixtureConflict } = await import('../../services/devAuthFixture.ts');
+        const fixture = getActiveDevAuthFixture();
+        if (fixture) {
+          clearDevAuthFixtureConflict();
+          takeoverPendingRef.current = false;
+          setTakeoverConflict(null);
+          setAuthState('authenticated');
+          setAuthError(null);
+          return;
+        }
+      }
+      const token = await getFirebaseIdToken(true);
+      if (!token) {
+        setTakeoverError('Your sign-in session expired. Please sign in again.');
+        return;
+      }
+      const outcome = await takeoverDeviceSession(token);
+      if (outcome.status === 'ERROR') {
+        setTakeoverError(outcome.error);
+        return;
+      }
+
+      if (outcome.reauthRequired) {
+        // Refresh-token revocation invalidates pre-takeover tokens on all devices,
+        // including this one. Keep `rd_device_session_id` in localStorage so the
+        // fresh sign-in immediately claims `ACTIVE_SAME_DEVICE`.
+        const reauthMsg =
+          outcome.message
+          || 'Previous device signed out and tokens were revoked. Please sign in again on this device to complete the switch.';
+        pendingReauthMessageRef.current = reauthMsg;
+        lastVerifiedTokenRef.current = null;
+        resetSocket();
+        await signOutFromFirebase().catch(() => undefined);
+        takeoverPendingRef.current = false;
+        setTakeoverConflict(null);
+        setVerifiedRole(null);
+        setAuthState('unauthenticated');
+        setAuthStep('login');
+        setAuthError(reauthMsg);
+        return;
+      }
+
+      const destination = consumeIntendedPath();
+      const target = (destination && destination !== '/' && destination !== '/login') ? destination : '/dashboard';
+      try {
+        window.history.replaceState(null, '', target);
+      } catch {
+        // fallback
+      }
+      takeoverPendingRef.current = false;
+      setTakeoverConflict(null);
+      resetSocket();
+      setAuthState('authenticated');
+      setAuthError(null);
+    } finally {
+      setTakeoverBusy(false);
     }
   };
 
@@ -453,11 +754,11 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
       >
         <section className="rd-auth-prod-frame">
           <div className="rd-auth-prod-card" style={{ alignItems: 'center', textAlign: 'center', padding: '2.25rem 1.5rem' }}>
-            <div className="rd-auth-prod-logo" style={{ width: 52, height: 52, borderRadius: 18 }}>
-              <RdBrandIcon size={28} />
+            <div className="rd-auth-prod-logo" style={{ width: 52, height: 52, borderRadius: 14, background: 'transparent', overflow: 'hidden' }}>
+              <RdBrandIcon size={52} withOuterFrame={false} />
             </div>
             <div>
-              <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 900 }}>RD Time Dashboard</h1>
+              <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 900 }}>RD GAME ZONE</h1>
               <p style={{ margin: '0.35rem 0 0', fontSize: '0.88rem', color: 'var(--rd-ink-muted)' }}>
                 Checking your staff session…
               </p>
@@ -474,8 +775,38 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
     return <NotFoundView isAuthenticated={authState === 'authenticated'} />;
   }
 
+  // ─── Second-device active session confirmation ───────────────────────────
+  if (takeoverConflict) {
+    return (
+      <DeviceTakeoverConfirm
+        conflict={takeoverConflict}
+        busy={takeoverBusy}
+        error={takeoverError}
+        onCancel={() => {
+          void handleCancelTakeover();
+        }}
+        onContinueHere={() => {
+          void handleConfirmTakeover();
+        }}
+      />
+    );
+  }
+
   // ─── Authenticated: render the protected application ─────────────────────
-  if (authState === 'authenticated') return <>{children}</>;
+  if (authState === 'authenticated' && verifiedRole) {
+    return (
+      <StaffAuthRoleContext.Provider
+        value={{
+          role: verifiedRole,
+          isAdmin: verifiedRole === 'admin',
+          isStaff: verifiedRole === 'staff',
+          roleLabel: getVerifiedRoleLabel(verifiedRole),
+        }}
+      >
+        {children}
+      </StaffAuthRoleContext.Provider>
+    );
+  }
 
   const activeSlide = WELCOME_SLIDES[slideIndex] || WELCOME_SLIDES[0];
 
@@ -487,12 +818,12 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
           <div className="rd-auth-prod-card">
             <div className="rd-auth-prod-brand">
               <div className="rd-auth-prod-brand-left">
-                <div className="rd-auth-prod-logo">
-                  <RdBrandIcon size={22} />
+                <div className="rd-auth-prod-logo" style={{ background: 'transparent', overflow: 'hidden' }}>
+                  <RdBrandIcon size={40} withOuterFrame={false} />
                 </div>
                 <div>
                   <strong style={{ display: 'block', fontFamily: 'var(--rd-font-display)', fontSize: '1.02rem', color: 'var(--rd-ink)' }}>
-                    RD Time
+                    RD GAME ZONE
                   </strong>
                   <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--rd-ink-subtle)' }}>
                     Gaming Lounge Workspace
@@ -510,8 +841,9 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
 
             <div className="rd-auth-prod-emblem">
               <img
-                src="/assets/prototype/rd-welcome-emblem.png"
-                alt="RD Time 3D gaming emblem"
+                src="/assets/rd-game-zone-logo.svg"
+                alt="RD GAME ZONE logo"
+                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
               />
             </div>
 
@@ -590,11 +922,11 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
                 <span>Welcome</span>
               </button>
               <div className="rd-auth-prod-brand-left">
-                <div className="rd-auth-prod-logo" style={{ width: 34, height: 34, borderRadius: 11 }}>
-                  <RdBrandIcon size={18} />
+                <div className="rd-auth-prod-logo" style={{ width: 34, height: 34, borderRadius: 10, background: 'transparent', overflow: 'hidden' }}>
+                  <RdBrandIcon size={34} withOuterFrame={false} />
                 </div>
                 <strong style={{ fontFamily: 'var(--rd-font-display)', fontSize: '0.96rem', color: 'var(--rd-ink)' }}>
-                  RD Time
+                  RD GAME ZONE
                 </strong>
               </div>
             </div>

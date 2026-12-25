@@ -25,8 +25,39 @@ function createUnconfiguredSupabaseFallback(): SupabaseClient {
     hint: '',
   };
 
-  const makeQueryBuilder = () => {
-    const result = Promise.resolve({ data: null, error: unconfiguredError, count: null, status: 503, statusText: 'Service Unavailable' });
+  const makeQueryBuilder = (rpcName?: string, rpcParams?: unknown) => {
+    const result = (async () => {
+      if (import.meta.env.DEV && rpcName) {
+        const { getActiveDevAuthFixture } = await import('./devAuthFixture.ts');
+        if (getActiveDevAuthFixture()) {
+          try {
+            const response = await fetch(`/__rd_dev_rpc/${encodeURIComponent(rpcName)}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(rpcParams ?? {}),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok) {
+              const errObj =
+                payload && typeof payload === 'object'
+                  ? (payload as Record<string, unknown>)
+                  : { message: `DEV RPC failed (${response.status})` };
+              return { data: null, error: errObj, count: null, status: response.status, statusText: response.statusText };
+            }
+            return { data: payload, error: null, count: null, status: 200, statusText: 'OK' };
+          } catch (err) {
+            return {
+              data: null,
+              error: { message: err instanceof Error ? err.message : 'DEV RPC fetch failed', code: 'NETWORK_ERROR' },
+              count: null,
+              status: 503,
+              statusText: 'Service Unavailable',
+            };
+          }
+        }
+      }
+      return { data: null, error: unconfiguredError, count: null, status: 503, statusText: 'Service Unavailable' };
+    })();
     const builder: Record<string, unknown> = {
       then: result.then.bind(result),
       catch: result.catch.bind(result),
@@ -55,7 +86,7 @@ function createUnconfiguredSupabaseFallback(): SupabaseClient {
   };
 
   return {
-    rpc: () => makeQueryBuilder(),
+    rpc: (fnName: string, params?: unknown) => makeQueryBuilder(fnName, params),
     from: () => makeQueryBuilder(),
     channel: () => makeChannel(),
     removeChannel: async () => 'ok',

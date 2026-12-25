@@ -9,8 +9,8 @@ export interface RdEmblemFrameProps {
 
 export function RdEmblemFrame({
   size = 'lg',
-  src = '/assets/prototype/rd-welcome-emblem.png',
-  alt = '3D orange gaming controller and frosted glass timer clock',
+  src = '/assets/rd-game-zone-logo.svg',
+  alt = 'RD GAME ZONE logo',
 }: RdEmblemFrameProps) {
   const [imageFailed, setImageFailed] = useState(false);
 
@@ -30,7 +30,7 @@ export function RdEmblemFrame({
             <Gamepad2 size={size === 'lg' ? 42 : 22} />
             <Clock size={size === 'lg' ? 38 : 20} />
           </div>
-          {size === 'lg' && <span>RD Time</span>}
+          {size === 'lg' && <span>RD GAME ZONE</span>}
         </div>
       )}
     </div>

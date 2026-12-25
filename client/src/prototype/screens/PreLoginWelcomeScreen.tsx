@@ -57,7 +57,7 @@ export function PreLoginWelcomeScreen({
         <div className="rd-brand-capsule">
           <span className="rd-brand-capsule-mark" aria-hidden="true" />
           <RdTypography variant="label-sm" as="span">
-            RD Time Dashboard
+            RD GAME ZONE
           </RdTypography>
         </div>
       </header>
@@ -67,7 +67,7 @@ export function PreLoginWelcomeScreen({
         <div className="rd-welcome-illustration-wrap">
           <RdEmblemFrame
             size="lg"
-            alt="RD Time 3D orange gaming controller and frosted timer clock on warm pedestal"
+            alt="RD GAME ZONE logo"
           />
         </div>
 

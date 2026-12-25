@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
+import { acquireModalScrollLock } from '../utils/modalScrollLock.ts';
 
 /**
- * Keeps the page beneath a dashboard sheet completely still.  A single
+ * Keeps the page beneath a dashboard sheet completely still. A single
  * observer covers every existing Apple sheet as well as the mobile navigation
- * and station-detail overlays, so opening a confirmation cannot scroll the
- * live dashboard in the background on touch devices.
+ * and station-detail overlays, delegating to the shared ref-counted scroll lock
+ * controller so nested modals/sheets never conflict or unlock prematurely.
  */
 const OVERLAY_SELECTOR = [
   '.apple-sheet-backdrop',
@@ -17,65 +18,17 @@ const OVERLAY_SELECTOR = [
 
 export function useOverlayScrollLock(): void {
   useEffect(() => {
-    const body = document.body;
-    const root = document.documentElement;
-    let isLocked = false;
-    let restore: (() => void) | null = null;
-
-    const handleTouchMove = (e: TouchEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-      const scrollable = target.closest('.apple-sheet-body, .modal-body, .history-filter-drawer, .mobile-nav-more-sheet, .mobile-sheet-body, .cancel-booking-sheet, [data-scrollable="true"]');
-      if (scrollable) {
-        return;
-      }
-      if (e.cancelable) {
-        e.preventDefault();
-      }
-    };
-
-    const unlock = () => {
-      if (!isLocked || !restore) return;
-      const restoreStyles = restore;
-      isLocked = false;
-      restore = null;
-      window.removeEventListener('touchmove', handleTouchMove);
-      restoreStyles();
-    };
-
-    const lock = () => {
-      if (isLocked) return;
-      isLocked = true;
-
-      const previous = {
-        rootOverflow: root.style.overflow,
-        rootHeight: root.style.height,
-        bodyOverflow: body.style.overflow,
-        bodyHeight: body.style.height,
-        bodyPaddingRight: body.style.paddingRight,
-      };
-      const scrollbarWidth = Math.max(0, window.innerWidth - root.clientWidth);
-
-      root.style.overflow = 'hidden';
-      root.style.height = '100%';
-      body.style.overflow = 'hidden';
-      body.style.height = '100%';
-      if (scrollbarWidth > 0) body.style.paddingRight = `${scrollbarWidth}px`;
-
-      window.addEventListener('touchmove', handleTouchMove, { passive: false });
-
-      restore = () => {
-        root.style.overflow = previous.rootOverflow;
-        root.style.height = previous.rootHeight;
-        body.style.overflow = previous.bodyOverflow;
-        body.style.height = previous.bodyHeight;
-        body.style.paddingRight = previous.bodyPaddingRight;
-      };
-    };
+    let releaseLock: (() => void) | null = null;
 
     const updateLock = () => {
-      if (document.querySelector(OVERLAY_SELECTOR)) lock();
-      else unlock();
+      const hasOverlay = Boolean(document.querySelector(OVERLAY_SELECTOR));
+      if (hasOverlay && !releaseLock) {
+        releaseLock = acquireModalScrollLock();
+      } else if (!hasOverlay && releaseLock) {
+        const release = releaseLock;
+        releaseLock = null;
+        release();
+      }
     };
 
     let rAFId: number | null = null;
@@ -88,13 +41,17 @@ export function useOverlayScrollLock(): void {
     };
 
     const observer = new MutationObserver(scheduleUpdateLock);
-    observer.observe(body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true });
     updateLock();
 
     return () => {
       if (rAFId !== null) window.cancelAnimationFrame(rAFId);
       observer.disconnect();
-      unlock();
+      if (releaseLock) {
+        const release = releaseLock;
+        releaseLock = null;
+        release();
+      }
     };
   }, []);
 }

@@ -48,7 +48,7 @@ const SETTINGS_GROUP_ROUTES: FullAppRoute[] = [
   'settings-preferences',
   'settings-security',
   'settings-payments',
-  'settings-add-card',
+  'settings-digital-wallet',
   'settings-setups',
   'settings-devices',
   'settings-help',
@@ -102,6 +102,7 @@ export function Sidebar({
           matchViews: [
             'pos-bills',
             'pos-new-sale',
+            'pos-collection',
             'pos-all-bills',
             'pos-bill-detail',
             'pos-food',
@@ -146,11 +147,11 @@ export function Sidebar({
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
       <div className="sidebar-brand">
-        <div className="sidebar-brand-icon">
-          <RdBrandIcon size={24} />
+        <div className="sidebar-brand-icon" style={{ background: 'transparent', overflow: 'hidden' }}>
+          <RdBrandIcon size={40} withOuterFrame={false} />
         </div>
         <div className="sidebar-brand-text">
-          <span className="brand-title">RD Time</span>
+          <span className="brand-title">RD GAME ZONE</span>
           <span className="brand-subtitle">Lounge Operations</span>
         </div>
       </div>

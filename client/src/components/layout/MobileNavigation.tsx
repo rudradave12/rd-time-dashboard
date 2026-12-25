@@ -60,8 +60,10 @@ export function MobileNavigation({
               onClick={() => onSelectView(tab.id)}
               aria-current={isActive ? 'page' : undefined}
             >
-              <Icon size={19} strokeWidth={isActive ? 2.4 : 2} />
-              <span>{tab.label}</span>
+              <span className="mobile-nav-ico-wrap" aria-hidden="true">
+                <Icon size={20} strokeWidth={isActive ? 2.35 : 1.95} />
+              </span>
+              <span className="mobile-nav-label">{tab.label}</span>
               {badge > 0 ? (
                 <span className={`mobile-nav-badge-dot ${isDanger ? 'is-danger' : ''}`}>
                   {badge}
@@ -82,12 +84,14 @@ export function MobileNavigation({
           title={fab.label}
         >
           {fab.target === 'new-booking' ? (
-            <CalendarPlus size={22} strokeWidth={2.5} />
+            <CalendarPlus size={22} strokeWidth={2.4} />
           ) : (
-            <Plus size={24} strokeWidth={2.75} />
+            <Plus size={24} strokeWidth={2.6} />
           )}
         </button>
       )}
+
+      <div id="rd-mobile-nav-trailing-slot" className="mobile-nav-trailing-slot" />
     </div>
   );
 }

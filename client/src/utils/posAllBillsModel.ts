@@ -1,4 +1,10 @@
 import type { PosBill, PosBillSummary, PosPaymentMode } from '@rd-dashboard/shared';
+import {
+  formatPosGamingDurationCompact,
+  formatPosGamingPlayerLabel,
+  isQuantitySkuBillItem,
+  resolvePosBillItemDisplayLabel,
+} from './posGamingProducts.ts';
 
 export type PosBillStatusFilter = 'ALL' | 'PAID';
 
@@ -7,10 +13,12 @@ export interface PosAllBillsOverview {
   readonly paidCount: number;
   readonly fullCashCount: number;
   readonly fullUpiCount: number;
+  readonly fullWalletCount: number;
   readonly splitCount: number;
   readonly totalSalesInr: number;
   readonly totalCashInr: number;
   readonly totalUpiInr: number;
+  readonly totalWalletInr: number;
   readonly totalReceivedInr: number;
   readonly totalOutstandingInr: number;
   readonly cashSharePct: number;
@@ -112,6 +120,8 @@ export function formatPosBillCustomerDisplay(bill: Pick<PosBill, 'customerName'>
 export function formatPosPaymentModeLabel(mode: PosPaymentMode): string {
   if (mode === 'FULL_CASH') return 'Cash';
   if (mode === 'FULL_UPI') return 'UPI';
+  if (mode === 'FULL_WALLET') return 'Wallet';
+  if (mode === 'PARTIAL_WALLET') return 'Wallet + Split';
   return 'Split (Cash + UPI)';
 }
 
@@ -133,13 +143,22 @@ export function formatPosDurationMinutes(minutes: number): string {
 }
 
 export function getPosBillItemsBreakdown(bill: PosBill): PosBillItemsBreakdown {
-  const setupLineCount = bill.items.length;
+  const setupLineCount = bill.items.reduce(
+    (sum, item) => sum + Math.max(1, Math.trunc(item.quantity ?? 1)),
+    0,
+  );
   const foodItems = bill.foodItems ?? [];
   const foodQuantityCount = foodItems.reduce((sum, item) => sum + Math.max(1, item.quantity), 0);
   const totalItemCount = setupLineCount + foodQuantityCount;
 
   const setupSummary = bill.items
     .map((item) => {
+      if (isQuantitySkuBillItem(item)) {
+        const qty = Math.max(1, Math.trunc(item.quantity ?? 1));
+        const dur = formatPosGamingDurationCompact(item.durationMinutes ?? item.initialDurationMinutes);
+        const player = formatPosGamingPlayerLabel(item.playerCount);
+        return `${resolvePosBillItemDisplayLabel(item)} · ${dur} · ${player} ×${qty}`;
+      }
       const ext = item.extensionCount > 0 ? `+${item.extensionCount * 30}m` : '';
       return `${item.setupNameSnapshot} (${item.playerCount}P · ${item.initialHours}h${ext})`;
     })
@@ -167,10 +186,17 @@ export function getPosBillItemsBreakdown(bill: PosBill): PosBillItemsBreakdown {
  * Classifies a standalone POS bill's payment mode strictly once so Split Payment bills
  * are never double-counted into Cash or UPI bill counts.
  */
-export function classifyPosBillPaymentMode(bill: Pick<PosBill, 'paymentMode' | 'cashAmountInr' | 'upiAmountInr'>): PosPaymentMode {
+export function classifyPosBillPaymentMode(
+  bill: Pick<PosBill, 'paymentMode' | 'cashAmountInr' | 'upiAmountInr' | 'walletAmountInr'>,
+): PosPaymentMode {
+  const wallet = bill.walletAmountInr ?? 0;
+  if (bill.paymentMode === 'FULL_WALLET') return 'FULL_WALLET';
+  if (bill.paymentMode === 'PARTIAL_WALLET') return 'PARTIAL_WALLET';
   if (bill.paymentMode === 'PARTIAL_CASH_UPI') return 'PARTIAL_CASH_UPI';
   if (bill.paymentMode === 'FULL_CASH') return 'FULL_CASH';
   if (bill.paymentMode === 'FULL_UPI') return 'FULL_UPI';
+  if (wallet > 0 && bill.cashAmountInr === 0 && bill.upiAmountInr === 0) return 'FULL_WALLET';
+  if (wallet > 0) return 'PARTIAL_WALLET';
   if (bill.cashAmountInr > 0 && bill.upiAmountInr > 0) return 'PARTIAL_CASH_UPI';
   if (bill.cashAmountInr > 0) return 'FULL_CASH';
   return 'FULL_UPI';
@@ -183,33 +209,39 @@ export function computePosAllBillsOverview(
 ): PosAllBillsOverview {
   let fullCashCount = 0;
   let fullUpiCount = 0;
+  let fullWalletCount = 0;
   let splitCount = 0;
   let paidCount = 0;
   let sumSales = 0;
   let sumCash = 0;
   let sumUpi = 0;
+  let sumWallet = 0;
   let sumReceived = 0;
 
   for (const bill of bills) {
     const mode = classifyPosBillPaymentMode(bill);
     if (mode === 'FULL_CASH') fullCashCount += 1;
     else if (mode === 'FULL_UPI') fullUpiCount += 1;
+    else if (mode === 'FULL_WALLET') fullWalletCount += 1;
     else splitCount += 1;
 
     if (String(bill.paymentStatus ?? 'PAID').toUpperCase() === 'PAID') {
       paidCount += 1;
     }
 
+    const walletPortion = bill.walletAmountInr ?? 0;
     sumSales += bill.totalAmountInr;
     sumCash += bill.cashAmountInr;
     sumUpi += bill.upiAmountInr;
-    sumReceived += bill.totalReceivedInr ?? (bill.cashAmountInr + bill.upiAmountInr);
+    sumWallet += walletPortion;
+    sumReceived += bill.totalReceivedInr ?? (bill.cashAmountInr + bill.upiAmountInr + walletPortion);
   }
 
   const totalBills = useServerTotals && serverSummary ? serverSummary.totalBills : bills.length;
   const totalSalesInr = useServerTotals && serverSummary ? serverSummary.totalBilledInr : sumSales;
   const totalCashInr = useServerTotals && serverSummary ? serverSummary.totalCashInr : sumCash;
   const totalUpiInr = useServerTotals && serverSummary ? serverSummary.totalUpiInr : sumUpi;
+  const totalWalletInr = useServerTotals && serverSummary ? (serverSummary.totalWalletInr ?? sumWallet) : sumWallet;
   const totalReceivedInr = useServerTotals && serverSummary ? serverSummary.totalReceivedInr : sumReceived;
   const totalOutstandingInr = Math.max(0, totalSalesInr - totalReceivedInr);
 
@@ -223,10 +255,12 @@ export function computePosAllBillsOverview(
     paidCount: useServerTotals && serverSummary && bills.length === 0 ? serverSummary.totalBills : paidCount,
     fullCashCount,
     fullUpiCount,
+    fullWalletCount,
     splitCount,
     totalSalesInr,
     totalCashInr,
     totalUpiInr,
+    totalWalletInr,
     totalReceivedInr,
     totalOutstandingInr,
     cashSharePct,

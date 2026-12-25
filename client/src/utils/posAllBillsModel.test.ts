@@ -220,3 +220,33 @@ test('customer display, items breakdown, status filter, and downloadable receipt
   assert.match(html, /RD GAME ZONE - RD-00101/);
   assert.doesNotMatch(html, /REPRINT/);
 });
+
+test('computePosAllBillsOverview tracks FULL_WALLET and PARTIAL_WALLET totals cleanly', () => {
+  const walletBill = makePosBill({
+    id: 'b-wallet',
+    billNumber: 'RD-00104',
+    paymentMode: 'FULL_WALLET',
+    totalAmountInr: 400,
+    cashAmountInr: 0,
+    upiAmountInr: 0,
+    walletAmountInr: 400,
+    totalReceivedInr: 400,
+  });
+  const partialWalletBill = makePosBill({
+    id: 'b-wallet-split',
+    billNumber: 'RD-00105',
+    paymentMode: 'PARTIAL_WALLET',
+    totalAmountInr: 600,
+    cashAmountInr: 200,
+    upiAmountInr: 100,
+    walletAmountInr: 300,
+    totalReceivedInr: 600,
+  });
+  const overview = computePosAllBillsOverview([walletBill, partialWalletBill]);
+  assert.equal(overview.fullWalletCount, 1);
+  assert.equal(overview.splitCount, 1);
+  assert.equal(overview.totalWalletInr, 700);
+  assert.equal(overview.totalReceivedInr, 1000);
+  assert.equal(classifyPosBillPaymentMode(walletBill), 'FULL_WALLET');
+  assert.equal(formatPosPaymentModeLabel('PARTIAL_WALLET'), 'Wallet + Split');
+});

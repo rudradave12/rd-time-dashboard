@@ -13,4 +13,7 @@ export * from './types/history.js';
 
 export * from './types/conflict.js';
 
+export * from './types/wallet.js';
+
 export * from './utils/timeFormat.js';
+

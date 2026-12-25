@@ -3,6 +3,12 @@ import {
   toPrinterText,
   type PrinterTicketLine,
 } from '../services/printerService.ts';
+import {
+  formatPosGamingDurationLabel,
+  formatPosGamingPlayerLabel,
+  isQuantitySkuBillItem,
+  resolvePosBillItemDisplayLabel,
+} from './posGamingProducts.ts';
 
 const POS_LINE_WIDTH = 32;
 const POS_LARGE_LINE_WIDTH = 16;
@@ -30,6 +36,7 @@ export interface ReceiptPaymentSummary {
   readonly statusLabel: 'PAID (CONFIRMED)';
   readonly confirmedCashInr: number;
   readonly confirmedUpiInr: number;
+  readonly confirmedWalletInr: number;
   readonly confirmedTotalInr: number;
 }
 
@@ -166,20 +173,22 @@ function wrapPrinterLine(line: PrinterTicketLine): PrinterTicketLine[] {
 export function deriveReceiptPaymentSummary(bill: PosBill): ReceiptPaymentSummary {
   const confirmedCashInr = bill.cashAmountInr;
   const confirmedUpiInr = bill.upiAmountInr;
-  const confirmedTotalInr = bill.totalReceivedInr ?? (confirmedCashInr + confirmedUpiInr);
+  const confirmedWalletInr = Math.max(0, Math.round(bill.walletAmountInr ?? 0));
+  const confirmedTotalInr =
+    bill.totalReceivedInr ?? (confirmedCashInr + confirmedUpiInr + confirmedWalletInr);
 
-  const modeLabel =
-    confirmedCashInr > 0 && confirmedUpiInr > 0
-      ? 'CASH + UPI'
-      : confirmedCashInr > 0
-        ? 'CASH'
-        : 'UPI';
+  const parts: string[] = [];
+  if (confirmedWalletInr > 0) parts.push('WALLET');
+  if (confirmedCashInr > 0) parts.push('CASH');
+  if (confirmedUpiInr > 0) parts.push('UPI');
+  const modeLabel = parts.length > 0 ? parts.join(' + ') : 'UPI';
 
   return {
     modeLabel,
     statusLabel: 'PAID (CONFIRMED)',
     confirmedCashInr,
     confirmedUpiInr,
+    confirmedWalletInr,
     confirmedTotalInr,
   };
 }
@@ -222,12 +231,34 @@ export function formatPosBillHtml(
         <div class="row rcpt-kv"><span class="rcpt-k">Date/Time</span><span class="rcpt-v">${escapeHtml(billDateTime)}</span></div>
         ${customerName ? `<div class="row rcpt-kv"><span class="rcpt-k">Customer</span><strong class="rcpt-v">${escapeHtml(customerName)}</strong></div>` : ''}
         ${customerPhone ? `<div class="row rcpt-kv"><span class="rcpt-k">Mobile</span><span class="rcpt-v">${escapeHtml(customerPhone)}</span></div>` : ''}
+        ${bill.memberCode ? `<div class="row rcpt-kv"><span class="rcpt-k">Member ID</span><strong class="rcpt-v">${escapeHtml(bill.memberCode)}</strong></div>` : ''}
       </div>
       <div class="divider"></div>
 
     ${bill.items.length > 0 ? `
-      <div class="rcpt-sec-title bold">GAMING SETUPS</div>
-      ${bill.items.map((item) => `
+      <div class="rcpt-sec-title bold">GAMING PRODUCTS</div>
+      ${bill.items.map((item) => {
+        if (isQuantitySkuBillItem(item)) {
+          const qty = Math.max(1, Math.trunc(item.quantity ?? 1));
+          const durLabel = formatPosGamingDurationLabel(item.durationMinutes ?? item.initialDurationMinutes);
+          const playerLabel = formatPosGamingPlayerLabel(item.playerCount);
+          const unitPrice =
+            typeof item.unitPriceSnapshotInr === 'number' &&
+            Number.isInteger(item.unitPriceSnapshotInr) &&
+            item.unitPriceSnapshotInr >= 0
+              ? item.unitPriceSnapshotInr
+              : Math.round(item.lineTotalInr / qty);
+          return `
+        <div class="rcpt-item-block">
+          <div class="rcpt-line-name bold">${escapeHtml(resolvePosBillItemDisplayLabel(item))} &middot; ${escapeHtml(durLabel)} &middot; ${escapeHtml(playerLabel)}</div>
+          <div class="row rcpt-line-pricing rcpt-line-total-row">
+            <span class="rcpt-line-qty">${qty} &times; &#8377;${unitPrice}</span>
+            <strong class="rcpt-line-amt">&#8377;${item.lineTotalInr}</strong>
+          </div>
+        </div>
+      `;
+        }
+        return `
         <div class="rcpt-item-block">
           <div class="rcpt-line-name bold">${escapeHtml(item.setupNameSnapshot)} (${escapeHtml(item.categoryLabelSnapshot)}) &middot; ${item.playerCount}P</div>
           <div class="row rcpt-line-pricing">
@@ -244,7 +275,8 @@ export function formatPosBillHtml(
             <strong class="rcpt-line-amt">&#8377;${item.lineTotalInr}</strong>
           </div>
         </div>
-      `).join('')}
+      `;
+      }).join('')}
       ${foodItems.length > 0 ? '<div class="divider"></div>' : ''}
     ` : ''}
 
@@ -280,6 +312,7 @@ export function formatPosBillHtml(
       <div class="rcpt-section rcpt-payment">
         <div class="rcpt-sec-title bold">PAYMENT SUMMARY</div>
         <div class="row rcpt-kv"><span class="rcpt-k">Method</span><strong class="rcpt-v">${escapeHtml(payment.modeLabel)}</strong></div>
+        ${payment.confirmedWalletInr > 0 ? `<div class="row rcpt-kv"><span class="rcpt-k">Wallet Debited</span><strong class="rcpt-v">&#8377;${payment.confirmedWalletInr}</strong></div>` : ''}
         <div class="row rcpt-kv"><span class="rcpt-k">Cash Received</span><strong class="rcpt-v">&#8377;${payment.confirmedCashInr}</strong></div>
         <div class="row rcpt-kv"><span class="rcpt-k">UPI Received</span><strong class="rcpt-v">&#8377;${payment.confirmedUpiInr}</strong></div>
         <div class="row rcpt-kv bold"><span class="rcpt-k">Total Received</span><strong class="rcpt-v">&#8377;${payment.confirmedTotalInr}</strong></div>
@@ -326,29 +359,52 @@ export function formatPosBillEscPos(
   if (customerPhone) {
     rawLines.push({ text: `Mobile: ${customerPhone}` });
   }
+  if (bill.memberCode) {
+    rawLines.push({ text: `Member ID: ${bill.memberCode}`, bold: true });
+  }
 
   if (bill.items.length > 0) {
     rawLines.push({ text: POS_DIVIDER });
-    rawLines.push({ text: 'GAMING SETUPS', bold: true });
+    rawLines.push({ text: 'GAMING PRODUCTS', bold: true });
 
     for (const item of bill.items) {
-      // Full setup name + category wraps naturally without slicing/truncation
-      rawLines.push({
-        text: `${item.setupNameSnapshot} (${item.categoryLabelSnapshot}) - ${item.playerCount}P`,
-        bold: true,
-      });
-      rawLines.push({
-        text: asciiRow(itemBaseLineText(item), `Rs.${item.initialAmountInr}`),
-      });
-      if (item.extensionCount > 0) {
+      if (isQuantitySkuBillItem(item)) {
+        const qty = Math.max(1, Math.trunc(item.quantity ?? 1));
+        const durLabel = formatPosGamingDurationLabel(item.durationMinutes ?? item.initialDurationMinutes);
+        const playerLabel = formatPosGamingPlayerLabel(item.playerCount);
+        const unitPrice =
+          typeof item.unitPriceSnapshotInr === 'number' &&
+          Number.isInteger(item.unitPriceSnapshotInr) &&
+          item.unitPriceSnapshotInr >= 0
+            ? item.unitPriceSnapshotInr
+            : Math.round(item.lineTotalInr / qty);
         rawLines.push({
-          text: asciiRow(itemExtensionLineText(item), `Rs.${item.extensionAmountInr}`),
+          text: `${resolvePosBillItemDisplayLabel(item)} - ${durLabel} - ${playerLabel}`,
+          bold: true,
+        });
+        rawLines.push({
+          text: asciiRow(`${qty} x Rs.${unitPrice}`, `Rs.${item.lineTotalInr}`),
+          bold: true,
+        });
+      } else {
+        // Full setup name + category wraps naturally without slicing/truncation
+        rawLines.push({
+          text: `${item.setupNameSnapshot} (${item.categoryLabelSnapshot}) - ${item.playerCount}P`,
+          bold: true,
+        });
+        rawLines.push({
+          text: asciiRow(itemBaseLineText(item), `Rs.${item.initialAmountInr}`),
+        });
+        if (item.extensionCount > 0) {
+          rawLines.push({
+            text: asciiRow(itemExtensionLineText(item), `Rs.${item.extensionAmountInr}`),
+          });
+        }
+        rawLines.push({
+          text: asciiRow(`Total (${formatDurationMinutes(item.totalDurationMinutes)})`, `Rs.${item.lineTotalInr}`),
+          bold: true,
         });
       }
-      rawLines.push({
-        text: asciiRow(`Total (${formatDurationMinutes(item.totalDurationMinutes)})`, `Rs.${item.lineTotalInr}`),
-        bold: true,
-      });
     }
   }
 
@@ -391,6 +447,9 @@ export function formatPosBillEscPos(
     { text: POS_DOUBLE_DIVIDER },
     { text: 'PAYMENT SUMMARY', bold: true },
     { text: asciiRow('Method:', payment.modeLabel), bold: true },
+    ...(payment.confirmedWalletInr > 0
+      ? [{ text: asciiRow('Wallet Paid:', `Rs.${payment.confirmedWalletInr}`), bold: true }]
+      : []),
     { text: asciiRow('Cash Received:', `Rs.${payment.confirmedCashInr}`) },
     { text: asciiRow('UPI Received:', `Rs.${payment.confirmedUpiInr}`) },
     { text: asciiRow('Total Received:', `Rs.${payment.confirmedTotalInr}`), bold: true },
@@ -423,5 +482,170 @@ export function formatPosBillReceipt(
     isReprint,
     printedAtIso,
     printedAtDisplay: formatIstDateTime(printedAtIso),
+  };
+}
+
+export interface ProvisionalSessionSlipSetup {
+  readonly stationName: string;
+  readonly stationCode?: string;
+  readonly playerCount: number;
+  readonly durationMinutes: number;
+  readonly estimatedAmountInr: number | null;
+}
+
+export interface ProvisionalSessionSlipFoodItem {
+  readonly name: string;
+  readonly quantity: number;
+  readonly unitPriceInr: number;
+  readonly lineTotalInr: number;
+}
+
+export interface ProvisionalSessionSlipInput {
+  readonly customerName?: string | null;
+  readonly customerPhone?: string | null;
+  readonly memberCode?: string | null;
+  readonly tokenDisplay?: string | null;
+  readonly setups: readonly ProvisionalSessionSlipSetup[];
+  readonly preOrderItems: readonly ProvisionalSessionSlipFoodItem[];
+  readonly setupSubtotalInr: number;
+  readonly foodSubtotalInr: number;
+  readonly estimatedTotalInr: number;
+  readonly printedAtIso?: string;
+}
+
+/**
+ * Formats a provisional fixed-time session slip clearly labeled "SESSION SLIP — NOT FINAL BILL".
+ * Never marks payment as collected or prints a final bill number.
+ */
+export function formatProvisionalSessionSlip(
+  input: ProvisionalSessionSlipInput,
+): FormattedPosBillReceipt {
+  const printedAtIso = resolvePrintedAtIso(input.printedAtIso);
+  const printedAtDisplay = formatIstDateTime(printedAtIso);
+  const printedAtCompact = formatIstDateTimeCompact(printedAtIso);
+  const customerName = resolveEnteredCustomerName(input.customerName);
+  const customerPhone = resolveEnteredCustomerPhone(input.customerPhone);
+  const rawLines: PrinterTicketLine[] = [
+    { text: 'RD GAME ZONE', align: 'center', large: true },
+    { text: 'SESSION SLIP - NOT FINAL BILL', align: 'center', bold: true },
+    { text: POS_DIVIDER },
+    { text: `Printed: ${printedAtCompact}` },
+  ];
+
+  if (input.tokenDisplay) {
+    rawLines.push({ text: asciiRow('Session Token:', input.tokenDisplay), bold: true });
+  }
+  if (customerName) {
+    rawLines.push({ text: `Customer: ${customerName}`, bold: true });
+  }
+  if (customerPhone) {
+    rawLines.push({ text: `Mobile: ${customerPhone}` });
+  }
+  if (input.memberCode) {
+    rawLines.push({ text: `Member ID: ${input.memberCode}`, bold: true });
+  }
+
+  rawLines.push({ text: POS_DIVIDER }, { text: 'FIXED-TIME SETUPS', bold: true });
+  for (const s of input.setups) {
+    const label = s.stationCode ? `${s.stationName} (${s.stationCode})` : s.stationName;
+    rawLines.push({ text: label, bold: true });
+    rawLines.push({
+      text: asciiRow(
+        `${formatDurationMinutes(s.durationMinutes)} - ${s.playerCount}P`,
+        s.estimatedAmountInr !== null ? `Est Rs.${s.estimatedAmountInr}` : 'At checkout',
+      ),
+    });
+  }
+
+  if (input.preOrderItems.length > 0) {
+    rawLines.push({ text: POS_DIVIDER }, { text: 'PRE-ORDER ITEMS', bold: true });
+    for (const item of input.preOrderItems) {
+      rawLines.push({ text: `${item.name} [Pre-order]`, bold: true });
+      rawLines.push({
+        text: asciiRow(`${item.quantity} x Rs.${item.unitPriceInr}`, `Rs.${item.lineTotalInr}`),
+      });
+    }
+  }
+
+  rawLines.push({ text: POS_DIVIDER });
+  if (input.setups.length > 0 && input.preOrderItems.length > 0) {
+    rawLines.push({ text: asciiRow('Setup Est.', `Rs.${input.setupSubtotalInr}`) });
+    rawLines.push({ text: asciiRow('Pre-orders', `Rs.${input.foodSubtotalInr}`) });
+  }
+  rawLines.push(
+    { text: POS_DOUBLE_DIVIDER },
+    { text: asciiRow('ESTIMATED TOTAL', `Rs.${input.estimatedTotalInr}`), bold: true },
+    { text: POS_DOUBLE_DIVIDER },
+    { text: 'NO PAYMENT COLLECTED', align: 'center', bold: true },
+    { text: 'PROVISIONAL SLIP ONLY', align: 'center' },
+  );
+
+  const lines: PrinterTicketLine[] = [];
+  for (const entry of rawLines) {
+    lines.push(...wrapPrinterLine(entry));
+  }
+
+  const html = `
+    <div class="rcpt rcpt-58mm">
+      <div class="rcpt-brand center">
+        <div class="rcpt-brand-name bold">RD GAME ZONE</div>
+        <div class="rcpt-doc-type bold">SESSION SLIP &mdash; NOT FINAL BILL</div>
+      </div>
+      <div class="divider"></div>
+      <div class="rcpt-section rcpt-meta">
+        <div class="row rcpt-kv"><span class="rcpt-k">Printed</span><span class="rcpt-v">${escapeHtml(printedAtDisplay)}</span></div>
+        ${input.tokenDisplay ? `<div class="row rcpt-kv"><span class="rcpt-k">Token</span><strong class="rcpt-v">${escapeHtml(input.tokenDisplay)}</strong></div>` : ''}
+        ${customerName ? `<div class="row rcpt-kv"><span class="rcpt-k">Customer</span><strong class="rcpt-v">${escapeHtml(customerName)}</strong></div>` : ''}
+        ${customerPhone ? `<div class="row rcpt-kv"><span class="rcpt-k">Mobile</span><span class="rcpt-v">${escapeHtml(customerPhone)}</span></div>` : ''}
+        ${input.memberCode ? `<div class="row rcpt-kv"><span class="rcpt-k">Member ID</span><strong class="rcpt-v">${escapeHtml(input.memberCode)}</strong></div>` : ''}
+      </div>
+      <div class="divider"></div>
+      <div class="rcpt-sec-title bold">FIXED-TIME SETUPS</div>
+      ${input.setups.map((s) => `
+        <div class="rcpt-item-block">
+          <div class="rcpt-line-name bold">${escapeHtml(s.stationName)}${s.stationCode ? ` (${escapeHtml(s.stationCode)})` : ''}</div>
+          <div class="row rcpt-line-pricing rcpt-line-total-row">
+            <span class="rcpt-line-qty">${formatDurationMinutes(s.durationMinutes)} &middot; ${s.playerCount}P</span>
+            <strong class="rcpt-line-amt">${s.estimatedAmountInr !== null ? `Est &#8377;${s.estimatedAmountInr}` : 'At checkout'}</strong>
+          </div>
+        </div>
+      `).join('')}
+      ${input.preOrderItems.length > 0 ? `
+        <div class="divider"></div>
+        <div class="rcpt-sec-title bold">PRE-ORDER ITEMS</div>
+        ${input.preOrderItems.map((item) => `
+          <div class="rcpt-item-block">
+            <div class="rcpt-line-name bold">${escapeHtml(item.name)} [Pre-order]</div>
+            <div class="row rcpt-line-pricing rcpt-line-total-row">
+              <span class="rcpt-line-qty">${item.quantity} &times; &#8377;${item.unitPriceInr}</span>
+              <strong class="rcpt-line-amt">&#8377;${item.lineTotalInr}</strong>
+            </div>
+          </div>
+        `).join('')}
+      ` : ''}
+      <div class="divider"></div>
+      <div class="rcpt-section rcpt-totals">
+        ${input.setups.length > 0 && input.preOrderItems.length > 0 ? `
+          <div class="row rcpt-subtotal-row"><span>Setup Est.</span><strong class="rcpt-v">&#8377;${input.setupSubtotalInr}</strong></div>
+          <div class="row rcpt-subtotal-row"><span>Pre-orders</span><strong class="rcpt-v">&#8377;${input.foodSubtotalInr}</strong></div>
+        ` : ''}
+        <div class="double-divider"></div>
+        <div class="row rcpt-grand-total">
+          <span>EST. TOTAL</span>
+          <strong class="rcpt-v">&#8377;${input.estimatedTotalInr}</strong>
+        </div>
+      </div>
+      <div class="double-divider"></div>
+      <div class="rcpt-footer center bold">NO PAYMENT COLLECTED &middot; PROVISIONAL SLIP</div>
+    </div>
+  `;
+
+  return {
+    title: 'RD GAME ZONE - SESSION SLIP',
+    html,
+    lines,
+    isReprint: false,
+    printedAtIso,
+    printedAtDisplay,
   };
 }

@@ -9,6 +9,7 @@ import {
   config,
   getLocalIps,
   getServerProtocol,
+  getServerSecurityDiagnostics,
   getTlsOptions,
   validateAccessConfiguration,
   validateFirebaseAuthenticationConfiguration,
@@ -20,8 +21,15 @@ async function bootstrap() {
 
   validateAccessConfiguration();
   validateFirebaseAuthenticationConfiguration();
+  const securityDiagnostics = getServerSecurityDiagnostics();
   console.log('  RD DASHBOARD WEB APP — LOCAL-FIRST SERVER         ');
   console.log('====================================================');
+  console.log(
+    `[Security] firebaseAuth=${securityDiagnostics.firebaseAuthEnabled} persistentSessions=${securityDiagnostics.supabaseBackendConfigured} adminRevocation=${securityDiagnostics.firebaseAdminRevocationConfigured} walletSplitFlag=${securityDiagnostics.walletSplitOperatorEnabled}`,
+  );
+  for (const warning of securityDiagnostics.warnings) {
+    console.warn(`[Security Warning] ${warning}`);
+  }
 
   // 1. Initialize SQLite Database
   try {
@@ -61,7 +69,7 @@ async function bootstrap() {
     
     // 5. Automatic Midnight Session Termination & 5-Minute Auto-Start Worker
     const WORKER_INTERVAL_MS = 10000;
-    setInterval(() => {
+    const workerInterval = setInterval(() => {
       try {
         // Automatic session closure: strictly terminate sessions at 11:30 PM closing or 10-minute auto-end limit
         const autoEnded = autoEndMidnightSessionsInDb();
@@ -97,6 +105,22 @@ async function bootstrap() {
       }
     }, WORKER_INTERVAL_MS);
     console.log('[Background Worker] 11:30 PM closure, 10-minute auto-end, and 5-minute Advance Booking worker active.');
+
+    let shuttingDown = false;
+    const shutdown = (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`[Server] Received ${signal}, shutting down gracefully...`);
+      clearInterval(workerInterval);
+      server.close(() => {
+        console.log('[Server] HTTP/HTTPS listener closed.');
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(0), 5000).unref();
+    };
+
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
 
     console.log('====================================================\n');
   });

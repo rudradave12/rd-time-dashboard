@@ -2,11 +2,12 @@ import type { PosBill, PosFoodItem, PosSetup, PosSetupCategory } from '@rd-dashb
 import { getIstDateIsoFromMs } from './posAllBillsModel.ts';
 
 export type PosSidebarCategoryId =
+  | 'all'
   | PosSetupCategory
   | 'food_items'
   | 'milkshakes_beverages';
 
-export type PosSidebarCategoryKind = 'GAMING' | 'FOOD';
+export type PosSidebarCategoryKind = 'ALL' | 'GAMING' | 'FOOD';
 
 export interface PosSidebarCategoryDef {
   readonly id: PosSidebarCategoryId;
@@ -21,11 +22,31 @@ export interface PosSidebarCategorySummary extends PosSidebarCategoryDef {
   readonly selectedCount: number;
 }
 
+export interface PosAllGamingGroup {
+  readonly categoryId: PosSetupCategory;
+  readonly label: string;
+  readonly setups: readonly PosSetup[];
+}
+
+export interface PosAllCategorySections {
+  readonly gamingGroups: readonly PosAllGamingGroup[];
+  readonly totalGamingCount: number;
+  readonly foodItems: readonly PosFoodItem[];
+  readonly beverages: readonly PosFoodItem[];
+}
+
 /**
- * Locked 8 POS Categories (strictly no invented promotional or duplicate groups).
- * Order matches counter billing ergonomics: Consoles -> PCs -> Food Items -> Milkshakes & Beverages.
+ * Locked 9 POS Categories (strictly no invented promotional or duplicate groups).
+ * Order matches counter billing ergonomics:
+ * 1. All -> 2-7. Consoles & PCs -> 8. Food Items -> 9. Milkshakes & Beverages.
  */
 export const LOCKED_POS_CATEGORIES: readonly PosSidebarCategoryDef[] = [
+  {
+    id: 'all',
+    label: 'All',
+    shortLabel: 'All',
+    kind: 'ALL',
+  },
   {
     id: '32_ps4',
     label: '32-inch PS4',
@@ -82,7 +103,7 @@ export const LOCKED_POS_CATEGORIES: readonly PosSidebarCategoryDef[] = [
   },
 ] as const;
 
-export const DEFAULT_POS_SIDEBAR_CATEGORY: PosSidebarCategoryId = '32_ps4';
+export const DEFAULT_POS_SIDEBAR_CATEGORY: PosSidebarCategoryId = 'all';
 export const MIN_POS_INITIAL_HOURS = 1;
 export const MAX_POS_INITIAL_HOURS = 5;
 
@@ -203,6 +224,65 @@ export function getFoodItemsForPosCategory(
     });
 }
 
+/**
+ * Builds the grouped sections for the "All" category with zero duplicate setups or food items.
+ * Preserves physical station separation (e.g. 50-C in 50-inch PS4 vs 50-A/50-B in 50-inch PS5).
+ */
+export function buildPosAllCategorySections(
+  setups: readonly PosSetup[],
+  foodItems: readonly PosFoodItem[],
+  searchQuery: string = '',
+): PosAllCategorySections {
+  const q = searchQuery.trim().toLowerCase();
+  const seenSetupIds = new Set<string>();
+  const gamingGroups: PosAllGamingGroup[] = [];
+  let totalGamingCount = 0;
+
+  for (const def of LOCKED_POS_CATEGORIES) {
+    if (def.kind !== 'GAMING' || !def.setupCategory) continue;
+    const catSetups = getSetupsForPosCategory(setups, def.id).filter((setup) => {
+      if (seenSetupIds.has(setup.id)) return false;
+      if (
+        q &&
+        !`${setup.code} ${setup.name} ${setup.categoryLabel} ${def.label} ${setup.platform}`
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return false;
+      }
+      seenSetupIds.add(setup.id);
+      return true;
+    });
+    if (catSetups.length > 0) {
+      gamingGroups.push({
+        categoryId: def.setupCategory,
+        label: def.label,
+        setups: catSetups,
+      });
+      totalGamingCount += catSetups.length;
+    }
+  }
+
+  const filterFoodByQuery = (items: readonly PosFoodItem[]): PosFoodItem[] => {
+    if (!q) return [...items];
+    return items.filter((item) =>
+      `${item.name} ${item.description ?? ''} ${item.categoryName ?? ''} ${item.categoryLabel ?? ''}`
+        .toLowerCase()
+        .includes(q),
+    );
+  };
+
+  const regularFood = filterFoodByQuery(getFoodItemsForPosCategory(foodItems, 'food_items'));
+  const beverages = filterFoodByQuery(getFoodItemsForPosCategory(foodItems, 'milkshakes_beverages'));
+
+  return {
+    gamingGroups,
+    totalGamingCount,
+    foodItems: regularFood,
+    beverages,
+  };
+}
+
 export function buildPosSidebarCategories(
   setups: readonly PosSetup[],
   foodItems: readonly PosFoodItem[],
@@ -212,8 +292,24 @@ export function buildPosSidebarCategories(
   const activeFoods = foodItems.filter(
     (item) => item.isActive !== false && item.categoryIsActive !== false,
   );
+  const totalSelectedSetups = setups.reduce(
+    (sum, s) => sum + (selectedSetupIds.has(s.id) ? 1 : 0),
+    0,
+  );
+  const totalSelectedFoods = activeFoods.reduce(
+    (sum, item) => sum + Math.max(0, Math.trunc(selectedFoodQuantities[item.id] ?? 0)),
+    0,
+  );
 
   return LOCKED_POS_CATEGORIES.map((def) => {
+    if (def.kind === 'ALL') {
+      return {
+        ...def,
+        totalItemCount: setups.length + activeFoods.length,
+        selectedCount: totalSelectedSetups + totalSelectedFoods,
+      };
+    }
+
     if (def.kind === 'GAMING' && def.setupCategory) {
       const catSetups = setups.filter((s) => s.category === def.setupCategory);
       const selectedCount = catSetups.reduce(
@@ -223,6 +319,155 @@ export function buildPosSidebarCategories(
       return {
         ...def,
         totalItemCount: catSetups.length,
+        selectedCount,
+      };
+    }
+
+    const catFoods = activeFoods.filter((item) => classifyPosFoodBucket(item) === def.id);
+    const selectedCount = catFoods.reduce(
+      (sum, item) => sum + Math.max(0, Math.trunc(selectedFoodQuantities[item.id] ?? 0)),
+      0,
+    );
+    return {
+      ...def,
+      totalItemCount: catFoods.length,
+      selectedCount,
+    };
+  });
+}
+
+export interface GamingProductSkuSummaryLike {
+  readonly sku: string;
+  readonly category: PosSetupCategory;
+  readonly modelId?: string | null;
+  readonly modelLabel?: string | null;
+  readonly searchKeywords?: string;
+}
+
+export interface PosAllGamingModelSubgroup<T extends GamingProductSkuSummaryLike = GamingProductSkuSummaryLike> {
+  readonly modelId: string;
+  readonly label: string;
+  readonly products: readonly T[];
+}
+
+export interface PosAllGamingProductGroup<T extends GamingProductSkuSummaryLike = GamingProductSkuSummaryLike> {
+  readonly categoryId: PosSetupCategory;
+  readonly label: string;
+  readonly products: readonly T[];
+  readonly subgroups: readonly PosAllGamingModelSubgroup<T>[];
+}
+
+export interface PosAllProductCategorySections<T extends GamingProductSkuSummaryLike = GamingProductSkuSummaryLike> {
+  readonly gamingGroups: readonly PosAllGamingProductGroup<T>[];
+  readonly totalGamingCount: number;
+  readonly foodItems: readonly PosFoodItem[];
+  readonly beverages: readonly PosFoodItem[];
+}
+
+export function buildPosAllProductCategorySections<T extends GamingProductSkuSummaryLike>(
+  gamingProducts: readonly T[],
+  foodItems: readonly PosFoodItem[],
+  searchQuery: string = '',
+): PosAllProductCategorySections<T> {
+  const q = searchQuery.trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const gamingGroups: PosAllGamingProductGroup<T>[] = [];
+  let totalGamingCount = 0;
+
+  for (const def of LOCKED_POS_CATEGORIES) {
+    if (def.kind !== 'GAMING' || !def.setupCategory) continue;
+    const catProducts = gamingProducts.filter((product) => {
+      if (product.category !== def.setupCategory) return false;
+      if (tokens.length === 0) return true;
+      const haystack = `${product.searchKeywords ?? ''} ${product.modelLabel ?? ''} ${product.modelId ?? ''} ${def.label} ${product.sku}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+    if (catProducts.length > 0) {
+      const subgroupMap = new Map<string, { label: string; products: T[] }>();
+      for (const product of catProducts) {
+        if (!product.modelId || !product.modelLabel) continue;
+        const existing = subgroupMap.get(product.modelId);
+        if (existing) {
+          existing.products.push(product);
+        } else {
+          subgroupMap.set(product.modelId, {
+            label: product.modelLabel,
+            products: [product],
+          });
+        }
+      }
+      const subgroups: PosAllGamingModelSubgroup<T>[] = Array.from(subgroupMap.entries()).map(
+        ([modelId, entry]) => ({
+          modelId,
+          label: entry.label,
+          products: entry.products,
+        }),
+      );
+      gamingGroups.push({
+        categoryId: def.setupCategory,
+        label: def.label,
+        products: catProducts,
+        subgroups,
+      });
+      totalGamingCount += catProducts.length;
+    }
+  }
+
+  const filterFoodByQuery = (items: readonly PosFoodItem[]): PosFoodItem[] => {
+    if (tokens.length === 0) return [...items];
+    return items.filter((item) => {
+      const haystack = `${item.name} ${item.description ?? ''} ${item.categoryName ?? ''} ${item.categoryLabel ?? ''}`.toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    });
+  };
+
+  const regularFood = filterFoodByQuery(getFoodItemsForPosCategory(foodItems, 'food_items'));
+  const beverages = filterFoodByQuery(getFoodItemsForPosCategory(foodItems, 'milkshakes_beverages'));
+
+  return {
+    gamingGroups,
+    totalGamingCount,
+    foodItems: regularFood,
+    beverages,
+  };
+}
+
+export function buildPosSidebarCategoriesForProducts(
+  gamingProducts: readonly GamingProductSkuSummaryLike[],
+  foodItems: readonly PosFoodItem[],
+  selectedGamingQuantities: Readonly<Record<string, number>>,
+  selectedFoodQuantities: Readonly<Record<string, number>>,
+): PosSidebarCategorySummary[] {
+  const activeFoods = foodItems.filter(
+    (item) => item.isActive !== false && item.categoryIsActive !== false,
+  );
+  const totalSelectedGaming = gamingProducts.reduce(
+    (sum, p) => sum + Math.max(0, Math.trunc(selectedGamingQuantities[p.sku] ?? 0)),
+    0,
+  );
+  const totalSelectedFoods = activeFoods.reduce(
+    (sum, item) => sum + Math.max(0, Math.trunc(selectedFoodQuantities[item.id] ?? 0)),
+    0,
+  );
+
+  return LOCKED_POS_CATEGORIES.map((def) => {
+    if (def.kind === 'ALL') {
+      return {
+        ...def,
+        totalItemCount: gamingProducts.length + activeFoods.length,
+        selectedCount: totalSelectedGaming + totalSelectedFoods,
+      };
+    }
+
+    if (def.kind === 'GAMING' && def.setupCategory) {
+      const catProducts = gamingProducts.filter((p) => p.category === def.setupCategory);
+      const selectedCount = catProducts.reduce(
+        (sum, p) => sum + Math.max(0, Math.trunc(selectedGamingQuantities[p.sku] ?? 0)),
+        0,
+      );
+      return {
+        ...def,
+        totalItemCount: catProducts.length,
         selectedCount,
       };
     }

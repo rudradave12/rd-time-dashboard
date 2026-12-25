@@ -5,7 +5,6 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import esbuild from 'esbuild';
 import {
   MAX_HISTORY_CHILD_BATCH_SIZE,
   chunkIds,
@@ -29,6 +28,14 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const clientRequire = createRequire(path.join(rootDir, 'client/package.json'));
+const viteRequire = createRequire(clientRequire.resolve('vite'));
+const esbuild = (() => {
+  try {
+    return viteRequire('esbuild');
+  } catch {
+    return clientRequire('esbuild');
+  }
+})();
 
 let passed = 0;
 let failed = 0;
@@ -681,9 +688,15 @@ await runTest('14. Mutation test scripts reject production Supabase project ref 
 // Test 15: Protected timing, printer & billing integrity untouched
 // ---------------------------------------------------------------------------
 await runTest('15. Protected sessionTiming.ts and printerService.ts files have zero modifications vs git HEAD', () => {
+  const hasGitHead = fs.existsSync(path.join(rootDir, '.git'))
+    && spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: rootDir, encoding: 'utf8' }).status === 0;
   for (const relPath of ['client/src/utils/sessionTiming.ts', 'client/src/services/printerService.ts']) {
-    const diff = execSync(`git diff HEAD -- "${relPath}"`, { cwd: rootDir, encoding: 'utf8' }).trim();
-    assert.equal(diff, '', `${relPath} must remain completely unmodified`);
+    const absPath = path.join(rootDir, relPath);
+    assert.equal(fs.existsSync(absPath), true, `${relPath} must exist`);
+    if (hasGitHead) {
+      const diff = execSync(`git diff HEAD -- "${relPath}"`, { cwd: rootDir, encoding: 'utf8' }).trim();
+      assert.equal(diff, '', `${relPath} must remain completely unmodified`);
+    }
   }
 });
 

@@ -444,6 +444,11 @@ export const BookingDetailView: React.FC<BookingDetailViewProps> = ({
               <span className="rd-bk-detail-ref tabular-nums">
                 {targetBooking.tokenDisplay || targetBooking.id.slice(0, 8).toUpperCase()}
               </span>
+              {targetBooking.memberCode && (
+                <span className="rd-record-member-badge" data-testid="booking-detail-member-code">
+                  {targetBooking.memberCode}
+                </span>
+              )}
               <span className={`rd-bk-detail-status ${statusClass}`}>
                 {targetBooking.status === 'SCHEDULED'
                   ? 'Scheduled'
@@ -609,6 +614,16 @@ export const BookingDetailView: React.FC<BookingDetailViewProps> = ({
                 </dt>
                 <dd className="tabular-nums">{targetBooking.customerPhone || 'Not provided'}</dd>
               </div>
+              {targetBooking.memberCode && (
+                <div className="rd-bk-dl-row">
+                  <dt>
+                    <User size={14} /> Digital Wallet
+                  </dt>
+                  <dd>
+                    <span className="rd-record-member-badge">{targetBooking.memberCode}</span>
+                  </dd>
+                </div>
+              )}
               <div className="rd-bk-dl-row">
                 <dt>
                   <Clock size={14} /> Reserved Duration

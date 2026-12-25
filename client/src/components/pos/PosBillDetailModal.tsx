@@ -6,6 +6,11 @@ import { fetchPosBillDetails } from '../../services/posApi.ts';
 import { printerService } from '../../services/printerService.ts';
 import { formatPosBillReceipt } from '../../utils/posReceiptFormatter.ts';
 import { buildDownloadablePosReceiptDocument } from '../../utils/posAllBillsModel.ts';
+import {
+  formatPosBillGamingItemPricingMeta,
+  formatPosBillGamingItemTitle,
+  isQuantitySkuBillItem,
+} from '../../utils/posGamingProducts.ts';
 import { formatIstReportDate } from '../../utils/posReportExporter.ts';
 import { formatDurationHumanFriendly } from '../../utils/timeFormat.ts';
 
@@ -13,8 +18,8 @@ export interface PosBillDetailModalProps {
   readonly bill: PosBill | null;
   readonly isFreshCreation?: boolean;
   readonly onClose: () => void;
-  readonly onCorrectBill: (bill: PosBill) => void;
-  readonly onDeleteBill: (bill: PosBill) => void;
+  readonly onCorrectBill?: (bill: PosBill) => void;
+  readonly onDeleteBill?: (bill: PosBill) => void;
 }
 
 function formatDateTimeIst(iso: string | null | undefined): string {
@@ -244,23 +249,43 @@ export function PosBillDetailModal({
 
           {detailBill.items.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-              <span className="booking-field-label">Setup Line Pricing Snapshots</span>
-              {detailBill.items.map((item) => (
-                <div key={item.id} className="pos-breakdown-group">
-                  <div className="pos-breakdown-cat-row">
-                    <span>{item.setupNameSnapshot} · {item.categoryLabelSnapshot} ({item.playerCount}P)</span>
-                    <span style={{ fontFamily: 'var(--font-mono)' }}>₹{item.lineTotalInr}</span>
+              <span className="booking-field-label">
+                {detailBill.items.some(isQuantitySkuBillItem)
+                  ? 'Gaming Products Snapshots'
+                  : 'Setup Line Pricing Snapshots'}
+              </span>
+              {detailBill.items.map((item) => {
+                const isSku = isQuantitySkuBillItem(item);
+                return (
+                  <div key={item.id} className="pos-breakdown-group">
+                    <div className="pos-breakdown-cat-row">
+                      <span>
+                        {isSku
+                          ? formatPosBillGamingItemTitle(item)
+                          : `${item.setupNameSnapshot} · ${item.categoryLabelSnapshot} (${item.playerCount}P)`}
+                      </span>
+                      <span style={{ fontFamily: 'var(--font-mono)' }}>₹{item.lineTotalInr}</span>
+                    </div>
+                    <div className="pos-breakdown-item-sub">
+                      {isSku ? (
+                        <>
+                          <span>{formatPosBillGamingItemPricingMeta(item)}</span>
+                          <span>Qty: {item.quantity ?? 1}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            Base: {item.initialHours}h ({formatDurationHumanFriendly(item.initialDurationMinutes)}) @ ₹{item.hourlyRateSnapshotInr}/hr = ₹{item.initialAmountInr}
+                          </span>
+                          <span>
+                            Ext: {item.extensionCount}×30m (@ ₹{item.extensionRate30mSnapshotInr}/30m) = ₹{item.extensionAmountInr}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="pos-breakdown-item-sub">
-                    <span>
-                      Base: {item.initialHours}h ({formatDurationHumanFriendly(item.initialDurationMinutes)}) @ ₹{item.hourlyRateSnapshotInr}/hr = ₹{item.initialAmountInr}
-                    </span>
-                    <span>
-                      Ext: {item.extensionCount}×30m (@ ₹{item.extensionRate30mSnapshotInr}/30m) = ₹{item.extensionAmountInr}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -341,22 +366,26 @@ export function PosBillDetailModal({
 
           <div className="apple-sheet-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-secondary compact"
-                onClick={() => onCorrectBill(detailBill)}
-              >
-                <Edit3 size={14} />
-                <span>Correct Bill</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger compact"
-                onClick={() => onDeleteBill(detailBill)}
-              >
-                <Trash2 size={14} />
-                <span>Delete Permanently</span>
-              </button>
+              {onCorrectBill && (
+                <button
+                  type="button"
+                  className="btn btn-secondary compact"
+                  onClick={() => onCorrectBill(detailBill)}
+                >
+                  <Edit3 size={14} />
+                  <span>Correct Bill</span>
+                </button>
+              )}
+              {onDeleteBill && (
+                <button
+                  type="button"
+                  className="btn btn-danger compact"
+                  onClick={() => onDeleteBill(detailBill)}
+                >
+                  <Trash2 size={14} />
+                  <span>Delete Permanently</span>
+                </button>
+              )}
             </div>
 
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>

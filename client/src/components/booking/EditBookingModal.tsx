@@ -25,6 +25,7 @@ import {
   validateBookingFoodSelections,
   validateBookingPaymentInput,
 } from '../../utils/bookingEnhancements.ts';
+import { formatBookingDurationReadable } from '../../utils/bookingTimeEditorModel.ts';
 
 interface EditBookingModalProps {
   booking: BookingRecord | null;
@@ -324,6 +325,16 @@ export function EditBookingModal({
                 <div className="booking-field-group">
                   <label className="booking-field-label">DURATION</label>
                   <div className="duration-chips-grid">
+                    {!DURATION_OPTIONS.some((opt) => opt.minutes === durationMinutes) && (
+                      <button
+                        type="button"
+                        className="duration-chip selected"
+                        onClick={() => setDurationMinutes(durationMinutes)}
+                      >
+                        <Clock size={14} />
+                        <span>{formatBookingDurationReadable(durationMinutes)} (Prep Gap)</span>
+                      </button>
+                    )}
                     {DURATION_OPTIONS.map((opt) => (
                       <button
                         key={opt.minutes}

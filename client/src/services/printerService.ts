@@ -861,6 +861,57 @@ class PrinterService {
             .rcpt-empty-note { padding: 2px 0; }
             .rcpt-total { font-size: 13px; padding: 2px 0; }
             .rcpt-footer { margin-top: 4px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.3px; }
+            /* Theme 2: Clean Receipt */
+            .rcpt-theme-clean { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #24232B; }
+            .rcpt-clean-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; border-bottom: 1px solid #d4d0ce; padding-bottom: 6px; margin-bottom: 7px; }
+            .rcpt-clean-brand { font-size: 13px; font-weight: 800; letter-spacing: -0.2px; line-height: 1.15; }
+            .rcpt-clean-tagline { font-size: 8px; font-weight: 600; color: #58423A; letter-spacing: 0.6px; margin-top: 2px; }
+            .rcpt-clean-badge { font-family: 'Courier New', monospace; font-size: 8px; font-weight: 700; padding: 2px 5px; background: #F8EFE7; color: #24232B; border-radius: 3px; }
+            .rcpt-clean-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 6px; background: #F8EFE7; padding: 6px; border-radius: 4px; margin-bottom: 7px; font-size: 9px; }
+            .rcpt-clean-meta-span { grid-column: 1 / -1; border-top: 1px solid #e6ddd6; padding-top: 4px; }
+            .rcpt-clean-meta-label { font-size: 7.5px; text-transform: uppercase; color: #58423A; font-weight: 600; letter-spacing: 0.3px; }
+            .rcpt-clean-meta-strong { font-size: 10px; font-weight: 800; color: #24232B; }
+            .rcpt-clean-meta-val { font-size: 9.5px; font-weight: 600; color: #24232B; word-break: break-word; }
+            .rcpt-clean-meta-mono { font-family: 'Courier New', monospace; font-size: 9.5px; font-weight: 700; color: #24232B; font-variant-numeric: tabular-nums; }
+            .rcpt-clean-items { border-bottom: 1px solid #d4d0ce; padding-bottom: 6px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 3px; font-size: 9.5px; }
+            .rcpt-clean-item-row { display: flex; justify-content: space-between; gap: 6px; }
+            .rcpt-clean-amt { font-family: 'Courier New', monospace; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            .rcpt-clean-empty { color: #58423A; font-size: 9px; }
+            .rcpt-clean-totals { display: flex; flex-direction: column; gap: 3px; font-size: 9.5px; }
+            .rcpt-clean-sum-row { display: flex; justify-content: space-between; color: #58423A; }
+            .rcpt-clean-grand-pill { margin-top: 4px; padding: 5px 6px; border-radius: 4px; background: #F8EFE7; display: flex; justify-content: space-between; align-items: center; }
+            .rcpt-clean-grand-label { font-size: 9.5px; font-weight: 800; letter-spacing: 0.4px; }
+            .rcpt-clean-grand-val { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+            .rcpt-clean-footer { margin-top: 7px; text-align: center; font-size: 8.5px; color: #58423A; font-weight: 600; }
+            /* Theme 3: Compact Mini */
+            .rcpt-theme-compact { font-family: 'Courier New', monospace; font-size: 9.5px; line-height: 1.25; color: #24232B; }
+            .rcpt-mini-header { display: flex; align-items: center; justify-content: space-between; gap: 4px; border-bottom: 1px dashed #666; padding-bottom: 4px; margin-bottom: 4px; }
+            .rcpt-mini-brand { font-size: 11px; font-weight: 800; }
+            .rcpt-mini-tagline { font-size: 7.5px; opacity: 0.75; }
+            .rcpt-mini-badge { border: 1px solid #444; border-radius: 3px; padding: 1px 4px; font-size: 7.5px; font-weight: 700; }
+            .rcpt-mini-meta { display: flex; justify-content: space-between; gap: 4px; border-bottom: 1px dashed #666; padding-bottom: 4px; margin-bottom: 4px; font-weight: 700; }
+            .rcpt-mini-lines { display: flex; flex-direction: column; gap: 2px; border-bottom: 1px dashed #666; padding-bottom: 4px; margin-bottom: 4px; }
+            .rcpt-mini-row { display: flex; justify-content: space-between; gap: 6px; }
+            .rcpt-mini-item-summary { word-break: break-word; overflow-wrap: anywhere; }
+            .rcpt-mini-amt { white-space: nowrap; font-variant-numeric: tabular-nums; }
+            .rcpt-mini-total { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; padding-top: 2px; }
+            .rcpt-mini-total-amt { font-variant-numeric: tabular-nums; }
+            /* Theme 4: Modern Dark */
+            .rcpt-theme-modern { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #24232B; }
+            .rcpt-modern-hero { background: #18181E; color: #F8F7FA; text-align: center; padding: 8px 6px; border-radius: 4px 4px 0 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .rcpt-modern-brand { font-size: 12.5px; font-weight: 800; letter-spacing: 0.6px; }
+            .rcpt-modern-tagline { font-family: 'Courier New', monospace; font-size: 8px; color: #FFD5B6; letter-spacing: 0.6px; margin-top: 2px; }
+            .rcpt-modern-pill { display: inline-block; margin-top: 4px; padding: 2px 7px; border-radius: 999px; background: #23232C; color: #F8F7FA; font-family: 'Courier New', monospace; font-size: 8px; font-weight: 700; }
+            .rcpt-modern-body { padding: 7px 2px 2px; display: flex; flex-direction: column; gap: 6px; }
+            .rcpt-modern-section { display: flex; flex-direction: column; gap: 2.5px; border-bottom: 1px dashed #b9b2af; padding-bottom: 5px; font-size: 9.5px; }
+            .rcpt-modern-sums { display: flex; flex-direction: column; gap: 2.5px; font-size: 9.5px; }
+            .rcpt-modern-kv { display: flex; justify-content: space-between; gap: 6px; }
+            .rcpt-modern-mono { font-family: 'Courier New', monospace; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            .rcpt-modern-empty { font-size: 9px; color: #58423A; }
+            .rcpt-modern-total-bar { background: #18181E; color: #F8F7FA; border-radius: 4px; padding: 5px 7px; display: flex; justify-content: space-between; align-items: center; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            .rcpt-modern-total-label { font-size: 9.5px; font-weight: 800; letter-spacing: 0.5px; }
+            .rcpt-modern-total-amt { font-size: 13px; font-weight: 800; color: #FFAA65; font-variant-numeric: tabular-nums; }
+            .rcpt-modern-footer { text-align: center; font-family: 'Courier New', monospace; font-size: 8px; color: #58423A; padding-top: 2px; }
           </style>
         </head>
         <body>

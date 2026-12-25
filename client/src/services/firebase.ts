@@ -94,16 +94,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
+  const currentUser = firebaseAuth?.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: firebaseAuth?.currentUser?.uid,
-      email: firebaseAuth?.currentUser?.email ? '[redacted]' : null,
-      emailVerified: firebaseAuth?.currentUser?.emailVerified,
-      isAnonymous: firebaseAuth?.currentUser?.isAnonymous,
-      tenantId: firebaseAuth?.currentUser?.tenantId,
+      userId: currentUser?.uid ?? null,
+      email: currentUser?.email ? '[redacted]' : null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
       providerInfo:
-        firebaseAuth?.currentUser?.providerData?.map((provider) => ({
+        currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email ? '[redacted]' : null,
         })) || [],
@@ -125,6 +126,13 @@ export async function signInWithFirebaseEmailPassword(email: string, password: s
 }
 
 export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  if (import.meta.env.DEV) {
+    const { getActiveDevAuthFixture } = await import('./devAuthFixture.ts');
+    const fixture = getActiveDevAuthFixture();
+    if (fixture) {
+      return fixture.token || `dev-fixture-jwt-${fixture.uid}`;
+    }
+  }
   if (!firebaseAuth) return null;
   try {
     await firebaseAuthPersistenceReady;
@@ -139,6 +147,16 @@ export async function getFirebaseIdToken(forceRefresh = false): Promise<string |
 }
 
 export async function getFirebaseIdTokenResult(forceRefresh = false): Promise<IdTokenResult | null> {
+  if (import.meta.env.DEV) {
+    const { getActiveDevAuthFixture } = await import('./devAuthFixture.ts');
+    const fixture = getActiveDevAuthFixture();
+    if (fixture) {
+      return {
+        token: fixture.token || `dev-fixture-jwt-${fixture.uid}`,
+        claims: { sub: fixture.uid, role: 'authenticated' },
+      } as unknown as IdTokenResult;
+    }
+  }
   if (!firebaseAuth) return null;
   try {
     await firebaseAuthPersistenceReady;
@@ -150,6 +168,10 @@ export async function getFirebaseIdTokenResult(forceRefresh = false): Promise<Id
 }
 
 export async function signOutFromFirebase(): Promise<void> {
+  if (import.meta.env.DEV) {
+    const { clearDevAuthFixture } = await import('./devAuthFixture.ts');
+    clearDevAuthFixture();
+  }
   if (!firebaseAuth) return;
   await firebaseAuthPersistenceReady;
   await signOut(firebaseAuth);

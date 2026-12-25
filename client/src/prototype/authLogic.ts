@@ -19,7 +19,7 @@ export const WELCOME_SLIDES: readonly WelcomeSlide[] = [
   {
     id: 'overview',
     label: 'Slide 1: Overview',
-    title: 'Welcome to RD Time Dashboard',
+    title: 'Welcome to RD GAME ZONE',
     subtitle:
       'Run live station timers, manage bookings, and settle food & POS bills in one calm workspace.',
     highlightTag: 'All-in-One Lounge Control',

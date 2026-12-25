@@ -30,6 +30,7 @@ import { SOCKET_EVENTS } from '@rd-dashboard/shared';
 import {
   formatSessionBillReceipt,
   type FormattedSessionBillReceipt,
+  type SessionReceiptThemeId,
 } from '../utils/sessionReceiptFormatter.ts';
 import {
   parseGameChargeDraftInput,
@@ -886,10 +887,13 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
     };
   };
 
-  const attemptAutoPrintSessionBill = async (bill: SessionBill): Promise<SessionBillPrintOutcome> => {
+  const attemptAutoPrintSessionBill = async (
+    bill: SessionBill,
+    options: { theme?: SessionReceiptThemeId } = {},
+  ): Promise<SessionBillPrintOutcome> => {
     const existingAutoJob = bill.printJobs?.find((j) => j.jobType === 'AUTO_CLOSE');
     if (attemptedAutoPrints.has(bill.id) || existingAutoJob) {
-      const receipt = formatSessionBillReceipt(bill, { isReprint: false });
+      const receipt = formatSessionBillReceipt(bill, { isReprint: false, theme: options.theme });
       return {
         bill,
         printStatus: bill.printStatus,
@@ -910,7 +914,7 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
 
     const run = (async (): Promise<SessionBillPrintOutcome> => {
       attemptedAutoPrints.add(bill.id);
-      const receipt = formatSessionBillReceipt(bill, { isReprint: false });
+      const receipt = formatSessionBillReceipt(bill, { isReprint: false, theme: options.theme });
       const printer = resolvePrinter();
       const autoOutcome = await printer.attemptAutoPrintSessionBill(receipt.title, receipt.html, receipt.lines);
 
@@ -959,7 +963,7 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
 
   const manualPrintSessionBill = async (
     bill: SessionBill,
-    options: { isReprint?: boolean; printedAtIso?: string } = {},
+    options: { isReprint?: boolean; printedAtIso?: string; theme?: SessionReceiptThemeId } = {},
   ): Promise<SessionBillPrintOutcome> => {
     const existingPending = activeManualPrintRequests.get(bill.id);
     if (existingPending) {
@@ -971,6 +975,7 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
       const receipt = formatSessionBillReceipt(bill, {
         isReprint,
         printedAtIso: options.printedAtIso,
+        theme: options.theme,
       });
       const printer = resolvePrinter();
       const manualOutcome = await printer.printSessionBillManual(receipt.title, receipt.html, receipt.lines);
@@ -1138,11 +1143,13 @@ export const finalizeSessionBill = (input: FinalizeSessionBillInput) =>
   defaultSessionBillingApi.finalizeSessionBill(input);
 export const closeSessionPendingFoodPricing = (input: CloseSessionPendingFoodPricingInput) =>
   defaultSessionBillingApi.closeSessionPendingFoodPricing(input);
-export const attemptAutoPrintSessionBill = (bill: SessionBill) =>
-  defaultSessionBillingApi.attemptAutoPrintSessionBill(bill);
+export const attemptAutoPrintSessionBill = (
+  bill: SessionBill,
+  options?: { theme?: SessionReceiptThemeId },
+) => defaultSessionBillingApi.attemptAutoPrintSessionBill(bill, options);
 export const manualPrintSessionBill = (
   bill: SessionBill,
-  options?: { isReprint?: boolean; printedAtIso?: string },
+  options?: { isReprint?: boolean; printedAtIso?: string; theme?: SessionReceiptThemeId },
 ) => defaultSessionBillingApi.manualPrintSessionBill(bill, options);
 export const fetchSessionBill = (sessionId: string) => defaultSessionBillingApi.fetchSessionBill(sessionId);
 export const fetchSessionBillsBySessionIds = (sessionIds: readonly string[]) =>

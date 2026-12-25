@@ -15,9 +15,11 @@ import {
 } from '@rd-dashboard/database';
 import { getIO } from '../sockets/index.js';
 import { SOCKET_EVENTS, isShopClosed } from '@rd-dashboard/shared';
+import { requireRole } from '../middleware/auth.js';
 import { scheduleGoogleSheetsMirror } from '../services/googleSheetsSync.js';
 
 export const sessionsRouter = Router();
+sessionsRouter.use(requireRole(['admin', 'staff']));
 
 // GET active sessions
 sessionsRouter.get('/active', (_req: Request, res: Response) => {

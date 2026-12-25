@@ -68,6 +68,9 @@ export interface SessionFoodCatalogItem {
   readonly stockQuantity?: number | null;
 }
 
+export type SessionOrderKind = 'PRE_ORDER' | 'FOOD_ORDER' | 'POS';
+export type SessionOrderPaymentStatus = 'PAID' | 'UNPAID' | 'PARTIALLY_PAID';
+
 export interface SessionFoodOrder {
   readonly id: string;
   readonly sessionId: string;
@@ -79,6 +82,11 @@ export interface SessionFoodOrder {
   readonly itemTypeSnapshot: SessionFoodItemType;
   readonly quantity: number;
   readonly source: 'SESSION';
+  readonly orderKind?: SessionOrderKind;
+  readonly unitPriceInr?: number | null;
+  readonly lineTotalInr?: number | null;
+  readonly paymentStatus?: SessionOrderPaymentStatus;
+  readonly paidAmountInr?: number;
   readonly createdAt: string;
   readonly updatedAt: string;
 }

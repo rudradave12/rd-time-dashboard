@@ -44,10 +44,10 @@ test('formatTabularDuration outputs zero-padded HH:MM:SS', () => {
   assert.equal(formatTabularDuration(-12), '00:00:00');
 });
 
-test('Phase 0 inventory contains all 25 screens in mobile-first order and all 8 preserved contracts', () => {
-  assert.equal(PHASE_0_SCREEN_INVENTORY.length, 25);
+test('Phase 0 inventory contains all 24 screens in mobile-first order and all 8 preserved contracts', () => {
+  assert.equal(PHASE_0_SCREEN_INVENTORY.length, 24);
   assert.equal(PHASE_0_SCREEN_INVENTORY[0].name, 'Login & Pre-Login Welcome');
   assert.equal(PHASE_0_SCREEN_INVENTORY[1].name, 'Mobile Main Dashboard');
-  assert.equal(PHASE_0_SCREEN_INVENTORY[24].name, 'Operations Board & Conflict Mgmt');
+  assert.equal(PHASE_0_SCREEN_INVENTORY[23].name, 'Operations Board & Conflict Mgmt');
   assert.equal(PRESERVED_PRODUCTION_CONTRACTS.length, 8);
 });

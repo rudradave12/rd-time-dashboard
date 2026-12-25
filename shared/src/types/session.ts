@@ -34,10 +34,18 @@ export interface SessionPlayerChangeRecord {
 export interface SessionTransferRecord {
   id: string;
   sessionId: string;
+  sourceSessionId?: string | null;
+  targetSessionId?: string | null;
   fromStationId: string;
   fromStationName: string;
   toStationId: string;
   toStationName: string;
+  transferredPlayerCount?: number;
+  transferredPlayerSlots?: string[];
+  segmentElapsedSeconds?: number;
+  previousVersion?: number | null;
+  newVersion?: number | null;
+  actorUid?: string | null;
   reason: string;
   markSourceOutOfService?: boolean;
   transferredAt: string; // ISO 8601
@@ -54,6 +62,11 @@ export interface GameSession {
   platform: string;
   playerCount: number;
   initialPlayerCount: number;
+  assignedPlayerSlots?: string[];
+  originSessionId?: string | null;
+  parentSessionId?: string | null;
+  segmentStartTime?: string | null;
+  segmentPauseSeconds?: number;
   actualStartTime: string;
   startTime: string;
   endTime: string;
@@ -68,6 +81,8 @@ export interface GameSession {
   status: SessionStatus;
   customerName: string;
   customerPhone?: string;
+  memberId?: string | null;
+  memberCode?: string | null;
   startMethod?: 'MANUAL' | 'AUTO';
   bookingId?: string | null;
   groupId?: string | null;
@@ -104,13 +119,15 @@ export interface CreateSessionDTO {
   startTime?: string; // ISO 8601 - if omitted, server current timestamp is used
   customerName?: string;
   customerPhone?: string;
+  memberId?: string | null;
+  memberCode?: string | null;
   bookingId?: string;
   groupId?: string;
   overrideConflict?: boolean;
 }
 
 export interface ExtendSessionDTO {
-  addedMinutes: number; // 30, 60, 90
+  addedMinutes: number; // 5, 10, 30, 60, 90, 120, 150, 180
   overrideConflict?: boolean;
 }
 
@@ -123,4 +140,29 @@ export interface TransferSessionDTO {
   reason: string;
   markSourceOutOfService?: boolean;
   overrideConflict?: boolean;
+}
+
+export interface SessionTransferDestinationInput {
+  stationId: string;
+  playerCount: number;
+  playerSlots?: string[];
+}
+
+export interface TransferSessionGroupDTO {
+  sessionId: string;
+  destinations: SessionTransferDestinationInput[];
+  reason: string;
+  markSourceOutOfService?: boolean;
+  overrideConflict?: boolean;
+  expectedVersion?: number;
+  mutationId?: string;
+}
+
+export interface TransferSessionGroupResult {
+  session: GameSession;
+  updatedSessions: GameSession[];
+  createdSessions: GameSession[];
+  scenario: string;
+  transferIds: string[];
+  summaryText?: string;
 }

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { GameSession, getPublicSetupName } from '@rd-dashboard/shared';
 import { getSessionTiming } from '../../utils/sessionTiming.ts';
+import { getSegmentTimingSnapshot } from '../../utils/transferSplitEngine.ts';
 import { formatClockTime12, formatHHMMSS, formatMMSS } from '../../utils/timeFormat.js';
 import { computeTimerRingMetrics } from '../../utils/timerRing.ts';
 
@@ -44,6 +45,7 @@ export function IndividualRunningTimerModal({
   onOpenEnd,
 }: IndividualRunningTimerModalProps) {
   const timing = getSessionTiming(session, now);
+  const segmentTiming = getSegmentTimingSnapshot(session, now);
   const setupName = getPublicSetupName(session.stationId, session.stationName);
   const isOpenTimer = timing.isOpenTimer;
 
@@ -160,6 +162,11 @@ export function IndividualRunningTimerModal({
             <span style={{ fontSize: '0.74rem', color: 'rgba(255, 246, 238, 0.65)', marginTop: '0.2rem' }}>
               Elapsed {formatHHMMSS(timing.elapsedSeconds)}
             </span>
+            {segmentTiming.hasPriorTransferSegment && (
+              <span style={{ fontSize: '0.7rem', color: '#FFAA65', marginTop: '0.1rem' }}>
+                This Setup {formatHHMMSS(segmentTiming.segmentElapsedSeconds)}
+              </span>
+            )}
           </div>
         </div>
 

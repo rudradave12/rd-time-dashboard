@@ -5,8 +5,12 @@ import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { ActiveSessionCard } from '../session/ActiveSessionCard.tsx';
 import { ExtendModal } from '../session/ExtendModal.tsx';
 import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
-import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
-import { GameSession, type SessionBill } from '@rd-dashboard/shared';
+import { SessionCompletionToast } from '../session/SessionCompletionToast.tsx';
+import {
+  buildSessionCompletionToast,
+  type SessionCompletionToastPayload,
+} from '../../utils/sessionCompletionToast.ts';
+import type { GameSession } from '@rd-dashboard/shared';
 
 interface SessionsViewProps {
   onNavigate: (view: NavItem) => void;
@@ -17,10 +21,7 @@ export function SessionsView({ onNavigate, onOpenBooking }: SessionsViewProps) {
   const { sessions, now, refreshSessions } = useLiveSessions({ enableClockTick: true });
   const [selectedSessionForExtend, setSelectedSessionForExtend] = useState<GameSession | null>(null);
   const [selectedSessionForEnd, setSelectedSessionForEnd] = useState<GameSession | null>(null);
-  const [finalizedBillOutcome, setFinalizedBillOutcome] = useState<{
-    bill: SessionBill;
-    errorMessage?: string | null;
-  } | null>(null);
+  const [completionToast, setCompletionToast] = useState<SessionCompletionToastPayload | null>(null);
 
   return (
     <div className="card view-container">
@@ -78,17 +79,21 @@ export function SessionsView({ onNavigate, onOpenBooking }: SessionsViewProps) {
         now={now}
         onClose={() => setSelectedSessionForEnd(null)}
         onSuccess={refreshSessions}
-        onFinalizedBill={(outcome) => setFinalizedBillOutcome(outcome)}
+        onFinalizedBill={(outcome) => {
+          setCompletionToast(
+            buildSessionCompletionToast({
+              bill: outcome.bill,
+              printStatus: outcome.printStatus,
+              errorMessage: outcome.errorMessage,
+            }),
+          );
+          onNavigate('dashboard');
+        }}
       />
 
-      <SessionBillReceiptModal
-        bill={finalizedBillOutcome?.bill ?? null}
-        mode="POST_CLOSE"
-        initialNotice={finalizedBillOutcome?.errorMessage ?? null}
-        onClose={() => setFinalizedBillOutcome(null)}
-        onBillUpdated={(updated) =>
-          setFinalizedBillOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
-        }
+      <SessionCompletionToast
+        toast={completionToast}
+        onDismiss={() => setCompletionToast(null)}
       />
     </div>
   );

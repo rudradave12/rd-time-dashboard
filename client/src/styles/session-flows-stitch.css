@@ -1,0 +1,1813 @@
+/* ============================================================================
+   RD TIME — Stitch Session Extension, Bill Completion & Four Receipt Themes
+   Strictly scoped styles; zero global resets or app-shell overrides.
+   Tokens sourced verbatim from the 5 approved Stitch HTML screens.
+   ============================================================================ */
+
+@import url('https://fonts.googleapis.com/css2?family=Mulish:wght@700;800&family=Instrument+Sans:wght@500;600;700&family=Source+Code+Pro:wght@600;700&display=swap');
+
+.rd-stitch-ext-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9400;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: max(14px, env(safe-area-inset-top, 14px)) 14px max(16px, env(safe-area-inset-bottom, 16px));
+  background:
+    radial-gradient(110% 45% at 0% 0%, rgba(241, 107, 54, 0.24) 0%, rgba(255, 170, 101, 0.14) 40%, rgba(255, 246, 238, 0) 75%),
+    radial-gradient(95% 40% at 100% 12%, rgba(255, 170, 101, 0.26) 0%, rgba(255, 213, 182, 0.12) 48%, rgba(255, 246, 238, 0) 72%),
+    rgba(255, 246, 238, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-family: 'Instrument Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #24232B;
+  height: 100vh;
+  height: 100dvh;
+  box-sizing: border-box;
+}
+
+.rd-stitch-ext-backdrop *,
+.rd-stitch-ext-backdrop *::before,
+.rd-stitch-ext-backdrop *::after,
+.rd-stitch-bill-screen *,
+.rd-stitch-bill-screen *::before,
+.rd-stitch-bill-screen *::after {
+  box-sizing: border-box;
+}
+
+.rd-stitch-ext-container {
+  width: 100%;
+  max-width: 448px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: auto 0;
+}
+
+@media (min-width: 768px) {
+  .rd-stitch-ext-container {
+    max-width: 492px;
+  }
+}
+
+.rd-stitch-ext-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+
+.rd-stitch-ext-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.rd-stitch-ext-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: #F16B36;
+  color: #1C1B22;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Mulish', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(241, 107, 54, 0.25);
+  flex-shrink: 0;
+}
+
+.rd-stitch-ext-eyebrow {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #B84214;
+  line-height: 1.2;
+}
+
+.rd-stitch-ext-sub {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: #58423A;
+  line-height: 1.25;
+}
+
+.rd-stitch-token-pill {
+  display: inline-flex;
+  align-items: center;
+  font-family: 'Source Code Pro', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 1px solid #E0C0B5;
+  color: #24232B;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Dark Obsidian Squircle Outer Shell */
+.rd-stitch-obsidian-shell {
+  width: 100%;
+  background-color: #18181E;
+  background-image:
+    radial-gradient(90% 40% at 50% 0%, rgba(241, 107, 54, 0.18) 0%, transparent 70%),
+    linear-gradient(180deg, #1E1E26 0%, #141419 100%);
+  border-radius: 26px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid rgba(36, 35, 43, 0.45);
+  box-shadow:
+    0 24px 48px -12px rgba(24, 24, 30, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  max-height: calc(100dvh - 88px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Glossy Vibrant Orange Hero Card */
+.rd-stitch-hero-orange {
+  background:
+    radial-gradient(80% 70% at 50% 0%, rgba(255, 213, 182, 0.42) 0%, transparent 65%),
+    linear-gradient(155deg, #FF9A62 0%, #FFAA65 48%, #F16B36 100%);
+  border-radius: 20px;
+  padding: 16px 16px 38px;
+  color: #1C1B22;
+  position: relative;
+  flex-shrink: 0;
+  box-shadow:
+    0 14px 28px -8px rgba(241, 107, 54, 0.45),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.45);
+}
+
+.rd-stitch-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.rd-stitch-hero-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rd-stitch-hero-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: rgba(28, 27, 34, 0.14);
+  border: 1px solid rgba(28, 27, 34, 0.16);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #1C1B22;
+  flex-shrink: 0;
+}
+
+.rd-stitch-hero-station {
+  display: block;
+  font-family: 'Mulish', sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  color: #1C1B22;
+  line-height: 1.2;
+}
+
+.rd-stitch-hero-customer {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(28, 27, 34, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rd-stitch-hero-close {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: rgba(28, 27, 34, 0.14);
+  border: 1px solid rgba(28, 27, 34, 0.16);
+  color: #1C1B22;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease-out;
+}
+
+.rd-stitch-hero-close:hover {
+  background: rgba(28, 27, 34, 0.24);
+}
+
+.rd-stitch-hero-center {
+  text-align: center;
+}
+
+.rd-stitch-hero-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  color: #1C1B22;
+  margin-bottom: 8px;
+}
+
+.rd-stitch-hero-time {
+  font-family: 'Mulish', sans-serif;
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.5px;
+  color: #1C1B22;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rd-stitch-hero-subtitle {
+  margin: 5px 0 0;
+  font-family: 'Source Code Pro', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: rgba(28, 27, 34, 0.9);
+}
+
+/* Overlapping Duration Selector Pills (8 options: 5m to 3h in a 4x2 grid) */
+.rd-stitch-ext-pills-wrap {
+  margin-top: -32px;
+  padding: 0 4px;
+  position: relative;
+  z-index: 10;
+  flex-shrink: 0;
+}
+
+.rd-stitch-ext-pills-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rd-stitch-ext-pill {
+  appearance: none;
+  border-radius: 9999px;
+  min-height: 44px;
+  padding: 8px 6px;
+  font-family: 'Mulish', sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 140ms ease-out, background 140ms ease-out, box-shadow 140ms ease-out;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.1;
+}
+
+.rd-stitch-ext-pill.is-idle {
+  background: #23232C;
+  color: #F8F7FA;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 0 0 3px #18181E;
+}
+
+.rd-stitch-ext-pill.is-idle:hover:not(:disabled) {
+  background: #2E2E3A;
+}
+
+.rd-stitch-ext-pill.is-active {
+  background: #FFFFFF;
+  color: #24232B;
+  border: 1px solid #FFFFFF;
+  box-shadow:
+    0 8px 20px -4px rgba(241, 107, 54, 0.52),
+    0 0 0 3px #18181E;
+  transform: translateY(-2px);
+}
+
+.rd-stitch-ext-pill.is-conflict {
+  border-color: rgba(255, 170, 101, 0.65);
+}
+
+.rd-stitch-ext-pill:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.rd-stitch-ext-pill-sub {
+  display: block;
+  font-family: 'Source Code Pro', monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  opacity: 0.72;
+  margin-top: 2px;
+}
+
+/* Inset Glass Session Summary Card */
+.rd-stitch-inset-glass {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  padding: 13px 14px;
+  color: #F8F7FA;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+
+.rd-stitch-inset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rd-stitch-inset-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(230, 228, 236, 0.78);
+}
+
+.rd-stitch-inset-mode {
+  font-size: 11px;
+  font-weight: 700;
+  color: #FFAA65;
+}
+
+.rd-stitch-inset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rd-stitch-inset-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rd-stitch-clock-circle {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: #23232C;
+  border: 1px solid rgba(230, 228, 236, 0.16);
+  color: #FFD5B6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rd-stitch-inset-main {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: #F8F7FA;
+  line-height: 1.25;
+}
+
+.rd-stitch-inset-meta {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(230, 228, 236, 0.78);
+  line-height: 1.3;
+}
+
+.rd-stitch-inset-rem {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: #FFAA65;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rd-stitch-ext-progress {
+  width: 100%;
+  height: 8px;
+  min-height: 8px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: #23232C;
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+}
+
+.rd-stitch-ext-bar-elapsed {
+  height: 100%;
+  background: rgba(230, 228, 236, 0.42);
+  border-radius: 9999px 0 0 9999px;
+  transition: width 180ms ease-out;
+}
+
+.rd-stitch-ext-bar-added {
+  height: 100%;
+  background: linear-gradient(90deg, #F16B36 0%, #FFAA65 100%);
+  box-shadow: 0 0 12px rgba(241, 107, 54, 0.55);
+  border-radius: 0 9999px 9999px 0;
+  transition: width 180ms ease-out;
+}
+
+.rd-stitch-ext-alert {
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: rgba(255, 170, 101, 0.14);
+  border: 1px solid rgba(255, 170, 101, 0.42);
+  color: #FFD5B6;
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  font-size: 12px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.rd-stitch-ext-alert.is-danger {
+  background: rgba(186, 26, 26, 0.22);
+  border-color: rgba(255, 137, 125, 0.48);
+  color: #FFDAD6;
+}
+
+.rd-stitch-ext-alert strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.rd-stitch-ext-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.rd-stitch-ext-cancel {
+  appearance: none;
+  min-height: 46px;
+  padding: 0 20px;
+  border-radius: 9999px;
+  background: #23232C;
+  border: 1px solid rgba(230, 228, 236, 0.18);
+  color: #F8F7FA;
+  font-family: 'Instrument Sans', sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease-out;
+}
+
+.rd-stitch-ext-cancel:hover:not(:disabled) {
+  background: #2E2E3A;
+}
+
+.rd-stitch-ext-confirm {
+  appearance: none;
+  flex: 1;
+  min-height: 46px;
+  padding: 0 18px;
+  border-radius: 9999px;
+  background: #F16B36;
+  border: none;
+  color: #1C1B22;
+  font-family: 'Instrument Sans', sans-serif;
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: 0 4px 14px rgba(241, 107, 54, 0.35);
+  transition: background 120ms ease-out, opacity 120ms ease-out;
+  white-space: nowrap;
+}
+
+.rd-stitch-ext-confirm:hover:not(:disabled) {
+  background: #FFAA65;
+}
+
+.rd-stitch-ext-confirm:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* ============================================================================
+   DEDICATED FULL-SCREEN SESSION BILLING & COMPLETION (Screen 2)
+   ============================================================================ */
+
+.rd-stitch-bill-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 9450;
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background:
+    radial-gradient(110% 45% at 0% 0%, rgba(241, 107, 54, 0.20) 0%, rgba(255, 170, 101, 0.12) 42%, rgba(255, 246, 238, 0) 75%),
+    radial-gradient(95% 40% at 100% 15%, rgba(255, 170, 101, 0.24) 0%, rgba(255, 213, 182, 0.10) 48%, rgba(255, 246, 238, 0) 72%),
+    #FFF6EE;
+  font-family: 'Instrument Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #24232B;
+}
+
+.rd-stitch-bill-header {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 20;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(224, 192, 181, 0.65);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  padding-top: max(10px, env(safe-area-inset-top, 10px));
+}
+
+.rd-stitch-bill-header-inner,
+.rd-stitch-bill-main-inner,
+.rd-stitch-bill-footer-inner {
+  width: 100%;
+  max-width: 672px;
+  margin: 0 auto;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.rd-stitch-bill-header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+  padding-bottom: 12px;
+}
+
+.rd-stitch-bill-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rd-stitch-bill-back-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 1px solid #E0C0B5;
+  color: #24232B;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease-out;
+}
+
+.rd-stitch-bill-back-btn:hover:not(:disabled) {
+  background: #FFEDE8;
+}
+
+.rd-stitch-bill-eyebrow {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #B84214;
+  line-height: 1.2;
+}
+
+.rd-stitch-bill-title {
+  margin: 0;
+  font-family: 'Mulish', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  color: #24232B;
+  line-height: 1.2;
+}
+
+.rd-stitch-bill-token {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  background: #FFEDE8;
+  border: 1px solid rgba(241, 107, 54, 0.28);
+  color: #B84214;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rd-stitch-bill-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-top: 16px;
+  padding-bottom: 24px;
+}
+
+.rd-stitch-bill-main-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Card B: Dark Dot-Matrix Session Info Card */
+.rd-stitch-bill-dark {
+  background-color: #18181E;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(165deg, #1E1E26 0%, #141419 100%);
+  background-size: 8px 8px, 100% 100%;
+  border-radius: 22px;
+  padding: 16px;
+  color: #F8F7FA;
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    0 14px 30px -10px rgba(24, 24, 30, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.rd-stitch-bill-dark::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(75% 65% at 88% 0%, rgba(241, 107, 54, 0.24) 0%, transparent 70%);
+  pointer-events: none;
+}
+
+.rd-stitch-bill-dark-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.rd-stitch-bill-dark-kicker {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #FFD5B6;
+  margin-bottom: 2px;
+}
+
+.rd-stitch-bill-dark-station {
+  margin: 0;
+  font-family: 'Mulish', sans-serif;
+  font-size: 20px;
+  font-weight: 800;
+  color: #F8F7FA;
+  line-height: 1.2;
+}
+
+.rd-stitch-bill-dark-sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #E6E4EC;
+}
+
+.rd-stitch-bill-dark-badge {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #23232C;
+  border: 1px solid rgba(230, 228, 236, 0.16);
+  color: #F8F7FA;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rd-stitch-bill-dark-grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rd-stitch-bill-subpanel {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  padding: 9px 10px;
+  min-width: 0;
+}
+
+.rd-stitch-bill-sublabel {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(230, 228, 236, 0.78);
+  margin-bottom: 2px;
+}
+
+.rd-stitch-bill-subval {
+  display: block;
+  font-family: 'Source Code Pro', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #F8F7FA;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.rd-stitch-bill-subval.is-warm {
+  color: #FFAA65;
+}
+
+/* Frosted Glass Checkout Card */
+.rd-stitch-bill-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(224, 192, 181, 0.82);
+  border-radius: 22px;
+  padding: 16px;
+  box-shadow:
+    0 2px 10px rgba(36, 35, 43, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.rd-stitch-bill-card.is-solid {
+  background: #FFFFFF;
+}
+
+.rd-stitch-bill-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.rd-stitch-bill-card-title {
+  margin: 0;
+  font-family: 'Mulish', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  color: #24232B;
+  line-height: 1.25;
+}
+
+.rd-stitch-bill-card-title.is-upper {
+  text-transform: uppercase;
+}
+
+.rd-stitch-bill-card-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #58423A;
+}
+
+.rd-stitch-bill-chip {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  background: #F8EFE7;
+  color: #58423A;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rd-stitch-bill-food-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.rd-stitch-bill-food-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid rgba(224, 192, 181, 0.5);
+}
+
+.rd-stitch-bill-food-row:first-child {
+  border-top: none;
+  padding-top: 2px;
+}
+
+.rd-stitch-bill-food-name {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: #24232B;
+}
+
+.rd-stitch-bill-food-meta {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #B84214;
+  margin-top: 1px;
+}
+
+.rd-stitch-bill-food-meta.is-session {
+  color: #58423A;
+}
+
+.rd-stitch-bill-food-meta.is-addon {
+  color: #B45309;
+}
+
+.rd-stitch-bill-food-price {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 14px;
+  font-weight: 700;
+  color: #24232B;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rd-stitch-bill-subtotal-row {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid #E0C0B5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rd-stitch-bill-subtotal-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #58423A;
+}
+
+.rd-stitch-bill-subtotal-val {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #24232B;
+  font-variant-numeric: tabular-nums;
+}
+
+.rd-stitch-bill-empty-food {
+  font-size: 13px;
+  color: #58423A;
+  padding: 6px 0 2px;
+}
+
+.rd-stitch-edit-food-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 1px solid #E0C0B5;
+  color: #24232B;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rd-stitch-edit-food-btn:hover {
+  background: #FFEDE8;
+}
+
+/* Game Charge Input */
+.rd-stitch-charge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.rd-stitch-charge-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #24232B;
+}
+
+.rd-stitch-charge-hint {
+  font-size: 12px;
+  font-weight: 600;
+  color: #15803D;
+}
+
+.rd-stitch-charge-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 1.5px solid #E0C0B5;
+  padding: 8px 14px;
+  transition: border-color 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.rd-stitch-charge-field:focus-within {
+  border-color: #B84214;
+  box-shadow: 0 0 0 3px rgba(241, 107, 54, 0.2);
+}
+
+.rd-stitch-charge-field.is-invalid {
+  border-color: #BA1A1A;
+  box-shadow: 0 0 0 3px rgba(186, 26, 26, 0.14);
+}
+
+.rd-stitch-charge-rupee {
+  font-family: 'Mulish', sans-serif;
+  font-size: 22px;
+  font-weight: 800;
+  color: #58423A;
+  user-select: none;
+}
+
+.rd-stitch-charge-input,
+.rd-stitch-charge-field input.rd-stitch-charge-input,
+.rd-stitch-charge-field input.rd-stitch-charge-input:focus {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  outline: none;
+  padding: 2px 0;
+  font-family: 'Source Code Pro', monospace;
+  font-size: 24px;
+  font-weight: 700;
+  color: #24232B;
+  font-variant-numeric: tabular-nums;
+  min-height: 40px;
+}
+
+.rd-stitch-charge-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: nowrap;
+}
+
+.rd-stitch-charge-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #BA1A1A;
+}
+
+.rd-stitch-draft-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  background: #F8EFE7;
+  border: 1px solid #E0C0B5;
+  color: #24232B;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rd-stitch-draft-btn:hover:not(:disabled) {
+  background: #FFEDE8;
+}
+
+.rd-stitch-draft-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Summary rows */
+.rd-stitch-sum-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  color: #58423A;
+  padding: 3px 0;
+}
+
+.rd-stitch-sum-val {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 14px;
+  font-weight: 700;
+  color: #24232B;
+  font-variant-numeric: tabular-nums;
+}
+
+.rd-stitch-sum-grand {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid #E0C0B5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rd-stitch-sum-grand-label {
+  font-family: 'Mulish', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  color: #24232B;
+}
+
+.rd-stitch-sum-grand-val {
+  font-family: 'Mulish', sans-serif;
+  font-size: 24px;
+  font-weight: 800;
+  color: #B84214;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Notices inside billing */
+.rd-stitch-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #FEF3C7;
+  border: 1px solid rgba(180, 83, 9, 0.35);
+  color: #78350F;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.rd-stitch-notice.is-danger {
+  background: #FFDAD6;
+  border-color: rgba(186, 26, 26, 0.38);
+  color: #7F1D1D;
+}
+
+.rd-stitch-notice.is-success {
+  background: #DCFCE7;
+  border-color: rgba(21, 128, 61, 0.35);
+  color: #14532D;
+}
+
+/* Sticky / Fixed Dedicated Bottom Action Bar */
+.rd-stitch-bill-footer {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 30;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-top: 1px solid rgba(224, 192, 181, 0.85);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.rd-stitch-bill-footer-inner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.rd-stitch-bill-cancel-btn {
+  appearance: none;
+  min-height: 48px;
+  padding: 0 24px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 1.5px solid #E0C0B5;
+  color: #24232B;
+  font-family: 'Instrument Sans', sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 120ms ease-out;
+}
+
+.rd-stitch-bill-cancel-btn:hover:not(:disabled) {
+  background: #FFEDE8;
+}
+
+.rd-stitch-bill-primary-btn {
+  appearance: none;
+  flex: 1;
+  min-height: 48px;
+  padding: 0 20px;
+  border-radius: 9999px;
+  background: #F16B36;
+  border: none;
+  color: #1C1B22;
+  font-family: 'Instrument Sans', sans-serif;
+  font-size: 14.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  box-shadow: 0 4px 14px rgba(241, 107, 54, 0.32);
+  transition: background 120ms ease-out, opacity 120ms ease-out;
+}
+
+.rd-stitch-bill-primary-btn:hover:not(:disabled) {
+  background: #FFAA65;
+}
+
+.rd-stitch-bill-primary-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* ============================================================================
+   RECEIPT THEME PICKER + 4 LIVE 58mm THERMAL PREVIEW STYLES
+   ============================================================================ */
+
+.rd-stitch-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rd-stitch-theme-card {
+  appearance: none;
+  text-align: left;
+  width: 100%;
+  border-radius: 16px;
+  padding: 10px 11px;
+  background: #FFFFFF;
+  border: 1.5px solid #E0C0B5;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: background 120ms ease-out, border-color 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.rd-stitch-theme-card:hover {
+  background: #FFF6EE;
+}
+
+.rd-stitch-theme-card.is-selected {
+  background: #FFEDE8;
+  border: 2px solid #B84214;
+  box-shadow: 0 6px 16px -6px rgba(184, 66, 20, 0.25);
+}
+
+.rd-stitch-theme-thumb {
+  width: 100%;
+  height: 44px;
+  border-radius: 8px;
+  background: #FFFFFF;
+  border: 1px solid rgba(36, 35, 43, 0.12);
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+}
+
+.rd-stitch-theme-thumb.is-modern {
+  padding: 0;
+}
+
+.rd-thumb-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(36, 35, 43, 0.22);
+}
+
+.rd-thumb-bar.is-dark {
+  background: #18181E;
+}
+
+.rd-thumb-bar.is-soft {
+  background: #F8EFE7;
+  height: 11px;
+  border-radius: 3px;
+}
+
+.rd-thumb-bar.is-dashed {
+  height: 0;
+  border-bottom: 1px dashed rgba(36, 35, 43, 0.35);
+  background: none;
+}
+
+.rd-thumb-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.rd-thumb-modern-top {
+  height: 13px;
+  background: #18181E;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rd-thumb-modern-dot {
+  width: 24px;
+  height: 3px;
+  border-radius: 2px;
+  background: #FFAA65;
+}
+
+.rd-thumb-modern-body {
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rd-thumb-modern-bot {
+  height: 7px;
+  border-radius: 2px;
+  background: #18181E;
+}
+
+.rd-stitch-theme-name {
+  display: block;
+  font-family: 'Instrument Sans', sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #24232B;
+  line-height: 1.2;
+}
+
+.rd-stitch-theme-card.is-selected .rd-stitch-theme-name {
+  color: #B84214;
+}
+
+.rd-stitch-theme-desc {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #58423A;
+  line-height: 1.25;
+}
+
+.rd-stitch-theme-card.is-selected .rd-stitch-theme-desc {
+  color: #380D00;
+}
+
+/* Centered 58mm Thermal Paper Stage */
+.rd-stitch-thermal-stage {
+  background: rgba(248, 239, 231, 0.85);
+  border: 1px solid rgba(224, 192, 181, 0.65);
+  border-radius: 18px;
+  padding: 16px;
+  display: flex;
+  justify-content: center;
+}
+
+.rd-stitch-thermal-paper {
+  width: 100%;
+  max-width: 300px;
+  background: #FFFFFF;
+  color: #24232B;
+  border-radius: 4px 4px 0 0;
+  overflow: hidden;
+  box-shadow:
+    0 12px 28px -6px rgba(36, 35, 43, 0.14),
+    0 2px 6px rgba(36, 35, 43, 0.06);
+}
+
+.rd-stitch-thermal-content {
+  padding: 12px;
+}
+
+.rd-stitch-thermal-content .rcpt-theme-classic {
+  font-family: 'Source Code Pro', 'Courier New', monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #24232B;
+}
+
+.rd-stitch-thermal-content .rcpt-theme-compact {
+  padding: 0;
+}
+
+.rd-stitch-thermal-content .rcpt-theme-modern {
+  margin: -12px;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-hero {
+  background: #18181E;
+  color: #F8F7FA;
+  padding: 14px 12px 12px;
+  text-align: center;
+  border-radius: 0;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-brand {
+  font-family: 'Mulish', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-tagline {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 10.5px;
+  color: #FFD5B6;
+  letter-spacing: 0.05em;
+  margin-top: 2px;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-pill {
+  display: inline-block;
+  margin-top: 7px;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  background: #23232C;
+  color: #F8F7FA;
+  font-family: 'Source Code Pro', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-family: 'Instrument Sans', sans-serif;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-bottom: 1px dashed rgba(36, 35, 43, 0.25);
+  padding-bottom: 9px;
+  font-size: 12px;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-sums {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #58423A;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-mono {
+  font-family: 'Source Code Pro', monospace;
+  font-weight: 700;
+  color: #24232B;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-empty {
+  font-size: 11.5px;
+  color: #58423A;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-total-bar {
+  background: #18181E;
+  color: #F8F7FA;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-total-label {
+  font-family: 'Mulish', sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-total-amt {
+  font-family: 'Mulish', sans-serif;
+  font-size: 17px;
+  font-weight: 800;
+  color: #FFAA65;
+  font-variant-numeric: tabular-nums;
+}
+
+.rd-stitch-thermal-content .rcpt-modern-footer {
+  text-align: center;
+  font-family: 'Source Code Pro', monospace;
+  font-size: 10.5px;
+  color: #58423A;
+}
+
+/* Clean Receipt Theme in Preview */
+.rd-stitch-thermal-content .rcpt-theme-clean {
+  font-family: 'Instrument Sans', sans-serif;
+  color: #24232B;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid rgba(36, 35, 43, 0.14);
+  padding-bottom: 8px;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-brand {
+  font-family: 'Mulish', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-tagline {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #58423A;
+  letter-spacing: 0.04em;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-badge {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #F8EFE7;
+  color: #24232B;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  background: rgba(248, 239, 231, 0.72);
+  border-radius: 8px;
+  padding: 9px;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-meta-span {
+  grid-column: 1 / -1;
+  border-top: 1px solid rgba(36, 35, 43, 0.1);
+  padding-top: 6px;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-meta-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #58423A;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-meta-strong {
+  font-family: 'Mulish', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-meta-val {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-meta-mono {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-bottom: 1px solid rgba(36, 35, 43, 0.14);
+  padding-bottom: 9px;
+  font-size: 12px;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-item-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-amt {
+  font-family: 'Source Code Pro', monospace;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-empty {
+  font-size: 11.5px;
+  color: #58423A;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-totals {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-sum-row {
+  display: flex;
+  justify-content: space-between;
+  color: #58423A;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-grand-pill {
+  margin-top: 4px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #F8EFE7;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-grand-label {
+  font-family: 'Mulish', sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-grand-val {
+  font-family: 'Mulish', sans-serif;
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.rd-stitch-thermal-content .rcpt-clean-footer {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #58423A;
+}
+
+/* Compact Mini Theme in Preview */
+.rd-stitch-thermal-content .rcpt-theme-compact {
+  font-family: 'Source Code Pro', 'Courier New', monospace;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #24232B;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px dashed rgba(36, 35, 43, 0.3);
+  padding-bottom: 6px;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-brand {
+  font-family: 'Mulish', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-tagline {
+  font-size: 9.5px;
+  opacity: 0.78;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-badge {
+  border: 1px solid rgba(36, 35, 43, 0.42);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px dashed rgba(36, 35, 43, 0.3);
+  padding-bottom: 6px;
+  font-weight: 700;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-bottom: 1px dashed rgba(36, 35, 43, 0.3);
+  padding-bottom: 6px;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-item-summary {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-amt {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rd-stitch-thermal-content .rcpt-mini-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: 'Mulish', sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  padding-top: 2px;
+}
+
+/* Classic thermal paper helper styles inside preview */
+.rd-stitch-thermal-content .center { text-align: center; }
+.rd-stitch-thermal-content .right { text-align: right; }
+.rd-stitch-thermal-content .bold { font-weight: 700; }
+.rd-stitch-thermal-content .large { font-size: 13px; font-weight: 800; }
+.rd-stitch-thermal-content .divider { border-bottom: 1px dashed rgba(36, 35, 43, 0.32); margin: 6px 0; }
+.rd-stitch-thermal-content .double-divider { border-bottom: 2px solid rgba(36, 35, 43, 0.65); margin: 6px 0; }
+.rd-stitch-thermal-content .row { display: flex; justify-content: space-between; gap: 6px; margin: 2px 0; }
+.rd-stitch-thermal-content .subtext { font-size: 9.5px; color: #58423A; }
+.rd-stitch-thermal-content .table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.rd-stitch-thermal-content .table th,
+.rd-stitch-thermal-content .table td { text-align: left; padding: 2px 0; font-size: 10px; vertical-align: top; color: #24232B; }
+.rd-stitch-thermal-content .table th.num,
+.rd-stitch-thermal-content .table td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rd-stitch-thermal-content .rcpt-logo-wrap { margin-bottom: 4px; }
+.rd-stitch-thermal-content .rcpt-logo { width: 32px; height: 32px; object-fit: contain; border-radius: 5px; filter: grayscale(1) contrast(1.2); display: inline-block; }
+.rd-stitch-thermal-content .rcpt-brand-name { font-family: 'Mulish', sans-serif; font-size: 14.5px; font-weight: 800; letter-spacing: 0.04em; }
+.rd-stitch-thermal-content .rcpt-tagline { font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em; opacity: 0.8; }
+.rd-stitch-thermal-content .rcpt-doc-type { font-size: 10.5px; letter-spacing: 0.06em; margin-top: 3px; }
+.rd-stitch-thermal-content .rcpt-sec-title { font-size: 9.5px; letter-spacing: 0.05em; margin-bottom: 3px; color: #58423A; }
+.rd-stitch-thermal-content .rcpt-v { text-align: right; font-variant-numeric: tabular-nums; }
+.rd-stitch-thermal-content .rcpt-items-table .rcpt-col-item { width: 58%; padding-right: 4px; }
+.rd-stitch-thermal-content .rcpt-items-table .rcpt-col-qty { width: 14%; }
+.rd-stitch-thermal-content .rcpt-items-table .rcpt-col-amt { width: 28%; }
+.rd-stitch-thermal-content .rcpt-item-row td { padding: 3px 0; border-bottom: 1px dotted rgba(36, 35, 43, 0.28); }
+.rd-stitch-thermal-content .rcpt-item-row:last-child td { border-bottom: none; }
+.rd-stitch-thermal-content .rcpt-total { font-family: 'Mulish', sans-serif; font-size: 15px; font-weight: 800; padding: 2px 0; }
+.rd-stitch-thermal-content .rcpt-footer { margin-top: 6px; font-size: 10.5px; opacity: 0.82; }
+
+/* Sawtooth Thermal Bottom Tear Edge */
+.rd-stitch-thermal-sawtooth {
+  height: 8px;
+  background-color: rgba(248, 239, 231, 0.85);
+  background-image:
+    linear-gradient(135deg, #FFFFFF 50%, transparent 50%),
+    linear-gradient(225deg, #FFFFFF 50%, transparent 50%);
+  background-position: top left;
+  background-size: 12px 8px;
+  background-repeat: repeat-x;
+}
+
+/* ============================================================================
+   NON-BLOCKING COMPLETION TOAST (Replaces blocking Session Closed popup)
+   ============================================================================ */
+
+.rd-stitch-toast {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top, 16px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9600;
+  width: calc(100% - 28px);
+  max-width: 392px;
+  border-radius: 9999px;
+  background: #18181E;
+  color: #F8F7FA;
+  border: 1px solid rgba(21, 128, 61, 0.55);
+  padding: 10px 16px;
+  box-shadow: 0 14px 32px rgba(24, 24, 30, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: 'Instrument Sans', sans-serif;
+}
+
+.rd-stitch-toast.is-warning {
+  border-color: rgba(255, 170, 101, 0.6);
+}
+
+.rd-stitch-toast-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rd-stitch-toast-msg {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+
+.rd-stitch-toast-bill {
+  font-family: 'Source Code Pro', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #FFD5B6;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rd-stitch-ext-pill,
+  .rd-stitch-ext-bar-elapsed,
+  .rd-stitch-ext-bar-added,
+  .rd-stitch-theme-card {
+    transition: none;
+  }
+}

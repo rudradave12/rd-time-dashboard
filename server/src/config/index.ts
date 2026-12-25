@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { firebaseAdminService } from '../services/firebaseAdminService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -135,6 +136,56 @@ export function validateFirebaseAuthenticationConfiguration(): void {
   if (config.firebaseAuth.enabled && !config.firebaseAuth.projectId) {
     throw new Error('FIREBASE_AUTH_ENABLED requires FIREBASE_PROJECT_ID.');
   }
+}
+
+export interface ServerSecurityDiagnostics {
+  readonly isProduction: boolean;
+  readonly firebaseAuthEnabled: boolean;
+  readonly supabaseBackendConfigured: boolean;
+  readonly firebaseAdminRevocationConfigured: boolean;
+  readonly allowInMemoryDeviceSessions: boolean;
+  readonly walletSplitOperatorEnabled: boolean;
+  readonly corsConfigured: boolean;
+  readonly warnings: readonly string[];
+}
+
+export function getServerSecurityDiagnostics(): ServerSecurityDiagnostics {
+  const isProduction = config.nodeEnv === 'production';
+  const supabaseUrl = String(process.env.SUPABASE_URL || '').trim();
+  const serviceRoleKey = String(
+    process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+  ).trim();
+  const supabaseBackendConfigured = Boolean(supabaseUrl && serviceRoleKey);
+
+  const firebaseAdminRevocationConfigured = firebaseAdminService.isRevocationConfigured();
+  const allowInMemoryDeviceSessions = isEnabled(process.env.ALLOW_IN_MEMORY_DEVICE_SESSIONS);
+  const walletSplitOperatorEnabled = isEnabled(process.env.RD_POS_WALLET_SPLIT_MIGRATION_APPLIED);
+  const corsConfigured = config.allowedOrigins.length > 0;
+
+  const warnings: string[] = [];
+  if (isProduction && !config.firebaseAuth.enabled) {
+    warnings.push('FIREBASE_AUTH_ENABLED is disabled in production mode.');
+  }
+  if (isProduction && !supabaseBackendConfigured && !allowInMemoryDeviceSessions) {
+    warnings.push('SUPABASE_URL + SUPABASE_SECRET_KEY are missing; device-session endpoints will fail closed with 503.');
+  }
+  if (isProduction && !firebaseAdminRevocationConfigured) {
+    warnings.push('Firebase Admin token revocation is not configured; multi-device takeover will fail closed with 503 TAKEOVER_UNAVAILABLE.');
+  }
+  if (isProduction && !corsConfigured) {
+    warnings.push('CORS_ORIGINS is empty; cross-origin browser requests from external origins are blocked.');
+  }
+
+  return {
+    isProduction,
+    firebaseAuthEnabled: config.firebaseAuth.enabled,
+    supabaseBackendConfigured,
+    firebaseAdminRevocationConfigured,
+    allowInMemoryDeviceSessions,
+    walletSplitOperatorEnabled,
+    corsConfigured,
+    warnings,
+  };
 }
 
 export function getServerProtocol(): 'http' | 'https' {

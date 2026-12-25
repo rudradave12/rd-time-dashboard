@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { firebaseAuth, getFirebaseIdTokenResult } from '../services/firebase.ts';
+import { firebaseAuth } from '../services/firebase.ts';
+import { useVerifiedAccountRole } from '../services/staffRoleService.ts';
 import {
   STAFF_PROFILE_UPDATED_EVENT,
   buildDefaultStaffProfile,
@@ -59,9 +60,7 @@ export function useStaffProfile(previewUser?: PreviewUserSeed): UseStaffProfileR
     });
   });
 
-  const [roleLabel, setRoleLabel] = useState<string>(
-    previewUser?.roleLabel || 'Authorized Counter Staff',
-  );
+  const verifiedRole = useVerifiedAccountRole();
   const [loading, setLoading] = useState<boolean>(!isPreview);
 
   useEffect(() => {
@@ -83,24 +82,14 @@ export function useStaffProfile(previewUser?: PreviewUserSeed): UseStaffProfileR
       setLoading(false);
     });
 
-    if (!isPreview && authUser) {
-      void getFirebaseIdTokenResult(false).then((tokenResult) => {
-        if (!active || !tokenResult) return;
-        const claims = tokenResult.claims || {};
-        if (claims.admin === true || claims.role === 'admin') {
-          setRoleLabel('Lounge Administrator');
-        } else if (typeof claims.role === 'string' && claims.role.trim()) {
-          setRoleLabel(claims.role.trim());
-        } else {
-          setRoleLabel('Authorized Counter Staff');
-        }
-      });
-    }
-
     return () => {
       active = false;
     };
   }, [uid, email, isPreview, authUser, previewUser?.displayName, previewUser?.photoURL]);
+
+  const roleLabel = isPreview
+    ? previewUser?.roleLabel || 'Preview Mode'
+    : verifiedRole.roleLabel;
 
   // Listen for profile updates made in other mounted views (e.g. ProfileEditView -> TopBar/SettingsView)
   useEffect(() => {

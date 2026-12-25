@@ -37,6 +37,7 @@ export interface FoodProductCardProps {
   readonly priceFallbackLabel?: string;
   readonly actionSlotExtra?: React.ReactNode;
   readonly surface?: 'light' | 'dark';
+  readonly compactHorizontal?: boolean;
   readonly hideOrdinaryAvailability?: boolean;
   readonly testIdAttr?: string;
 }
@@ -64,6 +65,7 @@ export const FoodProductCard: React.FC<FoodProductCardProps> = ({
   priceFallbackLabel = 'Price not set',
   actionSlotExtra,
   surface = 'light',
+  compactHorizontal = false,
   hideOrdinaryAvailability = false,
   testIdAttr,
 }) => {
@@ -81,7 +83,7 @@ export const FoodProductCard: React.FC<FoodProductCardProps> = ({
 
   return (
     <article
-      className={`rd-food-card ${surface === 'dark' ? 'is-dark' : ''} ${isSelected ? 'is-selected' : ''} ${!canAdd && !isSelected ? 'is-unavailable' : ''} ${item.itemType === 'ADD_ON' ? 'is-addon' : ''}`}
+      className={`rd-food-card ${surface === 'dark' ? 'is-dark' : ''} ${compactHorizontal ? 'is-compact-horizontal' : ''} ${isSelected ? 'is-selected' : ''} ${!canAdd && !isSelected ? 'is-unavailable' : ''} ${item.itemType === 'ADD_ON' ? 'is-addon' : ''}`}
       data-food-product-id={item.id}
       data-testid={testIdAttr}
     >

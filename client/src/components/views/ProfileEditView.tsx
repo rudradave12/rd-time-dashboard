@@ -9,7 +9,6 @@ import {
   Mail,
   RotateCcw,
   Shield,
-  Sparkles,
   Trash2,
   Upload,
   User,
@@ -328,7 +327,7 @@ export function ProfileEditView({ onNavigate, previewUser }: ProfileEditViewProp
               <h3>Choose Emblem or Upload Photo</h3>
             </div>
             <span className="rd-pe-icon-badge" aria-hidden="true">
-              <Sparkles size={17} />
+              <User size={17} />
             </span>
           </div>
 
@@ -562,7 +561,7 @@ export function ProfileEditView({ onNavigate, previewUser }: ProfileEditViewProp
                 Shift Status Label
               </label>
               <div className={`rd-ac-input-wrap ${fieldErrors.statusTag ? 'is-error' : ''}`}>
-                <Sparkles size={17} className="rd-ac-input-icon" aria-hidden="true" />
+                <Shield size={17} className="rd-ac-input-icon" aria-hidden="true" />
                 <input
                   id="profile-edit-status"
                   type="text"

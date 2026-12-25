@@ -5,6 +5,7 @@ import {
   computeActiveFloorStats,
   resolveSetupOrSessionDetail,
   buildSessionBillingSummary,
+  partitionSessionOrders,
 } from './sessionDetailModel.ts';
 
 const BASE_NOW = new Date('2026-12-13T12:00:00+05:30').getTime();
@@ -203,4 +204,65 @@ test('buildSessionBillingSummary extracts real food orders and billingDraft char
   const withoutDraft = buildSessionBillingSummary(makeSession());
   assert.equal(withoutDraft.hasPricingData, false);
   assert.equal(withoutDraft.estimatedTotalInr, null);
+});
+
+test('partitionSessionOrders separates Pre-orders and Food Orders with payment state and amount due', () => {
+  const startIso = new Date(BASE_NOW - 30 * 60 * 1000).toISOString();
+  const laterIso = new Date(BASE_NOW - 10 * 60 * 1000).toISOString();
+  const session = makeSession({
+    startTime: startIso,
+    actualStartTime: startIso,
+    foodOrders: [
+      {
+        id: 'pre-1',
+        sessionId: 'sess-50a',
+        foodItemId: 'burger',
+        foodName: 'Veg Burger',
+        category: 'snacks',
+        categoryLabel: 'Snacks',
+        categoryIdSnapshot: 'snacks',
+        itemTypeSnapshot: 'FOOD',
+        quantity: 1,
+        source: 'SESSION',
+        orderKind: 'PRE_ORDER',
+        unitPriceInr: 120,
+        lineTotalInr: 120,
+        paymentStatus: 'UNPAID',
+        paidAmountInr: 0,
+        createdAt: startIso,
+        updatedAt: startIso,
+      },
+      {
+        id: 'food-1',
+        sessionId: 'sess-50a',
+        foodItemId: 'shake',
+        foodName: 'Oreo Shake',
+        category: 'beverages',
+        categoryLabel: 'Beverages',
+        categoryIdSnapshot: 'beverages',
+        itemTypeSnapshot: 'BEVERAGE',
+        quantity: 2,
+        source: 'SESSION',
+        unitPriceInr: 100,
+        lineTotalInr: 200,
+        paymentStatus: 'PARTIALLY_PAID',
+        paidAmountInr: 50,
+        createdAt: laterIso,
+        updatedAt: laterIso,
+      },
+    ],
+  });
+
+  const { preOrders, foodOrders } = partitionSessionOrders(session);
+  assert.equal(preOrders.length, 1);
+  assert.equal(preOrders[0].foodName, 'Veg Burger');
+  assert.equal(preOrders[0].sourceTag, 'Pre-order');
+  assert.equal(preOrders[0].paymentStatus, 'UNPAID');
+  assert.equal(preOrders[0].amountDueInr, 120);
+
+  assert.equal(foodOrders.length, 1);
+  assert.equal(foodOrders[0].foodName, 'Oreo Shake');
+  assert.equal(foodOrders[0].sourceTag, 'Food Order');
+  assert.equal(foodOrders[0].paymentStatus, 'PARTIALLY_PAID');
+  assert.equal(foodOrders[0].amountDueInr, 150);
 });

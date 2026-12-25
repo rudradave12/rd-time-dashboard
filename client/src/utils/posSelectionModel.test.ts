@@ -5,6 +5,7 @@ import { calculatePosBillPricing } from './posPricing.ts';
 import {
   buildPosSelectionSummary,
   computeTodayPosCollection,
+  computeTodayPosCollectionDetail,
   filterPosSetupsByCategory,
   getDefaultPosSelectionState,
   partitionPosFoodLines,
@@ -12,6 +13,7 @@ import {
   resolvePreviousStageOnBack,
   shouldHideGlobalNavInPos,
 } from './posSelectionModel.ts';
+import { isPosDarkRoute } from './navigationModel.ts';
 
 const SAMPLE_RULES: PosPricingRule[] = [
   {
@@ -249,3 +251,219 @@ test('computeTodayPosCollection aggregates only today IST bills and computes acc
   assert.equal(today.cashSharePct, 25);
   assert.equal(today.upiSharePct, 75);
 });
+
+test('computeTodayPosCollectionDetail breaks down Full Cash, Full UPI, and Cash+UPI Split without double-counting and excludes unpaid/unverified amounts', () => {
+  const mkBill = (overrides: Partial<PosBill> & { id: string }): PosBill => ({
+    id: overrides.id,
+    billNumber: overrides.billNumber ?? `RD-${overrides.id}`,
+    businessDate: overrides.businessDate ?? '2026-12-15',
+    customerName: overrides.customerName ?? 'Walk-in Guest',
+    customerPhone: null,
+    items: [],
+    foodItems: [],
+    categorySubtotals: [],
+    initialSubtotalInr: overrides.totalAmountInr ?? 0,
+    extensionSubtotalInr: 0,
+    setupSubtotalInr: overrides.totalAmountInr ?? 0,
+    foodSubtotalInr: 0,
+    totalAmountInr: overrides.totalAmountInr ?? 0,
+    paymentMode: overrides.paymentMode ?? 'FULL_CASH',
+    paymentStatus: overrides.paymentStatus ?? 'PAID',
+    cashAmountInr: overrides.cashAmountInr ?? 0,
+    upiAmountInr: overrides.upiAmountInr ?? 0,
+    totalReceivedInr: overrides.totalReceivedInr ?? 0,
+    payments: [],
+    correctionCount: 0,
+    currency: 'INR',
+    pricingVersion: 'v1',
+    version: 1,
+    createdAtIso: overrides.createdAtIso ?? '2026-12-15T12:00:00+05:30',
+    updatedAtIso: overrides.createdAtIso ?? '2026-12-15T12:00:00+05:30',
+    ...overrides,
+  });
+
+  const bills: PosBill[] = [
+    // Full Cash: 300
+    mkBill({
+      id: 'c1',
+      paymentMode: 'FULL_CASH',
+      paymentStatus: 'PAID',
+      totalAmountInr: 300,
+      cashAmountInr: 300,
+      upiAmountInr: 0,
+      totalReceivedInr: 300,
+      createdAtIso: '2026-12-15T10:00:00+05:30',
+    }),
+    // Full UPI: 500
+    mkBill({
+      id: 'u1',
+      paymentMode: 'FULL_UPI',
+      paymentStatus: 'PAID',
+      totalAmountInr: 500,
+      cashAmountInr: 0,
+      upiAmountInr: 500,
+      totalReceivedInr: 500,
+      createdAtIso: '2026-12-15T11:00:00+05:30',
+    }),
+    // Cash + UPI Split: 600 (200 Cash + 400 UPI)
+    mkBill({
+      id: 's1',
+      paymentMode: 'PARTIAL_CASH_UPI',
+      paymentStatus: 'PAID',
+      totalAmountInr: 600,
+      cashAmountInr: 200,
+      upiAmountInr: 400,
+      totalReceivedInr: 600,
+      createdAtIso: '2026-12-15T13:00:00+05:30',
+    }),
+    // Unpaid / Pending bill: 250 (must NOT be counted as received)
+    mkBill({
+      id: 'p1',
+      paymentMode: 'FULL_UPI',
+      paymentStatus: 'UNPAID',
+      totalAmountInr: 250,
+      cashAmountInr: 0,
+      upiAmountInr: 0,
+      totalReceivedInr: 0,
+      createdAtIso: '2026-12-15T14:00:00+05:30',
+    }),
+    // Offline unverified UPI bill: 150 (must NOT be counted as received until verified/synced)
+    mkBill({
+      id: 'off1',
+      paymentMode: 'FULL_UPI',
+      paymentStatus: 'PAID',
+      syncStatus: 'PENDING_SYNC',
+      totalAmountInr: 150,
+      cashAmountInr: 0,
+      upiAmountInr: 150,
+      totalReceivedInr: 150,
+      createdAtIso: '2026-12-15T14:30:00+05:30',
+    }),
+    // Yesterday IST bill: must be ignored completely
+    mkBill({
+      id: 'old1',
+      businessDate: '2026-12-14',
+      paymentMode: 'FULL_CASH',
+      paymentStatus: 'PAID',
+      totalAmountInr: 999,
+      cashAmountInr: 999,
+      upiAmountInr: 0,
+      totalReceivedInr: 999,
+      createdAtIso: '2026-12-14T22:00:00+05:30',
+    }),
+  ];
+
+  const detail = computeTodayPosCollectionDetail(bills, '2026-12-15');
+
+  // Strict bill counts with zero double counting
+  assert.equal(detail.totalBillsCount, 5);
+  assert.equal(detail.settledBillsCount, 3);
+  assert.equal(detail.pendingBillsCount, 2);
+
+  // Method breakdowns
+  assert.equal(detail.fullCash.count, 1);
+  assert.equal(detail.fullCash.amountInr, 300);
+  assert.equal(detail.fullUpi.count, 3);
+  assert.equal(detail.fullUpi.amountInr, 500);
+  assert.equal(detail.split.count, 1);
+  assert.equal(detail.split.totalBillAmountInr, 600);
+  assert.equal(detail.split.cashPortionInr, 200);
+  assert.equal(detail.split.upiPortionInr, 400);
+  assert.equal(detail.split.totalReceivedInr, 600);
+
+  // Totals: Cash = 300 + 200 = 500, UPI = 500 + 400 = 900, Received = 1400, Sales = 1800, Outstanding = 400
+  assert.equal(detail.totalCashCollectedInr, 500);
+  assert.equal(detail.totalUpiCollectedInr, 900);
+  assert.equal(detail.totalReceivedInr, 1400);
+  assert.equal(detail.totalPosSalesInr, 1800);
+  assert.equal(detail.outstandingInr, 400);
+  assert.equal(detail.cashCollectedSharePct + detail.upiCollectedSharePct, 100);
+  assert.equal(detail.recentActivity.length, 5);
+  assert.equal(detail.recentActivity[0].bill.id, 'off1');
+  assert.equal(detail.recentActivity[0].isSettled, false);
+});
+
+test('isPosDarkRoute enables fixed black shell strictly on POS routes and leaves unrelated views untouched', () => {
+  assert.equal(isPosDarkRoute('pos-bills'), true);
+  assert.equal(isPosDarkRoute('pos-new-sale'), true);
+  assert.equal(isPosDarkRoute('pos-collection'), true);
+  assert.equal(isPosDarkRoute('pos-bill-detail'), true);
+  assert.equal(isPosDarkRoute('pos-all-bills'), true);
+  assert.equal(isPosDarkRoute('pos-financials'), true);
+
+  assert.equal(isPosDarkRoute('dashboard'), false);
+  assert.equal(isPosDarkRoute('sessions'), false);
+  assert.equal(isPosDarkRoute('bookings'), false);
+  assert.equal(isPosDarkRoute('history'), false);
+  assert.equal(isPosDarkRoute('analytics'), false);
+  assert.equal(isPosDarkRoute('settings'), false);
+});
+
+test('computeTodayPosCollectionDetail tracks FULL_WALLET and PARTIAL_WALLET cleanly', () => {
+  const mkBill = (overrides: Partial<PosBill> & { id: string }): PosBill => ({
+    id: overrides.id,
+    billNumber: overrides.billNumber ?? `RD-${overrides.id}`,
+    businessDate: overrides.businessDate ?? '2026-12-15',
+    customerName: overrides.customerName ?? 'Member Guest',
+    customerPhone: null,
+    items: [],
+    foodItems: [],
+    categorySubtotals: [],
+    initialSubtotalInr: overrides.totalAmountInr ?? 0,
+    extensionSubtotalInr: 0,
+    setupSubtotalInr: overrides.totalAmountInr ?? 0,
+    foodSubtotalInr: 0,
+    totalAmountInr: overrides.totalAmountInr ?? 0,
+    paymentMode: overrides.paymentMode ?? 'FULL_WALLET',
+    paymentStatus: overrides.paymentStatus ?? 'PAID',
+    cashAmountInr: overrides.cashAmountInr ?? 0,
+    upiAmountInr: overrides.upiAmountInr ?? 0,
+    walletAmountInr: overrides.walletAmountInr ?? 0,
+    totalReceivedInr: overrides.totalReceivedInr ?? 0,
+    payments: [],
+    correctionCount: 0,
+    currency: 'INR',
+    pricingVersion: 'v1',
+    version: 1,
+    createdAtIso: overrides.createdAtIso ?? '2026-12-15T15:00:00+05:30',
+    updatedAtIso: overrides.createdAtIso ?? '2026-12-15T15:00:00+05:30',
+    ...overrides,
+  });
+
+  const detail = computeTodayPosCollectionDetail(
+    [
+      mkBill({
+        id: 'w1',
+        paymentMode: 'FULL_WALLET',
+        totalAmountInr: 400,
+        walletAmountInr: 400,
+        totalReceivedInr: 400,
+      }),
+      mkBill({
+        id: 'pw1',
+        paymentMode: 'PARTIAL_WALLET',
+        totalAmountInr: 600,
+        walletAmountInr: 300,
+        cashAmountInr: 100,
+        upiAmountInr: 200,
+        totalReceivedInr: 600,
+      }),
+    ],
+    '2026-12-15',
+  );
+
+  assert.equal(detail.settledBillsCount, 2);
+  assert.equal(detail.fullWallet.count, 1);
+  assert.equal(detail.fullWallet.amountInr, 400);
+  assert.equal(detail.split.count, 1);
+  assert.equal(detail.split.walletPortionInr, 300);
+  assert.equal(detail.totalWalletCollectedInr, 700);
+  assert.equal(detail.totalCashCollectedInr, 100);
+  assert.equal(detail.totalUpiCollectedInr, 200);
+  assert.equal(detail.totalReceivedInr, 1000);
+  assert.equal(
+    detail.cashCollectedSharePct + detail.upiCollectedSharePct + detail.walletCollectedSharePct,
+    100,
+  );
+});
+

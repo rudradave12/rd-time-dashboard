@@ -67,9 +67,11 @@ export function isSessionEndedAtClosing(session: GameSession, nowMs: number): bo
     const rawEndMs = validTime(session.currentEndTime || session.endTime, sessionCloseMs);
     const rawEndClamped = Number.isFinite(rawEndMs) ? Math.min(rawEndMs, sessionCloseMs) : sessionCloseMs;
     const isEarlyStart = Boolean(session.bookingId) && actualStartMs < scheduledStartMs;
-    const durationMs = (session.durationMinutes && session.durationMinutes > 0)
-      ? session.durationMinutes * 60000
-      : (scheduledStartMs > 0 ? rawEndClamped - scheduledStartMs : 60 * 60000);
+    const durationMs = (session.plannedDurationMinutes && session.plannedDurationMinutes > 0)
+      ? session.plannedDurationMinutes * 60000
+      : (session.durationMinutes && session.durationMinutes > 0)
+        ? session.durationMinutes * 60000
+        : (scheduledStartMs > 0 ? rawEndClamped - scheduledStartMs : 60 * 60000);
     const effectiveEndMs = isEarlyStart
       ? Math.min(actualStartMs + durationMs, sessionCloseMs)
       : rawEndClamped;
@@ -126,10 +128,12 @@ export function getSessionTiming(session: GameSession, nowMs: number): SessionTi
 
   if (isEarlyStart) {
     // Early start: count from actual arrival, preserve the full booked duration.
-    // bookedDuration = scheduledEnd − scheduledStart or session.durationMinutes
-    const durationMs = (session.durationMinutes && session.durationMinutes > 0)
-      ? session.durationMinutes * 60000
-      : (scheduledStartMs > 0 ? rawEndClamped - scheduledStartMs : 60 * 60000);
+    // bookedDuration = session.plannedDurationMinutes, fallback durationMinutes or scheduled window
+    const durationMs = (session.plannedDurationMinutes && session.plannedDurationMinutes > 0)
+      ? session.plannedDurationMinutes * 60000
+      : (session.durationMinutes && session.durationMinutes > 0)
+        ? session.durationMinutes * 60000
+        : (scheduledStartMs > 0 ? rawEndClamped - scheduledStartMs : 60 * 60000);
     progressStartMs = actualStartMs;
     endMs = Math.min(actualStartMs + durationMs, sessionCloseMs);
   } else if (isAdvanceBooking) {
@@ -221,4 +225,47 @@ export function formatSessionMinutesSeconds(totalSeconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainder = seconds % 60;
   return `${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`;
+}
+
+/**
+ * Pure monotonic Realtime merge for live session updates.
+ * Strict numeric `version` wins over wall-clock `updatedAt` comparisons so
+ * minor clock skew never discards a newer authoritative server version.
+ */
+export function mergeRealtimeSessionUpdate(
+  prevSessions: GameSession[] | undefined,
+  updatedSession: GameSession,
+): GameSession[] {
+  const list = prevSessions ?? [];
+  if (!updatedSession?.id) return list;
+  return list.map((current) => {
+    if (current.id !== updatedSession.id) return current;
+
+    const hasPrevVersion = typeof current.version === 'number';
+    const hasNextVersion = typeof updatedSession.version === 'number';
+    if (hasPrevVersion && hasNextVersion) {
+      if (updatedSession.version! < current.version!) {
+        return current;
+      }
+    }
+
+    if (
+      current.billingDraft &&
+      updatedSession.billingDraft &&
+      updatedSession.billingDraft.draftVersion < current.billingDraft.draftVersion
+    ) {
+      return current;
+    }
+
+    // Only apply updatedAt ordering when versions are equal or missing
+    if (!hasPrevVersion || !hasNextVersion || updatedSession.version === current.version) {
+      const prevTime = new Date(current.updatedAt || current.actualStartTime || 0).getTime();
+      const nextTime = new Date(updatedSession.updatedAt || updatedSession.actualStartTime || 0).getTime();
+      if (Number.isFinite(prevTime) && Number.isFinite(nextTime) && nextTime < prevTime) {
+        return current;
+      }
+    }
+
+    return updatedSession;
+  });
 }

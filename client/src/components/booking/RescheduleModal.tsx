@@ -4,7 +4,10 @@ import { AlertCircle, Layers, X } from 'lucide-react';
 import { BookingRecord, PhysicalStationInfo } from '@rd-dashboard/shared';
 import { getSnapshot, rescheduleBookingApi, rescheduleBookingGroupApi } from '../../services/api';
 import { formatClockTime12, formatDurationHuman, getOperatingDayLimits } from '../../utils/timeFormat.js';
-import { checkSlotAvailability } from '../../utils/availabilityEngine.ts';
+import {
+  checkSlotAvailability,
+  getUpcomingBookingGapConstraint,
+} from '../../utils/availabilityEngine.ts';
 import { VerticalTimePicker } from './VerticalTimePicker.tsx';
 
 interface RescheduleModalProps {
@@ -49,7 +52,8 @@ export const RescheduleModal: React.FC<RescheduleModalProps> = ({
     const start = new Date(booking.scheduledStartTime);
     const rawHours = start.getHours();
     setTimeHour12(rawHours % 12 || 12);
-    setTimeMinute(start.getMinutes() >= 30 ? 30 : 0);
+    const isCustomShortGap = booking.durationMinutes < 60 || booking.durationMinutes % 30 !== 0;
+    setTimeMinute(isCustomShortGap ? start.getMinutes() : start.getMinutes() >= 30 ? 30 : 0);
     setTimeAmPm(rawHours >= 12 ? 'PM' : 'AM');
     setError(null);
   }, [booking, bookingSignature]);
@@ -107,7 +111,17 @@ export const RescheduleModal: React.FC<RescheduleModalProps> = ({
       }
 
       const snapshot = await getSnapshot();
+      const ignoreBookingIds = assignments.map((a) => a.bookingId);
+      const stationIds = assignments.map((a) => a.stationId);
+      const isCustomDuration = newDuration < 60 || newDuration % 30 !== 0;
+      const gapConstraint = getUpcomingBookingGapConstraint({
+        stationIds,
+        startMs: targetStart.getTime(),
+        bookings: snapshot.bookings,
+        ignoreBookingIds,
+      });
       for (const assignment of assignments) {
+        const targetItem = targetBookings.find((item) => item.id === assignment.bookingId);
         const check = checkSlotAvailability(
           assignment.stationId,
           targetStart.getTime(),
@@ -115,10 +129,18 @@ export const RescheduleModal: React.FC<RescheduleModalProps> = ({
           snapshot.sessions,
           snapshot.bookings,
           assignment.bookingId,
-          booking.playerCount
+          targetItem?.playerCount ?? booking.playerCount,
+          false,
+          Date.now(),
+          isCustomDuration,
+          {
+            hasUpcomingGroupBooking: gapConstraint.hasUpcomingBooking,
+            ignoreBookingIds,
+            enforceUpcomingFiveMinBuffer: true,
+          },
         );
         if (!check.available) {
-          setError('RESCHEDULE NOT AVAILABLE');
+          setError(check.reason || 'RESCHEDULE NOT AVAILABLE');
           return;
         }
       }

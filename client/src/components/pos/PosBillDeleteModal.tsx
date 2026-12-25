@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Trash2, X } from 'lucide-react';
-import type { PosBill, PosBillDeleteResult } from '@rd-dashboard/shared';
+import { AlertTriangle, ShieldAlert, Trash2, X } from 'lucide-react';
+import type {
+  PosBill,
+  PosBillDeleteInput,
+  PosBillDeleteResult,
+  PosPaymentMode,
+} from '@rd-dashboard/shared';
 import { deletePosBill } from '../../services/posApi.ts';
 import { formatIstReportDate } from '../../utils/posReportExporter.ts';
 
@@ -9,6 +14,8 @@ export interface PosBillDeleteModalProps {
   readonly bill: PosBill | null;
   readonly onClose: () => void;
   readonly onDeleted: (result: PosBillDeleteResult) => void;
+  /** Optional executor override for preview/demo workspaces */
+  readonly onDeleteOverride?: (input: PosBillDeleteInput) => Promise<PosBillDeleteResult>;
 }
 
 function makeDeleteMutationId(): string {
@@ -18,13 +25,25 @@ function makeDeleteMutationId(): string {
   return `posdel_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
 
+function formatPaymentMethodLabel(mode: PosPaymentMode): string {
+  if (mode === 'FULL_CASH') return 'Cash';
+  if (mode === 'FULL_UPI') return 'UPI';
+  if (mode === 'FULL_WALLET') return 'Wallet';
+  if (mode === 'PARTIAL_WALLET') return 'Wallet + Split';
+  return 'Cash + UPI';
+}
+
+function formatInr(amount: number): string {
+  return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+}
+
 export function PosBillDeleteModal({
   bill,
   onClose,
   onDeleted,
+  onDeleteOverride,
 }: PosBillDeleteModalProps) {
-  const [deletionReason, setDeletionReason] = useState<string>('');
-  const [confirmedPermanent, setConfirmedPermanent] = useState<boolean>(false);
+  const [acknowledged, setAcknowledged] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
@@ -32,8 +51,7 @@ export function PosBillDeleteModal({
   const submitLockRef = useRef<boolean>(false);
 
   useEffect(() => {
-    setDeletionReason('');
-    setConfirmedPermanent(false);
+    setAcknowledged(false);
     setDeleteError(null);
     mutationIdRef.current = makeDeleteMutationId();
   }, [bill]);
@@ -51,11 +69,11 @@ export function PosBillDeleteModal({
 
   if (!bill) return null;
 
-  const reasonTrimmed = deletionReason.trim();
-  const canConfirmDelete =
-    confirmedPermanent
-    && reasonTrimmed.length >= 2
-    && !isDeleting;
+  const isSettledBill =
+    bill.paymentStatus === 'PAID'
+    && bill.syncStatus !== 'PENDING_SYNC'
+    && !bill.id.startsWith('offline_');
+  const canConfirmDelete = acknowledged && !isDeleting;
 
   const handleConfirmDelete = async () => {
     if (submitLockRef.current || !canConfirmDelete) return;
@@ -64,15 +82,19 @@ export function PosBillDeleteModal({
     setDeleteError(null);
 
     try {
-      const result = await deletePosBill({
+      const payload: PosBillDeleteInput = {
         billId: bill.id,
         expectedVersion: bill.version,
-        deletionReason: reasonTrimmed,
+        acknowledged: true,
         mutationId: mutationIdRef.current,
-      });
+      };
+      const executor = onDeleteOverride ?? deletePosBill;
+      const result = await executor(payload);
       onDeleted(result);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Failed to permanently delete bill.');
+      setDeleteError(
+        err instanceof Error ? err.message : 'Unable to permanently delete POS bill.',
+      );
     } finally {
       submitLockRef.current = false;
       setIsDeleting(false);
@@ -81,131 +103,177 @@ export function PosBillDeleteModal({
 
   const dialogContent = (
     <div
-      className="apple-sheet-backdrop"
+      className="pos-del-backdrop"
       data-scroll-lock-overlay="true"
-      onClick={() => { if (!isDeleting) onClose(); }}
+      data-testid="pos-bill-delete-modal"
+      onClick={() => {
+        if (!isDeleting) onClose();
+      }}
     >
       <div
-        className="apple-sheet"
-        style={{ maxWidth: '540px' }}
+        className="pos-del-sheet"
         role="dialog"
         aria-modal="true"
         aria-labelledby="pos-delete-modal-title"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="apple-sheet-header">
-          <div>
-            <span className="apple-sheet-eyebrow" style={{ color: 'var(--accent-red)' }}>
-              PERMANENT ACTION · {bill.billNumber}
-            </span>
-            <h2
-              id="pos-delete-modal-title"
-              className="apple-sheet-title"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
-            >
-              <AlertTriangle size={18} color="var(--accent-red)" />
-              <span>Permanently Delete POS Bill</span>
+        {/* Charcoal Permanent Action Header */}
+        <header className="pos-del-header">
+          <div className="pos-del-header-left">
+            <div className="pos-del-eyebrow-row">
+              <span className="pos-del-eyebrow">
+                <ShieldAlert size={12} />
+                <span>PERMANENT ACTION</span>
+              </span>
+              <span className="pos-del-id-chip tabular-nums">{bill.billNumber}</span>
+            </div>
+            <h2 id="pos-delete-modal-title" className="pos-del-title">
+              Permanently Delete POS Bill
             </h2>
           </div>
+
           <button
             type="button"
-            className="apple-close-btn"
+            className="pos-del-close-btn"
             disabled={isDeleting}
             onClick={onClose}
-            aria-label="Close permanent delete modal"
+            aria-label="Close permanent delete confirmation"
           >
             <X size={18} />
           </button>
-        </div>
+        </header>
 
-        <div className="apple-sheet-body" style={{ gap: '1rem' }}>
-          <div className="apple-error-banner" style={{ marginBottom: 0, alignItems: 'flex-start' }}>
-            <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '0.1rem' }} />
-            <span>
-              Permanent deletion removes <strong>{bill.billNumber}</strong> from All Bills history, deducts{' '}
-              <strong>₹{bill.totalAmountInr}</strong> from Financials, and deletes its payment entries permanently.
-              There is no restore feature or recycle bin. Only a minimal audit entry is retained for accountability, and ID{' '}
-              <strong>{bill.billNumber}</strong> will never be reused.
-            </span>
-          </div>
-
-          <div className="booking-summary-card">
-            <div className="summary-card-row">
-              <span className="summary-card-label">RD Bill ID</span>
-              <span className="summary-card-value">{bill.billNumber}</span>
-            </div>
-            <div className="summary-card-row">
-              <span className="summary-card-label">Bill Date</span>
-              <span className="summary-card-value">{formatIstReportDate(bill.businessDate)}</span>
-            </div>
-            {bill.customerName && (
-              <div className="summary-card-row">
-                <span className="summary-card-label">Customer</span>
-                <span className="summary-card-value">
-                  {bill.customerName}
-                  {bill.customerPhone ? ` (${bill.customerPhone})` : ''}
-                </span>
+        <div className="pos-del-body">
+          {/* Compact Bill Financial Summary */}
+          <section className="pos-del-summary-card" aria-label="Bill summary to delete">
+            <div className="pos-del-summary-hero">
+              <div>
+                <span className="pos-del-summary-kicker">TOTAL BILL AMOUNT</span>
+                <strong className="pos-del-summary-total tabular-nums">
+                  {formatInr(bill.totalAmountInr)}
+                </strong>
               </div>
-            )}
-            <div className="summary-card-row">
-              <span className="summary-card-label">Total Bill Amount</span>
-              <span className="summary-card-value" style={{ color: 'var(--accent-red)' }}>
-                ₹{bill.totalAmountInr}
+              <span className={`pos-del-status-pill ${isSettledBill ? 'is-settled' : 'is-unpaid'}`}>
+                {isSettledBill ? 'Paid · Settled' : 'Pending Sync'}
               </span>
             </div>
-            <div className="summary-card-row">
-              <span className="summary-card-label">Cash / UPI Received</span>
-              <span className="summary-card-value">
-                Cash ₹{bill.cashAmountInr} · UPI ₹{bill.upiAmountInr}
-              </span>
+
+            <div className="pos-del-grid">
+              <div className="pos-del-cell">
+                <span>POS Bill ID</span>
+                <strong className="tabular-nums">{bill.billNumber}</strong>
+              </div>
+              <div className="pos-del-cell">
+                <span>Bill Date</span>
+                <strong>{formatIstReportDate(bill.businessDate)}</strong>
+              </div>
+              <div className="pos-del-cell">
+                <span>Customer</span>
+                <strong>
+                  {bill.customerName || 'Walk-in Customer'}
+                  {bill.customerPhone ? ` · ${bill.customerPhone}` : ''}
+                </strong>
+              </div>
+              <div className="pos-del-cell">
+                <span>Payment Method</span>
+                <strong>{formatPaymentMethodLabel(bill.paymentMode)}</strong>
+              </div>
+              {(bill.walletAmountInr ?? 0) > 0 && (
+                <div className="pos-del-cell">
+                  <span>Wallet Debited</span>
+                  <strong className="tabular-nums">{formatInr(bill.walletAmountInr ?? 0)}</strong>
+                </div>
+              )}
+              <div className="pos-del-cell">
+                <span>Cash Received</span>
+                <strong className="tabular-nums">{formatInr(bill.cashAmountInr)}</strong>
+              </div>
+              <div className="pos-del-cell">
+                <span>UPI Received</span>
+                <strong className="tabular-nums">{formatInr(bill.upiAmountInr)}</strong>
+              </div>
             </div>
+          </section>
+
+          {/* Concise Operational Impact Warning */}
+          <div className="pos-del-warning-box" role="note">
+            <AlertTriangle size={16} className="pos-del-warning-ico" />
+            <p>
+              {isSettledBill ? (
+                <>
+                  Removing <strong>{bill.billNumber}</strong> permanently clears it from POS Bills,
+                  Today&apos;s Bills, Today&apos;s Collection, and POS Financials (deducting{' '}
+                  <strong>{formatInr(bill.totalAmountInr)}</strong>). An immutable audit record is
+                  retained for accounting reconciliation and <strong>{bill.billNumber}</strong> will
+                  never be reused.
+                </>
+              ) : (
+                <>
+                  Deleting <strong>{bill.billNumber}</strong> permanently removes this unsynced bill
+                  and cancels any queued sync or print jobs. This action cannot be undone.
+                </>
+              )}
+            </p>
           </div>
 
-          <div className="booking-field-group" style={{ marginBottom: 0 }}>
-            <label className="booking-field-label" htmlFor="pos-delete-reason">
-              Deletion Reason (Required)
-            </label>
-            <input
-              id="pos-delete-reason"
-              type="text"
-              className="apple-input"
-              value={deletionReason}
-              onChange={(e) => setDeletionReason(e.target.value)}
-              placeholder="e.g., Duplicate bill entered by mistake"
-              maxLength={200}
-            />
-          </div>
-
-          <label className="pos-delete-confirm-box" htmlFor="pos-delete-confirm-checkbox">
+          {/* Single Mandatory Unchecked Confirmation Checkbox */}
+          <label
+            className={`pos-del-ack-box ${acknowledged ? 'is-checked' : ''}`}
+            htmlFor="pos-delete-confirm-checkbox"
+          >
             <input
               id="pos-delete-confirm-checkbox"
+              data-testid="pos-delete-confirm-checkbox"
               type="checkbox"
-              checked={confirmedPermanent}
-              onChange={(e) => setConfirmedPermanent(e.target.checked)}
+              checked={acknowledged}
+              disabled={isDeleting}
+              onChange={(e) => setAcknowledged(e.target.checked)}
             />
             <span>
-              I confirm permanently deleting bill <strong>{bill.billNumber}</strong> (₹{bill.totalAmountInr}) and understand it cannot be restored.
+              {isSettledBill ? (
+                <>
+                  I understand that deleting settled bill <strong>{bill.billNumber}</strong> (
+                  {formatInr(bill.totalAmountInr)}) permanently removes it from active sales and
+                  collections while keeping an accounting audit record, and cannot be undone.
+                </>
+              ) : (
+                <>
+                  I confirm permanent deletion of POS bill <strong>{bill.billNumber}</strong> (
+                  {formatInr(bill.totalAmountInr)}) and understand it cannot be restored.
+                </>
+              )}
             </span>
           </label>
 
           {deleteError && (
-            <div className="apple-error-banner" role="alert" style={{ marginBottom: 0 }}>
+            <div className="pos-del-error-banner" role="alert" data-testid="pos-delete-error">
+              <AlertTriangle size={15} />
               <span>{deleteError}</span>
             </div>
           )}
 
-          <div className="apple-sheet-actions">
-            <button type="button" className="btn btn-secondary" disabled={isDeleting} onClick={onClose}>
+          {/* Modal Action Footer */}
+          <div className="pos-del-footer">
+            <button
+              type="button"
+              className="pos-del-btn-cancel"
+              disabled={isDeleting}
+              onClick={onClose}
+              data-testid="pos-delete-cancel-btn"
+            >
               Cancel
             </button>
             <button
               type="button"
-              className="btn btn-danger"
+              className="pos-del-btn-confirm"
               disabled={!canConfirmDelete}
               onClick={() => void handleConfirmDelete()}
+              data-testid="pos-delete-confirm-btn"
             >
-              <Trash2 size={14} />
-              <span>{isDeleting ? 'Deleting Permanently...' : `Delete ${bill.billNumber} Permanently`}</span>
+              <Trash2 size={15} />
+              <span>
+                {isDeleting ? 'Deleting...' : `Delete ${bill.billNumber} Permanently`}
+              </span>
             </button>
           </div>
         </div>

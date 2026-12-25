@@ -685,8 +685,8 @@ export async function exportPosFinancialsToExcel(
   summarySheet.addRow(['UPI Collections (INR)', financials.totalUpiInr]);
   summarySheet.addRow(['Total Received (INR)', financials.totalReceivedInr]);
   summarySheet.addRow(['Confirmed Bill Count', financials.billCount]);
-  summarySheet.addRow(['Full Cash Bills / Total', `${financials.paymentBreakdown.fullCashCount} bills`, financials.paymentBreakdown.fullCashTotalInr]);
-  summarySheet.addRow(['Full UPI Bills / Total', `${financials.paymentBreakdown.fullUpiCount} bills`, financials.paymentBreakdown.fullUpiTotalInr]);
+  summarySheet.addRow(['Cash Bills / Total', `${financials.paymentBreakdown.fullCashCount} bills`, financials.paymentBreakdown.fullCashTotalInr]);
+  summarySheet.addRow(['UPI Bills / Total', `${financials.paymentBreakdown.fullUpiCount} bills`, financials.paymentBreakdown.fullUpiTotalInr]);
   summarySheet.addRow(['Cash + UPI Split Bills / Total', `${financials.paymentBreakdown.partialSplitCount} bills`, financials.paymentBreakdown.partialTotalInr]);
 
   for (const rowIdx of [4, 5, 6, 7]) {
@@ -1076,14 +1076,14 @@ export async function exportPosFinancialsToPdf(
     head: [['Metric / Settlement Mode', 'Bills', 'Cash (INR)', 'UPI (INR)', 'Total (INR)']],
     body: [
       [
-        'Full Cash Settlements',
+        'Cash Settlements',
         String(financials.paymentBreakdown.fullCashCount),
         formatInrAscii(financials.paymentBreakdown.fullCashTotalInr),
         formatInrAscii(0),
         formatInrAscii(financials.paymentBreakdown.fullCashTotalInr),
       ],
       [
-        'Full UPI Settlements',
+        'UPI Settlements',
         String(financials.paymentBreakdown.fullUpiCount),
         formatInrAscii(0),
         formatInrAscii(financials.paymentBreakdown.fullUpiTotalInr),

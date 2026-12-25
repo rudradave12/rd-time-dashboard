@@ -173,15 +173,42 @@ export const REGULAR_SESSION_DURATION = {
 };
 
 /**
- * Validates regular session duration: strictly in clean 1-hour increments (60, 120, 180, 240, 300 minutes).
- * Arbitrary minutes, partial gaps, and 30-minute intervals are strictly rejected.
+ * Validates regular session duration: strictly in clean 1-hour increments (60, 120, 180, 240, 300 minutes),
+ * or allows custom short-gap durations (10..300 minutes) when isShortGap is true.
  */
-export function validateRegularDurationMinutes(minutes: number): { valid: boolean; error?: string } {
+export function validateRegularDurationMinutes(minutes: number, isShortGap?: boolean): { valid: boolean; error?: string } {
   if (typeof minutes !== 'number' || !Number.isFinite(minutes)) {
     return { valid: false, error: 'Regular session duration must be strictly 1, 2, 3, 4, or 5 hours.' };
   }
+  if (isShortGap) {
+    if (!Number.isInteger(minutes) || minutes < 10 || minutes > 300) {
+      return { valid: false, error: 'Short-gap duration must be between 10 minutes and 5 hours (300 minutes).' };
+    }
+    return { valid: true };
+  }
   if (![60, 120, 180, 240, 300].includes(minutes)) {
     return { valid: false, error: 'Regular session duration must be strictly 1, 2, 3, 4, or 5 hours.' };
+  }
+  return { valid: true };
+}
+
+/**
+ * Validates Advanced Booking duration:
+ * - Standard bookings: 60..300 minutes in 30-minute increments.
+ * - Short-gap exception: 10..300 whole minutes when justified by an upcoming confirmed booking.
+ */
+export function validateBookingDurationMinutes(minutes: number, isShortGap?: boolean): { valid: boolean; error?: string } {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes) || !Number.isInteger(minutes)) {
+    return { valid: false, error: 'Booking duration must be a whole number of minutes.' };
+  }
+  if (isShortGap) {
+    if (minutes < 10 || minutes > 300) {
+      return { valid: false, error: 'Short-gap booking duration must be between 10 minutes and 5 hours (300 minutes).' };
+    }
+    return { valid: true };
+  }
+  if (minutes < 60 || minutes > 300 || minutes % 30 !== 0) {
+    return { valid: false, error: 'Booking duration must be between 1 hour and 5 hours in 30-minute increments.' };
   }
   return { valid: true };
 }

@@ -25,6 +25,7 @@ export type FullAppRoute =
   | 'history-food-orders'
   | 'history-food-order-detail'
   | 'pos-new-sale'
+  | 'pos-collection'
   | 'pos-all-bills'
   | 'pos-bill-detail'
   | 'pos-food'
@@ -41,7 +42,7 @@ export type FullAppRoute =
   | 'settings-preferences'
   | 'settings-security'
   | 'settings-payments'
-  | 'settings-add-card'
+  | 'settings-digital-wallet'
   | 'settings-setups'
   | 'settings-devices'
   | 'settings-help'
@@ -68,6 +69,7 @@ const FAB_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
   'food-menu',
   'pos-bills',
   'pos-new-sale',
+  'pos-collection',
   'pos-all-bills',
   'pos-bill-detail',
   'pos-food',
@@ -86,7 +88,7 @@ const FAB_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
   'settings-preferences',
   'settings-security',
   'settings-payments',
-  'settings-add-card',
+  'settings-digital-wallet',
   'settings-setups',
   'settings-devices',
   'settings-help',
@@ -110,6 +112,7 @@ export function getMobileFabConfig(view: FullAppRoute): MobileFabAction {
 }
 
 const GLOBAL_MOBILE_NAV_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
+  'new-session',
   'pos-new-sale',
   'pos-food',
   'pos-cart',
@@ -117,16 +120,55 @@ const GLOBAL_MOBILE_NAV_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullA
   'new-booking',
   'booking-edit',
   'session-food',
+  'settings-digital-wallet',
+]);
+
+const GLOBAL_TOPBAR_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
+  'settings-digital-wallet',
 ]);
 
 /**
- * Returns true on focused POS New Sale, food selection, cart, checkout, and booking flows where
- * a context-specific bottom dock replaces the global 5-tab mobile navigation bar.
- * Keeps global navigation visible on POS Home, POS Bills (history), POS Financials,
- * Bill Details, Food Menu Manager, Bookings overview, History, and Booking Details.
+ * Returns true on focused New Session (Fixed Session & Open Timer), POS New Sale,
+ * food selection, cart, checkout, booking, and Digital Wallet flows where a context-specific
+ * bottom dock replaces the global 5-tab mobile navigation bar.
+ * Keeps global navigation visible on Dashboard, Active Sessions, Availability, POS Home,
+ * POS Bills (history), POS Financials, Bill Details, Food Menu Manager, Bookings overview,
+ * History, and Booking Details.
  */
 export function shouldHideGlobalMobileNav(view: FullAppRoute): boolean {
   return GLOBAL_MOBILE_NAV_HIDDEN_ROUTES.has(view);
+}
+
+/**
+ * Returns true on dedicated module surfaces that own their own top header and
+ * should suppress the global dashboard TopBar and duplicate staff header chrome.
+ */
+export function shouldHideGlobalTopBar(view: FullAppRoute): boolean {
+  return GLOBAL_TOPBAR_HIDDEN_ROUTES.has(view);
+}
+
+const POS_DARK_SHELL_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
+  'pos-bills',
+  'pos-new-sale',
+  'pos-collection',
+  'pos-all-bills',
+  'pos-bill-detail',
+  'pos-food',
+  'pos-cart',
+  'pos-checkout',
+  'pos-financials',
+  'pos-financials-food',
+  'pos-financials-setup',
+  'pos-financials-exports',
+]);
+
+/**
+ * Returns true for focused POS routes that render on the fixed full-viewport
+ * dark charcoal/black (#0B0B0D) POS surface without peach margins.
+ * Unrelated Dashboard, Sessions, Bookings, History, Analytics, and Settings routes remain unchanged.
+ */
+export function isPosDarkRoute(view: FullAppRoute): boolean {
+  return POS_DARK_SHELL_ROUTES.has(view);
 }
 
 /**
@@ -143,6 +185,7 @@ export function getActiveMobileTab(
   if (
     view === 'pos-bills' ||
     view === 'pos-new-sale' ||
+    view === 'pos-collection' ||
     view === 'pos-bill-detail' ||
     view === 'pos-food' ||
     view === 'pos-cart' ||
@@ -223,6 +266,9 @@ export function parseRouteTarget(pathname: string, hash: string): {
   if (target === 'pos/new' || target === 'pos/new-sale' || target === 'pos-new-sale') {
     return { view: 'pos-new-sale' };
   }
+  if (target === 'pos/collection' || target === 'pos-collection') {
+    return { view: 'pos-collection' };
+  }
   if (target === 'pos/bills' || target === 'pos/all-bills' || target === 'pos-all-bills') {
     return { view: 'pos-all-bills' };
   }
@@ -253,9 +299,12 @@ export function parseRouteTarget(pathname: string, hash: string): {
   if (target === 'settings/preferences') return { view: 'settings-preferences' };
   if (target === 'settings/security') return { view: 'settings-security' };
   if (target === 'settings/payments/add-card' || target === 'settings/add-card') {
-    return { view: 'settings-add-card' };
+    return { view: 'settings-payments' };
   }
   if (target === 'settings/payments') return { view: 'settings-payments' };
+  if (target === 'settings/digital-wallet' || target === 'digital-wallet') {
+    return { view: 'settings-digital-wallet' };
+  }
   if (target === 'settings/setups') return { view: 'settings-setups' };
   if (target === 'settings/devices') return { view: 'settings-devices' };
   if (target === 'settings/help') return { view: 'settings-help' };
@@ -356,6 +405,8 @@ export function buildPathForRoute(view: FullAppRoute, entityId?: string): string
       return '/pos';
     case 'pos-new-sale':
       return '/pos/new';
+    case 'pos-collection':
+      return '/pos/collection';
     case 'pos-all-bills':
       return '/pos/bills';
     case 'pos-bill-detail':
@@ -390,8 +441,8 @@ export function buildPathForRoute(view: FullAppRoute, entityId?: string): string
       return '/settings/security';
     case 'settings-payments':
       return '/settings/payments';
-    case 'settings-add-card':
-      return '/settings/payments/add-card';
+    case 'settings-digital-wallet':
+      return '/settings/digital-wallet';
     case 'settings-setups':
       return '/settings/setups';
     case 'settings-devices':

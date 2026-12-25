@@ -27,6 +27,27 @@ export interface NextAvailableModalProps {
   onClose: () => void;
   onBookingConfirmed?: (booking: BookingRecord) => void;
   onSessionStarted?: (session: GameSession) => void;
+  previewSessions?: GameSession[];
+  previewBookings?: BookingRecord[];
+  previewNowMs?: number;
+  onPreviewStartSession?: (payload: {
+    stationId: string;
+    stationName: string;
+    playerCount: number;
+    customerName: string;
+    customerPhone: string;
+    durationMinutes: number;
+  }) => { session: GameSession; tokenDisplay?: string };
+  onPreviewReserveSlot?: (payload: {
+    stationId: string;
+    stationName: string;
+    setupTypeId: string;
+    playerCount: number;
+    customerName: string;
+    customerPhone: string;
+    scheduledStartTime: string;
+    durationMinutes: number;
+  }) => { booking: BookingRecord; tokenDisplay?: string };
 }
 
 const DURATION_PRESETS = [
@@ -51,12 +72,19 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
   onClose,
   onBookingConfirmed,
   onSessionStarted,
+  previewSessions,
+  previewBookings,
+  previewNowMs,
+  onPreviewStartSession,
+  onPreviewReserveSlot,
 }) => {
+  const isPreviewMode = Array.isArray(previewSessions) || Array.isArray(previewBookings);
+
   // Live state
-  const [sessions, setSessions] = useState<GameSession[]>([]);
-  const [bookings, setBookings] = useState<BookingRecord[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [nowMs, setNowMs] = useState<number>(Date.now());
+  const [sessions, setSessions] = useState<GameSession[]>(previewSessions ?? []);
+  const [bookings, setBookings] = useState<BookingRecord[]>(previewBookings ?? []);
+  const [loading, setLoading] = useState<boolean>(!isPreviewMode);
+  const [nowMs, setNowMs] = useState<number>(previewNowMs ?? Date.now());
 
   // Search parameters (strictly duration + optional category; start/end/gap are AUTOMATIC)
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
@@ -85,8 +113,15 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
     sessionRecord?: GameSession;
   } | null>(null);
 
-  // Fetch live state
+  // Fetch live state (skipped cleanly when preview props are passed)
   const refreshData = useCallback(async (silent = false) => {
+    if (isPreviewMode) {
+      setSessions(previewSessions ?? []);
+      setBookings(previewBookings ?? []);
+      setNowMs(previewNowMs ?? Date.now());
+      setLoading(false);
+      return;
+    }
     if (!silent) setLoading(true);
     try {
       const [sList, bList] = await Promise.all([
@@ -101,7 +136,15 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
     } finally {
       if (!silent) setLoading(false);
     }
-  }, []);
+  }, [isPreviewMode, previewBookings, previewNowMs, previewSessions]);
+
+  useEffect(() => {
+    if (!isPreviewMode) return;
+    setSessions(previewSessions ?? []);
+    setBookings(previewBookings ?? []);
+    setNowMs(previewNowMs ?? Date.now());
+    setLoading(false);
+  }, [isPreviewMode, previewBookings, previewNowMs, previewSessions]);
 
   // Sync on open and via Socket.io
   useEffect(() => {
@@ -109,6 +152,14 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
       setSuccessResult(null);
       setError(null);
       setSelectedCandidate(null);
+      return;
+    }
+
+    if (isPreviewMode) {
+      setSessions(previewSessions ?? []);
+      setBookings(previewBookings ?? []);
+      setNowMs(previewNowMs ?? Date.now());
+      setLoading(false);
       return;
     }
 
@@ -144,7 +195,7 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
       socket.off(SOCKET_EVENTS.BOOKING_CANCELLED, handleSync);
       socket.off(SOCKET_EVENTS.BOOKING_STARTED, handleSync);
     };
-  }, [isOpen, refreshData]);
+  }, [isOpen, isPreviewMode, previewBookings, previewNowMs, previewSessions, refreshData]);
 
   // Authoritative Search calculation
   const searchResult: NextAvailableSearchResult = useMemo(() => {
@@ -185,6 +236,29 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
+      if (isPreviewMode && onPreviewStartSession) {
+        const res = onPreviewStartSession({
+          stationId: activeCandidate.stationId,
+          stationName: activeCandidate.stationName,
+          playerCount,
+          customerName: customerName.trim() || 'Walk-in',
+          customerPhone: customerPhone.trim(),
+          durationMinutes,
+        });
+        setSuccessResult({
+          tokenDisplay: res.tokenDisplay ?? res.session.tokenDisplay,
+          stationName: activeCandidate.stationName,
+          startTimeFormatted: activeCandidate.startTimeFormatted,
+          endTimeFormatted: activeCandidate.endTimeFormatted,
+          customerName: customerName.trim() || 'Walk-in',
+          playerCount,
+          isSession: true,
+          sessionRecord: res.session,
+        });
+        if (onSessionStarted) onSessionStarted(res.session);
+        return;
+      }
+
       const session = await createSessionApi({
         stationId: activeCandidate.stationId,
         playerCount,
@@ -221,6 +295,31 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
     setError(null);
     try {
       const scheduledStartTime = new Date(activeCandidate.startMs).toISOString();
+      if (isPreviewMode && onPreviewReserveSlot) {
+        const res = onPreviewReserveSlot({
+          stationId: activeCandidate.stationId,
+          stationName: activeCandidate.stationName,
+          setupTypeId: activeCandidate.category,
+          playerCount,
+          customerName: customerName.trim() || 'Customer',
+          customerPhone: customerPhone.trim(),
+          scheduledStartTime,
+          durationMinutes,
+        });
+        setSuccessResult({
+          tokenDisplay: res.tokenDisplay ?? res.booking.tokenDisplay,
+          stationName: activeCandidate.stationName,
+          startTimeFormatted: activeCandidate.startTimeFormatted,
+          endTimeFormatted: activeCandidate.endTimeFormatted,
+          customerName: customerName.trim() || 'Customer',
+          playerCount,
+          isSession: false,
+          bookingRecord: res.booking,
+        });
+        if (onBookingConfirmed) onBookingConfirmed(res.booking);
+        return;
+      }
+
       const booking = await createBookingApi({
         stationId: activeCandidate.stationId,
         setupTypeId: activeCandidate.category,
@@ -375,6 +474,7 @@ export const NextAvailableModal: React.FC<NextAvailableModalProps> = ({
             type="button"
             onClick={onClose}
             disabled={submitting}
+            aria-label="Close Next Available modal"
             style={{
               background: 'rgba(255, 255, 255, 0.06)',
               border: '1px solid rgba(255, 255, 255, 0.1)',

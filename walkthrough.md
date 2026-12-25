@@ -1,100 +1,47 @@
-# Task 12 Walkthrough — Complete Booking UI/UX Redesign + Remove Short-Gap Logic + Multi-Setup Availability
+# Security Summary
 
-## Overview
-Task 12 is a major booking UI/UX correction and business logic cleanup:
-1. **Critical Business Logic Change (Short-Gap Purge)**: Completely removed all short-gap booking logic (`55 MIN LEFT`, `50 MIN GAP`, `46 MIN LEFT`, `SHORT SLOT`, `PLAY XX MIN SLOT`, `USE XX MIN GAP`). When a setup cannot fit the requested regular duration before an upcoming booking, it is marked `UNAVAILABLE` (`UNAVAILABLE · Next booking HH:MM`).
-2. **Strict 1-Hour Regular Duration Rule**: Regular booking durations are strictly clean 1-hour increments: `1 HOUR` (60m), `2 HOURS` (120m), `3 HOURS` (180m), `4 HOURS` (240m), `5 HOURS` (300m). No 30m steps (`1H30`, `2H30`, `3H30`, `4H30`), no partial gaps, no arbitrary minutes.
-3. **Multi-Setup Selection in Regular Booking**: Walk-in Regular Booking (`NewSessionView.tsx`) now supports selecting multiple setups simultaneously with individual player steppers `[-] N [+]` respecting physical limits (32" PS4: 1P, 50" PS5: 2P, 65" PS5: 4P, PC: 1P).
-4. **Clean Live Setup Timing Presentation**: `LiveAvailabilityView.tsx` and `liveSetupCard.ts` now show clean timing (`FREE UNTIL 02:00 PM` or `AVAILABLE NOW`) instead of misleading minute counters (`46 MIN`).
-5. **Two Distinct Availability Experiences**:
-   - **Experience A (Full Page)**: Dedicated Availability Booking in `NewBookingView.tsx` with capacity spotlight card, multi-setup selection, and 1H–5H presets.
-   - **Experience B (Fast Availability Modal)**: Compact fast-booking modal in `NextAvailableModal.tsx` near New Session action / dashboard with clean 1H–5H presets and single-tap workflow.
-6. **Mobile Responsive & Safe Boundaries**: All text elements are strictly contained within visual containers (zero outside-the-block overflow), touch targets $\ge 44 \times 44$px, and dedicated portrait/landscape rules.
+**Reviewed Files**: 11
+**Issues Resolved**: 7
 
----
+### Issues Resolved
+| Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
+|---|---|---|---|---|---|---|
+| Global Station Lock Ordering & Anonymous Auth | `supabase/migrations/20261221140000_rd_phase1_edit_start_time_release.sql` | 30 | `rd_apply_mutation` did not pre-lock all involved `stations` in deterministic ascending order and only checked `is_rd_firebase_staff()`, leaving multi-station mutations and anonymous Firebase tokens exposed to lock inversion or weak session auth. | High | Fixed | Acquired sorted `stations` `FOR UPDATE` locks across all involved stations in `rd_apply_mutation` prior to dispatch, and explicitly rejected Firebase `anonymous` `sign_in_provider` claims in both `rd_apply_mutation` and `rd_edit_session_start_time`. |
+| Server-Authorized Conflict Override & Role Bootstrap | `supabase/migrations/20261221140000_rd_phase1_edit_start_time_release.sql`, `supabase/migrations/20261221150000_rd_phase1_manager_auth_bootstrap.sql` | 158 | Any staff client could send `overrideConflict: true` and UI rendered `"Save Anyway"` on any conflict error, while drifted production lacked `rd_food_menu_admins` and `rd_get_food_menu_role()`. | High | Fixed | Computed `v_can_override_conflict` server-side via `rd_get_food_menu_role()` backed by private `rd_internal.manager_authorizations` (RLS forced, deny-all client policy, operator-only `rd_provision_manager_role`), blocked unauthorized overrides with `42501`, and gated `"Save Anyway"` on `conflictData.allowOverride === true`. |
+| Row Locking Order & Concurrency Race | `supabase/migrations/20261221120000_rd_phase1_edit_start_time_hardening.sql` | 53 | `rd_edit_session_start_time` originally locked `sessions` before `stations` and checked version against `integer`, risking deadlocks and type mismatches with `bigint` versions; concurrent station transfers also risked single-pass lock gaps. | High | Fixed | Acquired `stations` lock before `sessions` with a bounded 2-pass sorted-station retry loop in `20261221140000`, and cast `expectedVersion` to `bigint` for strict optimistic concurrency (`40001`). |
+| Boolean Input Validation | `supabase/migrations/20261221120000_rd_phase1_edit_start_time_hardening.sql` | 150 | Casting `overrideConflict` directly to `boolean` could raise raw SQL cast failures on invalid JSON values. | Medium | Fixed | Added type-checked parsing accepting JSON booleans or `'true'`/`'false'` strings and rejecting malformed values with domain code `22023`. |
+| Advance Auto-End & Duration Parity | `client/src/utils/sessionTiming.ts` | 70 | Early-start timing and preview checked `durationMinutes` before `plannedDurationMinutes`, risking mismatch with PostgreSQL `planned_duration_minutes` auto-end calculations. | Medium | Fixed | Prioritized `plannedDurationMinutes` over `durationMinutes` in both `sessionTiming.ts` and `editStartTime.ts`, matching PostgreSQL `rd_auto_end_midnight_sessions`. |
+| Duplicate Submit & Stale Modal State | `client/src/components/session/EditStartTimeModal.tsx` | 172 | Asynchronous saving could allow rapid double clicks or retain previous session state for one render frame upon reopening. | Medium | Fixed | Keyed inner modal content by `session.id`, captured `openedVersion` on open, and enforced a synchronous `savingRef` lock across submissions. |
+| Realtime Version Monotonicity & Conflict Classification | `client/src/utils/sessionTiming.ts` | 231 | Realtime updates compared timestamps without strict numeric `version` precedence, and API errors defaulted to `conflict: true`. | Medium | Fixed | Added `mergeRealtimeSessionUpdate` enforcing numeric `version` and `billingDraft.draftVersion` precedence before timestamp checks, and scoped `conflict` flags in `api.ts` strictly to conflict payloads. |
 
-## Changes Summary
+### Safeguards Verified
+| Area | File | How It's Protected |
+|---|---|---|
+| RPC Access Control | `supabase/migrations/20261221140000_rd_phase1_edit_start_time_release.sql` | Revokes execute privileges on `rd_edit_session_start_time` from `public`, `anon`, and `authenticated` (`service_role` only), and restricts `rd_apply_mutation` to non-anonymous verified Firebase staff (`authenticated`, `service_role`). |
+| Offline Replay Prevention | `client/src/services/api.ts` | Disables offline queueing for `edit_session_start_time` so start-time corrections always run atomically against live database state. |
+| Public Display Privacy | `client/src/components/display/CustomerDisplay.tsx` | Uses `get_public_display` anonymized projections with zero customer PII and uses unified `getSessionTiming` calculations. |
 
-### 1. Business Logic & Validation (`client/src/utils/timeFormat.ts` & `shared/src/types/session.ts`)
-- Configured `REGULAR_SESSION_DURATION` with `stepMinutes: 60` and `allowedDurations: [60, 120, 180, 240, 300]`.
-- Updated `validateRegularDurationMinutes` to strictly validate `[60, 120, 180, 240, 300]`, rejecting all 30m steps, partial gaps, and out-of-range minutes.
-- Removed `isShortGap` property from `CreateSessionDTO` in `shared/src/types/session.ts`.
+## PoC Verification
 
-### 2. Availability Engine (`client/src/utils/availabilityEngine.ts`)
-- Purged `calculateStationShortGap` and `ShortGapInfo` definitions.
-- In `checkSlotAvailability`: removed `isShortGap` parameter, removed 5-minute preparation buffer overlap block, and removed `< 10m` check.
-- In `evaluateStationOperationalState`: removed `shortGapInfo` calculations, removed `shortGapInfo` properties from return objects, and replaced conflict branches with clean `UNAVAILABLE` (`windowStatusBadgeText: 'UNAVAILABLE'`, `windowStatusKind: 'BOOKED'`, `windowSecondaryNotice: 'Next booking ' + formatClockTime12(conflictBooking.scheduledStartTime)`).
+### Unauthorized Conflict Override & Concurrent Station Lock Inversion
 
-### 3. API Service (`client/src/services/api.ts`)
-- In `createSessionApi`: removed `isShortGap` extraction and handling, updated duration validation to `validateRegularDurationMinutes(duration)`, and removed `isShortGap` from `checkSlotAvailability` and `applyOperation`.
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Missing Role Authorization on Conflict Override & Multi-Station Lock Ordering |
+| Impact | High |
+| Affected File | `supabase/migrations/20261221140000_rd_phase1_edit_start_time_release.sql` |
+| Test Scenario | Sending `edit_session_start_time` with `overrideConflict: true` as a standard non-admin staff account or anonymous Firebase token, or concurrently transferring a session while editing start time. |
 
-### 4. Components Cleaned & Redesigned
-- **`client/src/components/common/SetupCard.tsx`**: Removed `ShortGapInfo`, `onSelectShortGap`, `is-short-gap-badge`, `SHORT SLOT` badge, and short-gap CTA button. Preserved inline player stepper `[-] N [+]` and clear status pills.
-- **`client/src/components/common/PhysicalSetupMultiSelect.tsx`**: Removed `ShortGapInfo`, `shortGapInfo` property, and `onSelectShortGap` prop.
-- **`client/src/components/common/MobileSetupSelector.tsx`**: Removed `ShortGapInfo`, `onSelectShortGap` prop and destructuring, and short-gap CTA button.
-- **`client/src/components/views/NewSessionView.tsx`**: Complete redesign for Regular Booking and Open Timer:
-  - Supports multi-setup selection state `selectedSetups: Record<string, number>`.
-  - Strict 1H to 5H duration pills (`1 HOUR`, `2 HOURS`, `3 HOURS`, `4 HOURS`, `5 HOURS`).
-  - Physical category filter tabs (`All 16`, `50" PS5`, `65" PS5`, `32" PS4`, `PC Arena`).
-  - Setup cards grid with individual player steppers `[-] N [+]`.
-  - Selected setup mini-chips with quick deselect and clear-all action.
-  - Live desk summary card displaying total setups, total players, mode, timeline, and transactional start button.
-  - Success modal with daily token issued.
-- **`client/src/components/views/NewBookingView.tsx`**: Enforced strictly 1H to 5H presets (`1 HOUR`, `2 HOURS`, `3 HOURS`, `4 HOURS`, `5 HOURS`).
-- **`client/src/components/booking/NextAvailableModal.tsx`**: Enforced strictly 1H to 5H presets (`1 HOUR`, `2 HOURS`, `3 HOURS`, `4 HOURS`, `5 HOURS`).
-- **`client/src/utils/liveSetupCard.ts`**: Replaced `${freeMins} MIN` with `FREE UNTIL ${startStr}` to prevent confusing short-gap duration labels.
+#### How It Was Fixed
+`rd_apply_mutation` rejects anonymous Firebase JWTs and acquires `FOR UPDATE` row locks across all involved `stations` in ascending `station_id` order before dispatching. `rd_edit_session_start_time` uses a 2-pass sorted station lock loop, computes `v_can_override_conflict` server-side from `rd_get_food_menu_role()`, raises SQLSTATE `42501` if a non-admin sends `overrideConflict: true`, and includes `allowOverride` in `conflictData` so `EditStartTimeModal` only shows `"Save Anyway"` when authorized.
 
-### 5. Stylesheet Polish (`client/src/index.css`)
-- Added dedicated mobile portrait (`max-width: 480px and orientation: portrait`) rules with minimum card heights and touch targets $\ge 44 \times 44$px.
-- Added dedicated mobile landscape (`max-height: 520px and orientation: landscape`) padding and compact layout rules.
-- Guaranteed zero horizontal overflow across all screens.
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Caller invokes `rd_apply_mutation('edit_session_start_time', ...)` (`20261221140000`: lines 295–345) | Anonymous Firebase JWTs blocked with `42501`; involved `stations` locked in ascending `id` order |
+| 2 | `rd_edit_session_start_time` checks `v_can_override_conflict` (`20261221140000`: line 158) before applying changes or returning conflict | Unauthorized `overrideConflict: true` raises `42501`; returned conflicts carry server `allowOverride` |
+| 3 | `EditStartTimeModal.tsx` checks `conflictRecord?.allowOverride === true` (`line 326`) and enforces `openedVersion` + `savingRef` | **Handled Safely** |
 
----
-
-## Verification & Test Results
-
-### Dedicated Test Suite: `scripts/test-task12-booking-redesign.mjs`
-```
-===============================================================
-  TASK 12 VERIFICATION: BOOKING REDESIGN & SHORT-GAP PURGE
-===============================================================
-
---- 1. Strict 1-Hour Regular Duration Rule ---
-  [PASS] REGULAR_SESSION_DURATION specifies stepMinutes: 60 and [60, 120, 180, 240, 300]
-  [PASS] validateRegularDurationMinutes accepts only clean 1-hour increments (60, 120, 180, 240, 300)
-  [PASS] validateRegularDurationMinutes rejects all 30m steps and partial minutes
-
---- 2. Complete Short-Gap Logic Removal ---
-  [PASS] availabilityEngine.ts contains zero ShortGapInfo or calculateStationShortGap exports
-  [PASS] When setup has upcoming booking that conflicts with requested 1H, it is marked UNAVAILABLE (never short gap)
-  [PASS] Components have zero remaining short-gap imports or handlers
-
---- 3. Multi-Setup Selection in Regular Booking ---
-  [PASS] NewSessionView supports multi-setup selection state Record<string, number>
-  [PASS] Physical setup player limits are strictly enforced (32" PS4: 1P, 50" PS5: 2P, 65" PS5: 4P, PC: 1P)
-
---- 4. Experience A & B Duration Presets ---
-  [PASS] NewBookingView enforces clean 1H-5H presets without 30m steps
-  [PASS] NextAvailableModal enforces clean 1H-5H presets without 30m steps
-
---- 5. Live Setup Card Timing Cleanup ---
-  [PASS] evaluateLiveSetupCard outputs "FREE UNTIL HH:MM" instead of "XX MIN"
-
---- 6. Locked Hardware Registry Verification ---
-  [PASS] Exactly 16 physical setups with 0 instances of 50" PS4
-
-===============================================================
-  TASK 12 RESULTS: 12 PASSED, 0 FAILED
-===============================================================
-```
-
-### Regression Suites:
-- `node scripts/test-task11-booking-redesign.mjs`: **14 PASSED, 0 FAILED**
-- `node scripts/test-regular-short-gap.mjs`: **5 PASSED, 0 FAILED**
-
-### Production Builds:
-- `npm run build:shared`: **SUCCESS (code 0)**
-- `npm run build:client`: **SUCCESS (code 0, Vite production bundle generated)**
-
-### Local Dev Server:
-- Active and running: `http://localhost:5173/`
+#### Conclusion
+**Fix Verified** - Concurrent edits, station-transfer races, anonymous tokens, and unauthorized booking conflict overrides are rejected deterministically at both UI and database layers.

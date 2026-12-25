@@ -22,6 +22,7 @@ import {
 } from './timeFormat';
 import {
   checkSlotAvailability,
+  getUpcomingBookingGapConstraint,
   SETUP_CAPACITY_REGISTRY,
 } from './availabilityEngine';
 import {
@@ -944,7 +945,9 @@ export function findEarliestAvailableStartTodayForSetup(
   ignoreBookingId?: string,
 ): { startMs: number; isImmediate: boolean } | null {
   const { openMs, closeMs } = getTodayOperatingBoundsIst(nowMs);
-  const durationMs = Math.max(60, durationMinutes) * 60_000;
+  const safeDuration = Math.max(10, Math.min(300, Math.trunc(durationMinutes || 60)));
+  const allowShortGap = safeDuration < 60 || safeDuration % 30 !== 0;
+  const durationMs = safeDuration * 60_000;
   const earliestBaseMs = Math.max(openMs, Math.ceil(nowMs / 60_000) * 60_000);
   const latestStartMs = closeMs - durationMs;
 
@@ -954,7 +957,7 @@ export function findEarliestAvailableStartTodayForSetup(
 
   // First try immediate start time today
   const immediateEndMs = earliestBaseMs + durationMs;
-  const immediateHours = validateBookingOperatingHours(new Date(earliestBaseMs).toISOString(), durationMinutes);
+  const immediateHours = validateBookingOperatingHours(new Date(earliestBaseMs).toISOString(), safeDuration);
   if (immediateHours.valid) {
     const check = checkSlotAvailability(
       stationId,
@@ -966,6 +969,8 @@ export function findEarliestAvailableStartTodayForSetup(
       playerCount,
       false,
       nowMs,
+      allowShortGap,
+      { enforceUpcomingFiveMinBuffer: allowShortGap },
     );
     if (check.available) {
       return { startMs: earliestBaseMs, isImmediate: true };
@@ -976,7 +981,7 @@ export function findEarliestAvailableStartTodayForSetup(
   const firstStepMs = Math.ceil((earliestBaseMs + 1) / AUTO_SLOT_STEP_MS) * AUTO_SLOT_STEP_MS;
   for (let candidateMs = firstStepMs; candidateMs <= latestStartMs; candidateMs += AUTO_SLOT_STEP_MS) {
     const candidateEndMs = candidateMs + durationMs;
-    const hoursCheck = validateBookingOperatingHours(new Date(candidateMs).toISOString(), durationMinutes);
+    const hoursCheck = validateBookingOperatingHours(new Date(candidateMs).toISOString(), safeDuration);
     if (!hoursCheck.valid) continue;
     const check = checkSlotAvailability(
       stationId,
@@ -988,6 +993,8 @@ export function findEarliestAvailableStartTodayForSetup(
       playerCount,
       false,
       nowMs,
+      allowShortGap,
+      { enforceUpcomingFiveMinBuffer: allowShortGap },
     );
     if (check.available) {
       return { startMs: candidateMs, isImmediate: false };
@@ -1015,7 +1022,9 @@ export function computeAutomaticTodayBookingSchedule(params: {
   anchorStartIso?: string | null;
 }): AutomaticTodayScheduleResult {
   const nowMs = params.nowMs ?? Date.now();
-  const durationMinutes = Math.max(60, Math.min(300, Math.trunc(params.durationMinutes || 60)));
+  const requestedMinutes = Math.trunc(params.durationMinutes || 60);
+  const durationMinutes = Math.max(10, Math.min(300, requestedMinutes));
+  const isCustomShortGapDuration = durationMinutes < 60 || durationMinutes % 30 !== 0;
   const durationMs = durationMinutes * 60_000;
   const { todayDateStr, openMs, closeMs } = getTodayOperatingBoundsIst(nowMs);
   const earliestBaseMs = Math.max(openMs, Math.ceil(nowMs / 60_000) * 60_000);
@@ -1024,49 +1033,72 @@ export function computeAutomaticTodayBookingSchedule(params: {
   const selectedList = Object.entries(params.selectedSetups).filter(
     ([stationId]) => Boolean(SETUP_CAPACITY_REGISTRY[stationId]),
   );
+  const selectedStationIds = selectedList.map(([stationId]) => stationId);
+
+  const checkWindowAcrossSelected = (candidateStartMs: number): boolean => {
+    const candidateEndMs = candidateStartMs + durationMs;
+    const hoursCheck = validateBookingOperatingHours(
+      new Date(candidateStartMs).toISOString(),
+      durationMinutes,
+    );
+    if (!hoursCheck.valid) return false;
+    const gapConstraint = getUpcomingBookingGapConstraint({
+      stationIds: selectedStationIds,
+      startMs: candidateStartMs,
+      bookings: params.bookings,
+      ignoreBookingId: params.ignoreBookingId,
+      closeMs,
+    });
+    if (isCustomShortGapDuration && !gapConstraint.hasUpcomingBooking) {
+      return false;
+    }
+    if (gapConstraint.hasUpcomingBooking && candidateEndMs > gapConstraint.latestPermittedEndMs) {
+      return false;
+    }
+    return selectedList.every(([stationId, players]) =>
+      checkSlotAvailability(
+        stationId,
+        candidateStartMs,
+        candidateEndMs,
+        params.sessions as GameSession[],
+        params.bookings as BookingRecord[],
+        params.ignoreBookingId,
+        players,
+        false,
+        nowMs,
+        isCustomShortGapDuration,
+        {
+          hasUpcomingGroupBooking: gapConstraint.hasUpcomingBooking,
+          enforceUpcomingFiveMinBuffer: true,
+        },
+      ).available,
+    );
+  };
 
   // Edit mode anchor: preserve saved slot if it is still valid for the new duration & selected setups
   if (params.anchorStartIso) {
     const anchorMs = new Date(params.anchorStartIso).getTime();
-    if (Number.isFinite(anchorMs)) {
+    if (Number.isFinite(anchorMs) && checkWindowAcrossSelected(anchorMs)) {
       const anchorEndMs = anchorMs + durationMs;
-      const anchorHours = validateBookingOperatingHours(new Date(anchorMs).toISOString(), durationMinutes);
-      if (anchorHours.valid) {
-        const allAvailableAtAnchor = selectedList.every(([stationId, players]) =>
-          checkSlotAvailability(
-            stationId,
-            anchorMs,
-            anchorEndMs,
-            params.sessions as GameSession[],
-            params.bookings as BookingRecord[],
-            params.ignoreBookingId,
-            players,
-            false,
-            nowMs,
-          ).available,
-        );
-        if (allAvailableAtAnchor) {
-          const startIso = new Date(anchorMs).toISOString();
-          const endIso = new Date(anchorEndMs).toISOString();
-          return {
-            valid: true,
-            todayDateStr: getIstCalendarDateStr(anchorMs),
-            startMs: anchorMs,
-            endMs: anchorEndMs,
-            startIso,
-            endIso,
-            startTimeLabel: formatClockTime12(startIso),
-            endTimeLabel: formatClockTime12(endIso),
-            dateLabel: formatBookingDateLabel(startIso, nowMs),
-            durationMinutes,
-            durationLabel: formatDurationHumanFriendly(durationMinutes),
-            isImmediate: false,
-            shiftedDueToConflict: false,
-            scheduleNote: 'Existing reservation schedule preserved',
-            errorReason: null,
-          };
-        }
-      }
+      const startIso = new Date(anchorMs).toISOString();
+      const endIso = new Date(anchorEndMs).toISOString();
+      return {
+        valid: true,
+        todayDateStr: getIstCalendarDateStr(anchorMs),
+        startMs: anchorMs,
+        endMs: anchorEndMs,
+        startIso,
+        endIso,
+        startTimeLabel: formatClockTime12(startIso),
+        endTimeLabel: formatClockTime12(endIso),
+        dateLabel: formatBookingDateLabel(startIso, nowMs),
+        durationMinutes,
+        durationLabel: formatDurationHumanFriendly(durationMinutes),
+        isImmediate: false,
+        shiftedDueToConflict: false,
+        scheduleNote: 'Existing reservation schedule preserved',
+        errorReason: null,
+      };
     }
   }
 
@@ -1122,24 +1154,7 @@ export function computeAutomaticTodayBookingSchedule(params: {
     };
   }
 
-  const isAllAvailableAt = (candidateMs: number): boolean => {
-    const candidateEndMs = candidateMs + durationMs;
-    const hoursCheck = validateBookingOperatingHours(new Date(candidateMs).toISOString(), durationMinutes);
-    if (!hoursCheck.valid) return false;
-    return selectedList.every(([stationId, players]) =>
-      checkSlotAvailability(
-        stationId,
-        candidateMs,
-        candidateEndMs,
-        params.sessions as GameSession[],
-        params.bookings as BookingRecord[],
-        params.ignoreBookingId,
-        players,
-        false,
-        nowMs,
-      ).available,
-    );
-  };
+  const isAllAvailableAt = checkWindowAcrossSelected;
 
   // 1. Check immediate valid start time today
   if (isAllAvailableAt(earliestBaseMs)) {

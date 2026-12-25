@@ -15,6 +15,7 @@ import {
   Trash2,
   User,
   UtensilsCrossed,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { PosBill } from '@rd-dashboard/shared';
@@ -32,6 +33,11 @@ import {
   formatPosPaymentStatusLabel,
   getPosBillItemsBreakdown,
 } from '../../utils/posAllBillsModel.ts';
+import {
+  formatPosBillGamingItemPricingMeta,
+  formatPosBillGamingItemTitle,
+  isQuantitySkuBillItem,
+} from '../../utils/posGamingProducts.ts';
 import '../../styles/pos-bills.css';
 
 export interface PosBillDetailViewProps {
@@ -42,6 +48,7 @@ export interface PosBillDetailViewProps {
   readonly onDeleteBill?: (bill: PosBill) => void;
   /** Optional print handler override for preview/testing without altering production printing. */
   readonly onPrintBill?: (bill: PosBill) => Promise<string | void> | string | void;
+  readonly onOpenWalletProfile?: (memberIdOrCode: string) => void;
 }
 
 function formatInr(amount: number): string {
@@ -55,6 +62,7 @@ export function PosBillDetailView({
   onCorrectBill,
   onDeleteBill,
   onPrintBill,
+  onOpenWalletProfile,
 }: PosBillDetailViewProps) {
   const [bill, setBill] = useState<PosBill | null>(initialBill ?? null);
   const [loading, setLoading] = useState<boolean>(!initialBill);
@@ -242,11 +250,20 @@ export function PosBillDetailView({
   const foodItems = bill.foodItems ?? [];
   const setupSubtotal = bill.setupSubtotalInr ?? bill.items.reduce((acc, item) => acc + item.lineTotalInr, 0);
   const foodSubtotal = bill.foodSubtotalInr ?? foodItems.reduce((acc, item) => acc + item.lineTotalInr, 0);
-  const totalReceived = bill.totalReceivedInr ?? (bill.cashAmountInr + bill.upiAmountInr);
+  const walletAmt = Math.max(0, Math.round(bill.walletAmountInr ?? 0));
+  const totalReceived = bill.totalReceivedInr ?? (bill.cashAmountInr + bill.upiAmountInr + walletAmt);
   const outstanding = Math.max(0, bill.totalAmountInr - totalReceived);
   const cashPct = totalReceived > 0 ? Math.round((bill.cashAmountInr / totalReceived) * 100) : 0;
-  const upiPct = totalReceived > 0 ? 100 - cashPct : 0;
-  const modeTone = mode === 'FULL_CASH' ? 'is-cash' : mode === 'FULL_UPI' ? 'is-upi' : 'is-split';
+  const walletPct = totalReceived > 0 ? Math.round((walletAmt / totalReceived) * 100) : 0;
+  const upiPct = totalReceived > 0 ? Math.max(0, 100 - cashPct - walletPct) : 0;
+  const modeTone =
+    mode === 'FULL_CASH'
+      ? 'is-cash'
+      : mode === 'FULL_UPI'
+        ? 'is-upi'
+        : mode === 'FULL_WALLET'
+          ? 'is-wallet'
+          : 'is-split';
 
   return (
     <div className="pos-bd-page" data-testid="pos-bill-detail-page">
@@ -297,7 +314,13 @@ export function PosBillDetailView({
           </div>
         </div>
 
-        <div className="pos-ab-split-bar" aria-label={`Cash ${cashPct} percent, UPI ${upiPct} percent`}>
+        <div
+          className="pos-ab-split-bar"
+          aria-label={`Wallet ${walletPct} percent, Cash ${cashPct} percent, UPI ${upiPct} percent`}
+        >
+          {walletPct > 0 && (
+            <div className="pos-ab-split-bar-wallet" style={{ width: `${walletPct}%` }} />
+          )}
           <div className="pos-ab-split-bar-cash" style={{ width: `${cashPct}%` }} />
           <div className="pos-ab-split-bar-upi" style={{ width: `${upiPct}%` }} />
         </div>
@@ -368,12 +391,33 @@ export function PosBillDetailView({
               <dt>Mobile</dt>
               <dd>{bill.customerPhone?.trim() || 'Not provided'}</dd>
             </div>
+            {bill.memberCode && (
+              <div className="pos-bd-kv-row">
+                <dt>Digital Wallet</dt>
+                <dd>
+                  {onOpenWalletProfile ? (
+                    <button
+                      type="button"
+                      className="rd-record-member-badge rd-record-member-link"
+                      data-testid="pos-bill-detail-member-code"
+                      onClick={() => onOpenWalletProfile(bill.memberId || bill.memberCode!)}
+                    >
+                      {bill.memberCode}
+                    </button>
+                  ) : (
+                    <span className="rd-record-member-badge" data-testid="pos-bill-detail-member-code">
+                      {bill.memberCode}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            )}
             <div className="pos-bd-kv-row">
               <dt>Items Billed</dt>
               <dd>
                 {itemsInfo.totalItemCount} {itemsInfo.totalItemCount === 1 ? 'item' : 'items'}
                 {itemsInfo.setupLineCount > 0 && itemsInfo.foodQuantityCount > 0
-                  ? ` (${itemsInfo.setupLineCount} setup, ${itemsInfo.foodQuantityCount} food)`
+                  ? ` (${itemsInfo.setupLineCount} gaming, ${itemsInfo.foodQuantityCount} food)`
                   : ''}
               </dd>
             </div>
@@ -400,6 +444,8 @@ export function PosBillDetailView({
               <Banknote size={16} />
             ) : mode === 'FULL_UPI' ? (
               <Smartphone size={16} />
+            ) : mode === 'FULL_WALLET' ? (
+              <Wallet size={16} />
             ) : (
               <Split size={16} />
             )}
@@ -407,6 +453,12 @@ export function PosBillDetailView({
           </div>
 
           <div className="pos-bd-payment-tiles">
+            {(walletAmt > 0 || mode === 'FULL_WALLET' || mode === 'PARTIAL_WALLET') && (
+              <div className="pos-bd-pay-tile is-wallet" data-testid="pos-bd-wallet-tile">
+                <span>Wallet Debited</span>
+                <strong>{formatInr(walletAmt)}</strong>
+              </div>
+            )}
             <div className="pos-bd-pay-tile is-cash">
               <span>Cash Received</span>
               <strong>{formatInr(bill.cashAmountInr)}</strong>
@@ -462,32 +514,52 @@ export function PosBillDetailView({
           <div className="pos-bd-items-group">
             <div className="pos-bd-items-group-label">
               <Gamepad2 size={14} />
-              <span>Gaming Setups ({bill.items.length})</span>
+              <span>
+                {bill.items.some(isQuantitySkuBillItem)
+                  ? `Gaming Products (${itemsInfo.setupLineCount})`
+                  : `Gaming Setups (${bill.items.length})`}
+              </span>
             </div>
 
             <div className="pos-bd-items-list">
-              {bill.items.map((item) => (
-                <div key={item.id} className="pos-bd-item-row">
-                  <div className="pos-bd-item-main">
-                    <div className="pos-bd-item-title">
-                      <strong>{item.setupNameSnapshot}</strong>
-                      <span className="pos-bd-item-cat">{item.categoryLabelSnapshot}</span>
-                      <span className="pos-bd-item-players">{item.playerCount}P</span>
-                    </div>
-                    <div className="pos-bd-item-breakdown">
-                      <span>
-                        Initial {formatPosDurationMinutes(item.initialDurationMinutes)} @ {formatInr(item.hourlyRateSnapshotInr)}/hr = {formatInr(item.initialAmountInr)}
-                      </span>
-                      {item.extensionCount > 0 && (
-                        <span>
-                          · Ext {item.extensionCount}×30m (+{item.extensionDurationMinutes}m) @ {formatInr(item.extensionRate30mSnapshotInr)} = {formatInr(item.extensionAmountInr)}
-                        </span>
+              {bill.items.map((item) => {
+                const isSku = isQuantitySkuBillItem(item);
+                return (
+                  <div key={item.id} className="pos-bd-item-row">
+                    <div className="pos-bd-item-main">
+                      {isSku ? (
+                        <>
+                          <div className="pos-bd-item-title">
+                            <strong>{formatPosBillGamingItemTitle(item)}</strong>
+                          </div>
+                          <div className="pos-bd-item-breakdown">
+                            <span>{formatPosBillGamingItemPricingMeta(item)}</span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="pos-bd-item-title">
+                            <strong>{item.setupNameSnapshot}</strong>
+                            <span className="pos-bd-item-cat">{item.categoryLabelSnapshot}</span>
+                            <span className="pos-bd-item-players">{item.playerCount}P</span>
+                          </div>
+                          <div className="pos-bd-item-breakdown">
+                            <span>
+                              Initial {formatPosDurationMinutes(item.initialDurationMinutes)} @ {formatInr(item.hourlyRateSnapshotInr)}/hr = {formatInr(item.initialAmountInr)}
+                            </span>
+                            {item.extensionCount > 0 && (
+                              <span>
+                                · Ext {item.extensionCount}×30m (+{item.extensionDurationMinutes}m) @ {formatInr(item.extensionRate30mSnapshotInr)} = {formatInr(item.extensionAmountInr)}
+                              </span>
+                            )}
+                          </div>
+                        </>
                       )}
                     </div>
+                    <strong className="pos-bd-item-total">{formatInr(item.lineTotalInr)}</strong>
                   </div>
-                  <strong className="pos-bd-item-total">{formatInr(item.lineTotalInr)}</strong>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -558,6 +630,8 @@ export function PosBillDetailView({
               const nextCash = Number((audit.afterSnapshot as Record<string, unknown>)?.cashAmountInr ?? 0);
               const prevUpi = Number((audit.beforeSnapshot as Record<string, unknown>)?.upiAmountInr ?? 0);
               const nextUpi = Number((audit.afterSnapshot as Record<string, unknown>)?.upiAmountInr ?? 0);
+              const prevWallet = Number((audit.beforeSnapshot as Record<string, unknown>)?.walletAmountInr ?? 0);
+              const nextWallet = Number((audit.afterSnapshot as Record<string, unknown>)?.walletAmountInr ?? 0);
               return (
                 <div key={audit.id} className="pos-bd-audit-item">
                   <div className="pos-bd-audit-top">
@@ -569,7 +643,9 @@ export function PosBillDetailView({
                   <p className="pos-bd-audit-reason">{audit.correctionReason}</p>
                   {(prevTotal > 0 || nextTotal > 0) && (
                     <div className="pos-bd-audit-delta">
-                      Total {formatInr(prevTotal)} → {formatInr(nextTotal)} · Cash {formatInr(prevCash)} → {formatInr(nextCash)} · UPI {formatInr(prevUpi)} → {formatInr(nextUpi)}
+                      Total {formatInr(prevTotal)} → {formatInr(nextTotal)}
+                      {(prevWallet > 0 || nextWallet > 0) && ` · Wallet ${formatInr(prevWallet)} → ${formatInr(nextWallet)}`}
+                      {' · '}Cash {formatInr(prevCash)} → {formatInr(nextCash)} · UPI {formatInr(prevUpi)} → {formatInr(nextUpi)}
                     </div>
                   )}
                 </div>

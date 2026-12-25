@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Check, ExternalLink, Monitor, RefreshCw, Save, Tv } from 'lucide-react';
 import { DisplayLayoutMode, PhysicalStationInfo } from '@rd-dashboard/shared';
 import { fetchDisplayProfile, fetchSetupsList, saveDisplayProfileApi } from '../../services/api.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { NavItem } from '../layout/Sidebar.tsx';
 
 interface DisplaySettingsViewProps {
   onNavigate: (view: NavItem) => void;
+  previewAllowAdmin?: boolean;
 }
 
 const STATION_GROUPS: Array<{ category: PhysicalStationInfo['category']; label: string }> = [
@@ -23,7 +25,12 @@ const LAYOUTS: Array<{ id: DisplayLayoutMode; title: string; copy: string }> = [
   { id: 'smart', title: 'Smart Display Panel', copy: 'Adaptive 4-slot high-impact dashboard showing active sessions, upcoming reservations, and live alerts.' },
 ];
 
-export function DisplaySettingsView({ onNavigate }: DisplaySettingsViewProps) {
+export function DisplaySettingsView({
+  onNavigate,
+  previewAllowAdmin = false,
+}: DisplaySettingsViewProps) {
+  const { isAdmin } = useVerifiedAccountRole();
+  const canEditDisplay = Boolean(previewAllowAdmin || isAdmin);
   const [stations, setStations] = useState<PhysicalStationInfo[]>([]);
   const [selectedStationIds, setSelectedStationIds] = useState<string[]>([]);
   const [layoutMode, setLayoutMode] = useState<DisplayLayoutMode>('board');
@@ -56,6 +63,7 @@ export function DisplaySettingsView({ onNavigate }: DisplaySettingsViewProps) {
   }, [load]);
 
   const toggleStation = (stationId: string) => {
+    if (!canEditDisplay) return;
     setSavedMessage(null);
     setSelectedStationIds((current) => (
       current.includes(stationId)
@@ -65,6 +73,7 @@ export function DisplaySettingsView({ onNavigate }: DisplaySettingsViewProps) {
   };
 
   const save = async () => {
+    if (!canEditDisplay) return;
     setSaving(true);
     setError(null);
     setSavedMessage(null);
@@ -109,12 +118,19 @@ export function DisplaySettingsView({ onNavigate }: DisplaySettingsViewProps) {
             <ExternalLink size={16} />
             <span>Open TV Display</span>
           </a>
-          <button type="button" className="btn btn-secondary" onClick={() => void save()} disabled={loading || saving}>
-            <Save size={15} /> {saving ? 'Saving…' : 'Save changes'}
-          </button>
+          {canEditDisplay && (
+            <button type="button" className="btn btn-secondary" onClick={() => void save()} disabled={loading || saving}>
+              <Save size={15} /> {saving ? 'Saving…' : 'Save changes'}
+            </button>
+          )}
         </div>
       </header>
 
+      {!canEditDisplay && (
+        <div className="pos-info-banner" role="status" data-testid="display-settings-readonly-banner">
+          <span>Read-only counter view: Only Admin accounts can modify customer TV display configuration.</span>
+        </div>
+      )}
       {error && <div className="apple-error-banner display-settings-error" role="alert">{error}</div>}
       {savedMessage && <div className="display-settings-saved" role="status"><Check size={16} /> {savedMessage}</div>}
 
@@ -137,8 +153,10 @@ export function DisplaySettingsView({ onNavigate }: DisplaySettingsViewProps) {
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    disabled={!canEditDisplay}
                     className={`display-settings-layout ${selected ? 'is-selected' : ''}`}
                     onClick={() => {
+                      if (!canEditDisplay) return;
                       setLayoutMode(layout.id);
                       setSavedMessage(null);
                     }}
@@ -171,8 +189,12 @@ export function DisplaySettingsView({ onNavigate }: DisplaySettingsViewProps) {
               <div className="display-settings-selection-actions">
                 <button
                   type="button"
-                  onClick={() => { setSelectedStationIds([]); setSavedMessage(null); }}
-                  disabled={selectedStationIds.length === 0}
+                  onClick={() => {
+                    if (!canEditDisplay) return;
+                    setSelectedStationIds([]);
+                    setSavedMessage(null);
+                  }}
+                  disabled={!canEditDisplay || selectedStationIds.length === 0}
                   aria-label="Show all setups on the TV"
                 >
                   Show all
@@ -192,7 +214,12 @@ export function DisplaySettingsView({ onNavigate }: DisplaySettingsViewProps) {
                         const selected = selectedStationIds.includes(station.id);
                         return (
                           <label key={station.id} className={`display-station-option ${selected ? 'is-selected' : ''}`}>
-                            <input type="checkbox" checked={selected} onChange={() => toggleStation(station.id)} />
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              disabled={!canEditDisplay}
+                              onChange={() => toggleStation(station.id)}
+                            />
                             <span>{station.name}</span>
                             {selected && <Check size={14} />}
                           </label>

@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertCircle,
   ArrowLeft,
   BarChart3,
   Bell,
+  CalendarClock,
   Check,
   CheckCircle2,
-  ChevronRight,
+  Clock,
   Cloud,
   CloudOff,
   Copy,
@@ -19,7 +21,7 @@ import {
   Lock,
   LogOut,
   Monitor,
-  PlusCircle,
+  Plus,
   Printer,
   Receipt,
   RefreshCw,
@@ -27,6 +29,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
+  Timer,
+  Trash2,
   Tv,
   Wifi,
   X,
@@ -34,18 +38,39 @@ import {
 import type { PosSetupCategory } from '@rd-dashboard/shared';
 import { SystemStatusState } from '../../hooks/useSystemStatus.ts';
 import { useStaffProfile, type PreviewUserSeed } from '../../hooks/useStaffProfile.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { getOfflineQueueState, syncQueuedMutations } from '../../services/api.ts';
 import {
+  addGamingPlayerTierRule,
+  editGamingPlayerTierRule,
+  removeGamingPlayerTierRule,
   resetGamingRatesToDefaults,
   updateGamingRateRule,
   useLiveGamingRates,
 } from '../../services/gamingRatesStore.ts';
 import {
+  setPriceApplicabilityOption,
+  usePriceApplicability,
+} from '../../services/priceApplicabilityStore.ts';
+import {
+  PRICE_APPLICABILITY_GROUPS,
+  PRICE_APPLICABILITY_OPTIONS,
+  countEnabledPriceApplicability,
+  type PriceApplicabilityKey,
+} from '../../utils/priceApplicabilityModel.ts';
+import {
+  createDurationOptionId,
+  formatStandardDurationLabel,
   GAMING_RATE_CATEGORIES,
   getDefaultGamingRates,
-  validateGamingRateEdit,
+  isTwoHourDurationAllowedForCategory,
+  resolveEffectiveDurationOptions,
+  validateDurationOptionsDraft,
+  validatePlayerTierInput,
+  type DurationOptionDraft,
   type GamingRateCategoryMeta,
   type GamingRateRuleRecord,
+  type GamingVariantModelMeta,
 } from '../../utils/gamingRatesModel.ts';
 import type { FullAppRoute } from '../../utils/navigationModel.ts';
 import {
@@ -419,25 +444,12 @@ export function PaymentMethodsView({ onNavigate }: { onNavigate: (view: FullAppR
               <dt>Partial Split Billing</dt>
               <dd><span className="rd-status-inline is-success">Cash + UPI split enabled</span></dd>
             </div>
-            <div className="rd-kv-row">
-              <dt>Saved Payment Cards</dt>
-              <dd>Tokenized gateway not connected yet</dd>
-            </div>
           </dl>
 
           <div className="rd-ps-inline-actions">
             <button
               type="button"
-              id="payments-open-add-card-btn"
               className="rd-ps-primary-btn"
-              onClick={() => onNavigate('settings-add-card')}
-            >
-              <PlusCircle size={15} />
-              <span>Add Card</span>
-            </button>
-            <button
-              type="button"
-              className="rd-ps-secondary-btn"
               onClick={() => onNavigate('pos-bills')}
             >
               <Receipt size={15} />
@@ -453,34 +465,6 @@ export function PaymentMethodsView({ onNavigate }: { onNavigate: (view: FullAppR
             </button>
           </div>
         </article>
-
-        <article className="rd-pe-card">
-          <div className="rd-pe-card-header">
-            <div>
-              <span className="rd-pe-kicker">CARD VAULTING</span>
-              <h3>Add &amp; Verify Card</h3>
-            </div>
-          </div>
-
-          <p className="rd-detail-copy">
-            Open the dedicated Add Card screen to validate card formatting or prepare for tokenized card settlement. RD Time never stores raw card numbers or CVV codes locally or in Firestore.
-          </p>
-
-          <div className="rd-ps-group-card is-embedded" style={{ marginTop: '0.8rem' }}>
-            <button
-              type="button"
-              className="rd-ps-row"
-              onClick={() => onNavigate('settings-add-card')}
-            >
-              <span className="rd-ps-row-icon"><CreditCard size={17} /></span>
-              <span className="rd-ps-row-copy">
-                <span className="rd-ps-row-label">Add New Card</span>
-                <span className="rd-ps-row-sub">Mastercard, Visa, RuPay &amp; Amex format check</span>
-              </span>
-              <ChevronRight size={16} className="rd-ps-row-chevron" />
-            </button>
-          </div>
-        </article>
       </div>
     </div>
   );
@@ -488,38 +472,136 @@ export function PaymentMethodsView({ onNavigate }: { onNavigate: (view: FullAppR
 
 // ─── 5. Gaming Setup & Live Rate Management Page ─────────────────────────────
 
-interface EditingRateTarget {
+interface TierEditorModalState {
+  readonly mode: 'edit' | 'add';
   readonly categoryMeta: GamingRateCategoryMeta;
+  readonly variantModel?: GamingVariantModelMeta;
+  readonly existingRule?: GamingRateRuleRecord;
+  readonly existingPlayerCounts: readonly number[];
+}
+
+interface RemoveTierConfirmState {
+  readonly categoryMeta: GamingRateCategoryMeta;
+  readonly variantModel?: GamingVariantModelMeta;
   readonly rule: GamingRateRuleRecord;
 }
 
-export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: FullAppRoute) => void }) {
+function buildDefaultDurationDrafts(
+  category: PosSetupCategory,
+  rule?: GamingRateRuleRecord,
+): DurationOptionDraft[] {
+  if (rule) {
+    return resolveEffectiveDurationOptions(rule).map((opt) => ({
+      id: opt.id,
+      label: opt.label,
+      durationMinutesStr: String(opt.durationMinutes),
+      priceStr: String(opt.priceInr),
+      isActive: opt.isActive !== false,
+      sortOrder: opt.sortOrder,
+    }));
+  }
+
+  const base: DurationOptionDraft[] = [
+    {
+      id: 'dur-30m',
+      label: '30 Minutes',
+      durationMinutesStr: '30',
+      priceStr: '70',
+      isActive: true,
+      sortOrder: 1,
+    },
+    {
+      id: 'dur-60m',
+      label: '1 Hour',
+      durationMinutesStr: '60',
+      priceStr: '130',
+      isActive: true,
+      sortOrder: 2,
+    },
+  ];
+  if (isTwoHourDurationAllowedForCategory(category)) {
+    base.push({
+      id: 'dur-120m',
+      label: '2 Hours',
+      durationMinutesStr: '120',
+      priceStr: '260',
+      isActive: true,
+      sortOrder: 3,
+    });
+  }
+  return base;
+}
+
+function suggestNextDurationMinutes(
+  category: PosSetupCategory,
+  drafts: readonly DurationOptionDraft[],
+): number {
+  const used = new Set(
+    drafts.map((d) => Math.trunc(Number(d.durationMinutesStr))).filter((n) => Number.isFinite(n) && n > 0),
+  );
+  const candidates = isTwoHourDurationAllowedForCategory(category)
+    ? [30, 60, 120, 90, 45, 180, 15, 240]
+    : [30, 60, 90, 45, 15, 180, 240];
+  for (const mins of candidates) {
+    if (!used.has(mins)) return mins;
+  }
+  let fallback = 15;
+  while (used.has(fallback) || (!isTwoHourDurationAllowedForCategory(category) && fallback === 120)) {
+    fallback += 15;
+  }
+  return fallback;
+}
+
+function formatCompactDurationHeading(minutes: number, label: string): string {
+  if (minutes === 30) return '30 Min';
+  if (minutes === 60) return '1 Hour';
+  if (minutes === 120) return '2 Hours';
+  return label;
+}
+
+export function GamingSetupsManageView({
+  onNavigate,
+  previewAllowAdmin = false,
+}: {
+  onNavigate: (view: FullAppRoute) => void;
+  previewAllowAdmin?: boolean;
+}) {
+  const { isAdmin } = useVerifiedAccountRole();
+  const canEditRates = Boolean(previewAllowAdmin || isAdmin);
   const liveRates = useLiveGamingRates();
+  const priceApplicability = usePriceApplicability();
   const [categoryFilter, setCategoryFilter] = useState<PosSetupCategory | 'ALL'>('ALL');
-  const [editingTarget, setEditingTarget] = useState<EditingRateTarget | null>(null);
-  const [hourlyInput, setHourlyInput] = useState<string>('');
-  const [extensionInput, setExtensionInput] = useState<string>('');
+  const [modalState, setModalState] = useState<TierEditorModalState | null>(null);
+  const [playerCountStr, setPlayerCountStr] = useState<string>('1');
+  const [durationDrafts, setDurationDrafts] = useState<DurationOptionDraft[]>([]);
+  const [pendingDeleteDurationId, setPendingDeleteDurationId] = useState<string | null>(null);
+  const [activeInput, setActiveInput] = useState<boolean>(true);
   const [confirmMajorChange, setConfirmMajorChange] = useState<boolean>(false);
   const [attemptedSubmit, setAttemptedSubmit] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [removeTierTarget, setRemoveTierTarget] = useState<RemoveTierConfirmState | null>(null);
 
   const defaultRates = useMemo(() => getDefaultGamingRates(), []);
-  const hasCustomRates = useMemo(
-    () =>
-      liveRates.some((rule) => {
-        const def = defaultRates.find(
-          (d) => d.category === rule.category && d.playerCount === rule.playerCount,
-        );
-        return (
-          !def ||
-          def.hourlyRateInr !== rule.hourlyRateInr ||
-          def.extensionRate30mInr !== rule.extensionRate30mInr
-        );
-      }),
-    [liveRates, defaultRates],
-  );
+  const hasCustomRates = useMemo(() => {
+    if (liveRates.length !== defaultRates.length) return true;
+    return liveRates.some((rule) => {
+      const def = defaultRates.find(
+        (d) =>
+          d.category === rule.category &&
+          d.playerCount === rule.playerCount &&
+          (d.setupId ?? null) === (rule.setupId ?? null),
+      );
+      if (!def) return true;
+      const curDurs = resolveEffectiveDurationOptions(rule);
+      const defDurs = resolveEffectiveDurationOptions(def);
+      return (
+        rule.isActive === false ||
+        JSON.stringify(curDurs) !== JSON.stringify(defDurs)
+      );
+    });
+  }, [liveRates, defaultRates]);
 
   const visibleCategories = useMemo(
     () =>
@@ -529,75 +611,284 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
     [categoryFilter],
   );
 
-  const openEditModal = (categoryMeta: GamingRateCategoryMeta, rule: GamingRateRuleRecord) => {
-    setEditingTarget({ categoryMeta, rule });
-    setHourlyInput(String(rule.hourlyRateInr));
-    setExtensionInput(String(rule.extensionRate30mInr));
-    setConfirmMajorChange(false);
-    setAttemptedSubmit(false);
-    setSaveError(null);
+  const getRulesForGroup = (
+    cat: GamingRateCategoryMeta,
+    variantModel?: GamingVariantModelMeta,
+  ): GamingRateRuleRecord[] => {
+    return liveRates
+      .filter((r) => {
+        if (r.category !== cat.category) return false;
+        if (variantModel) {
+          return r.setupId?.toLowerCase() === variantModel.setupId.toLowerCase();
+        }
+        return !r.setupId;
+      })
+      .sort((a, b) => a.playerCount - b.playerCount);
   };
 
-  const closeEditModal = () => {
-    if (saving) return;
-    setEditingTarget(null);
-    setSaveError(null);
-    setAttemptedSubmit(false);
-    setConfirmMajorChange(false);
-  };
-
-  const validation = useMemo(() => {
-    if (!editingTarget) return null;
-    return validateGamingRateEdit({
-      hourlyRateStr: hourlyInput,
-      extensionRate30mStr: extensionInput,
-      previousHourlyRateInr: editingTarget.rule.hourlyRateInr,
-      previousExtensionRate30mInr: editingTarget.rule.extensionRate30mInr,
+  const openEditTierModal = (
+    categoryMeta: GamingRateCategoryMeta,
+    rule: GamingRateRuleRecord,
+    groupRules: readonly GamingRateRuleRecord[],
+    variantModel?: GamingVariantModelMeta,
+  ) => {
+    if (!canEditRates) return;
+    setModalState({
+      mode: 'edit',
+      categoryMeta,
+      variantModel,
+      existingRule: rule,
+      existingPlayerCounts: groupRules.map((r) => r.playerCount),
     });
-  }, [editingTarget, hourlyInput, extensionInput]);
-
-  const handleSaveRate = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!editingTarget || !validation) return;
-    setAttemptedSubmit(true);
+    setPlayerCountStr(String(rule.playerCount));
+    setDurationDrafts(buildDefaultDurationDrafts(categoryMeta.category, rule));
+    setPendingDeleteDurationId(null);
+    setActiveInput(rule.isActive !== false);
+    setConfirmMajorChange(false);
+    setAttemptedSubmit(false);
     setSaveError(null);
+  };
 
-    if (!validation.valid || validation.hourlyRateInr === null || validation.extensionRate30mInr === null) {
-      setSaveError(validation.summaryError || 'Please enter valid whole-INR rates.');
+  const openAddTierModal = (
+    categoryMeta: GamingRateCategoryMeta,
+    groupRules: readonly GamingRateRuleRecord[],
+    variantModel?: GamingVariantModelMeta,
+  ) => {
+    if (!canEditRates) return;
+    const existingCounts = groupRules.map((r) => r.playerCount);
+    const availableCount = Array.from(
+      { length: categoryMeta.maxPlayers },
+      (_, idx) => idx + 1,
+    ).find((n) => !existingCounts.includes(n));
+
+    if (!availableCount) {
+      setToastMessage(
+        `${variantModel?.label ?? categoryMeta.shortLabel} already has tiers for all supported players (max ${categoryMeta.maxPlayers}P).`,
+      );
       return;
     }
 
-    if (validation.requiresLargeChangeConfirm && !confirmMajorChange) {
+    setModalState({
+      mode: 'add',
+      categoryMeta,
+      variantModel,
+      existingPlayerCounts: existingCounts,
+    });
+    setPlayerCountStr(String(availableCount));
+    setDurationDrafts(buildDefaultDurationDrafts(categoryMeta.category));
+    setPendingDeleteDurationId(null);
+    setActiveInput(true);
+    setConfirmMajorChange(false);
+    setAttemptedSubmit(false);
+    setSaveError(null);
+  };
+
+  const closeModal = () => {
+    if (saving) return;
+    setModalState(null);
+    setPendingDeleteDurationId(null);
+    setSaveError(null);
+    setAttemptedSubmit(false);
+    setConfirmMajorChange(false);
+  };
+
+  const playerValidation = useMemo(() => {
+    if (!modalState) return null;
+    return validatePlayerTierInput({
+      category: modalState.categoryMeta.category,
+      playerCountStr,
+      existingPlayerCounts: modalState.existingPlayerCounts,
+      editingPlayerCount: modalState.existingRule?.playerCount,
+    });
+  }, [modalState, playerCountStr]);
+
+  const durationsValidation = useMemo(() => {
+    if (!modalState) return null;
+    return validateDurationOptionsDraft({
+      category: modalState.categoryMeta.category,
+      drafts: durationDrafts,
+      previousDurations: modalState.existingRule
+        ? resolveEffectiveDurationOptions(modalState.existingRule)
+        : undefined,
+    });
+  }, [modalState, durationDrafts]);
+
+  const handleAddDurationDraft = () => {
+    if (!modalState) return;
+    const nextMins = suggestNextDurationMinutes(modalState.categoryMeta.category, durationDrafts);
+    const nextLabel = formatStandardDurationLabel(nextMins);
+    const ref60 = durationDrafts.find((d) => Math.trunc(Number(d.durationMinutesStr)) === 60);
+    const ref60Price = ref60 && /^\d+$/.test(ref60.priceStr.trim()) ? Number(ref60.priceStr.trim()) : 120;
+    const suggestedPrice = Math.max(0, Math.round((ref60Price * nextMins) / 60));
+
+    setDurationDrafts((prev) => [
+      ...prev,
+      {
+        id: createDurationOptionId(nextMins, Math.random().toString(36).slice(2, 6)),
+        label: nextLabel,
+        durationMinutesStr: String(nextMins),
+        priceStr: String(suggestedPrice),
+        isActive: true,
+        sortOrder: prev.length + 1,
+      },
+    ]);
+    setSaveError(null);
+  };
+
+  const handleUpdateDurationDraft = (
+    id: string,
+    patch: Partial<DurationOptionDraft>,
+  ) => {
+    setDurationDrafts((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+    );
+    setSaveError(null);
+  };
+
+  const handleConfirmRemoveDurationDraft = (id: string) => {
+    if (durationDrafts.length <= 1) {
+      setSaveError('At least one duration option is required per player tier.');
+      setPendingDeleteDurationId(null);
+      return;
+    }
+    setDurationDrafts((prev) => prev.filter((d) => d.id !== id));
+    setPendingDeleteDurationId(null);
+    setSaveError(null);
+  };
+
+  const handleSaveTierModal = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!modalState || !playerValidation || !durationsValidation) return;
+    setAttemptedSubmit(true);
+    setSaveError(null);
+
+    if (!playerValidation.valid || playerValidation.playerCount === null) {
+      setSaveError(playerValidation.error || 'Please enter a valid player count.');
+      return;
+    }
+
+    if (durationDrafts.length === 0) {
+      setSaveError('Add at least one duration option before saving.');
+      return;
+    }
+
+    if (!durationsValidation.valid) {
+      setSaveError(durationsValidation.summaryError || 'Please fix invalid duration or price fields.');
+      return;
+    }
+
+    if (durationsValidation.requiresLargeChangeConfirm && !confirmMajorChange) {
       setSaveError('Please confirm this tariff change (≥ 25% difference) before saving.');
       return;
     }
 
     setSaving(true);
     try {
-      const result = await updateGamingRateRule({
-        category: editingTarget.categoryMeta.category,
-        playerCount: editingTarget.rule.playerCount,
-        hourlyRateInr: validation.hourlyRateInr,
-        extensionRate30mInr: validation.extensionRate30mInr,
-      });
+      const targetSetupId =
+        modalState.variantModel?.setupId ?? modalState.existingRule?.setupId ?? null;
+      const targetLabel =
+        modalState.variantModel?.label ?? modalState.categoryMeta.shortLabel;
+      const nextPlayers = playerValidation.playerCount;
+      const nextDurations = durationsValidation.parsedOptions;
 
-      const playerLbl = `${editingTarget.rule.playerCount} ${editingTarget.rule.playerCount === 1 ? 'Player' : 'Players'}`;
+      const result =
+        modalState.mode === 'add'
+          ? await addGamingPlayerTierRule({
+              category: modalState.categoryMeta.category,
+              setupId: targetSetupId,
+              playerCount: nextPlayers,
+              durationOptions: nextDurations,
+              isActive: activeInput,
+            })
+          : await editGamingPlayerTierRule({
+              category: modalState.categoryMeta.category,
+              setupId: targetSetupId,
+              previousPlayerCount: modalState.existingRule!.playerCount,
+              nextPlayerCount: nextPlayers,
+              durationOptions: nextDurations,
+              isActive: activeInput,
+            });
+
+      const playerLbl = `${nextPlayers} ${nextPlayers === 1 ? 'Player' : 'Players'}`;
+      const priceSummary = nextDurations
+        .map((d) => `${formatCompactDurationHeading(d.durationMinutes, d.label)} ₹${d.priceInr}${d.isActive ? '' : ' (Paused)'}`)
+        .join(' · ');
+      const statusTxt = activeInput ? 'Active' : 'Inactive (hidden from POS)';
       setToastMessage(
-        `Updated ${editingTarget.categoryMeta.shortLabel} (${playerLbl}) to ₹${validation.hourlyRateInr}/hr · +30m ₹${validation.extensionRate30mInr}.${
+        `${modalState.mode === 'add' ? 'Added' : 'Updated'} ${targetLabel} (${playerLbl}): ${priceSummary} · ${statusTxt}.${
           result.cloudNotice ? ` ${result.cloudNotice}` : ' Live across New Session, Booking & POS.'
         }`,
       );
-      setEditingTarget(null);
+      setModalState(null);
+      setPendingDeleteDurationId(null);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Unable to save gaming rate. Please try again.');
+      setSaveError(err instanceof Error ? err.message : 'Unable to save tier configuration. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleTierActive = async (
+    cat: GamingRateCategoryMeta,
+    rule: GamingRateRuleRecord,
+    variantModel?: GamingVariantModelMeta,
+  ) => {
+    const nextActive = rule.isActive === false;
+    const targetSetupId = variantModel?.setupId ?? rule.setupId ?? null;
+    const targetLabel = variantModel?.label ?? cat.shortLabel;
+    const playerLbl = `${rule.playerCount} ${rule.playerCount === 1 ? 'Player' : 'Players'}`;
+    try {
+      await updateGamingRateRule({
+        category: cat.category,
+        setupId: targetSetupId,
+        playerCount: rule.playerCount,
+        hourlyRateInr: rule.hourlyRateInr,
+        extensionRate30mInr: rule.extensionRate30mInr,
+        twoHourRateInr: isTwoHourDurationAllowedForCategory(cat.category) ? rule.twoHourRateInr : undefined,
+        durationOptions: resolveEffectiveDurationOptions(rule),
+        isActive: nextActive,
+      });
+      setToastMessage(
+        `${nextActive ? 'Enabled' : 'Disabled'} ${targetLabel} (${playerLbl}) in POS billing.`,
+      );
+    } catch (err) {
+      setToastMessage(
+        err instanceof Error ? err.message : 'Unable to update pricing rule status.',
+      );
+    }
+  };
+
+  const handleConfirmRemoveTier = async () => {
+    if (!removeTierTarget || saving) return;
+    setSaving(true);
+    try {
+      const targetSetupId =
+        removeTierTarget.variantModel?.setupId ?? removeTierTarget.rule.setupId ?? null;
+      const targetLabel =
+        removeTierTarget.variantModel?.label ?? removeTierTarget.categoryMeta.shortLabel;
+      const playerLbl = `${removeTierTarget.rule.playerCount} ${removeTierTarget.rule.playerCount === 1 ? 'Player' : 'Players'}`;
+      await removeGamingPlayerTierRule({
+        category: removeTierTarget.categoryMeta.category,
+        setupId: targetSetupId,
+        playerCount: removeTierTarget.rule.playerCount,
+      });
+      setToastMessage(
+        `Removed ${targetLabel} (${playerLbl}) from active POS menus. Historical bills and running sessions remain untouched.`,
+      );
+      setRemoveTierTarget(null);
+    } catch (err) {
+      setToastMessage(
+        err instanceof Error ? err.message : 'Unable to remove player tier.',
+      );
+      setRemoveTierTarget(null);
     } finally {
       setSaving(false);
     }
   };
 
   const handleResetDefaults = () => {
-    resetGamingRatesToDefaults();
-    setToastMessage('Restored all 11 gaming rate tiers to standard RD Game Zone tariffs.');
+    const restored = resetGamingRatesToDefaults();
+    setToastMessage(`Restored all ${restored.length} standard gaming model & category rate tiers.`);
   };
 
   const totalStations = GAMING_RATE_CATEGORIES.reduce((sum, cat) => sum + cat.stationIds.length, 0);
@@ -621,10 +912,10 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
       {/* Charcoal + Orange Overview Hero */}
       <section className="rd-gr-hero" aria-label="Gaming setups and rates summary">
         <div className="rd-gr-hero-copy">
-          <span className="rd-gr-hero-eyebrow">RD GAME ZONE · LIVE TARIFF MATRIX</span>
+          <span className="rd-gr-hero-eyebrow">RD GAME ZONE · DYNAMIC TARIFF CONFIGURATOR</span>
           <h2>Gaming Setups &amp; Session Rates</h2>
           <p>
-            Manage hourly and 30-minute extension rates for all 16 gaming stations. Updates apply immediately to new sessions, Advanced Bookings, and POS bills.
+            Configure player tiers, custom durations, ₹0 promotional slots, and active POS visibility across all 16 stations. PCs support 2-hour pricing; consoles stay streamlined on 30-min, 1-hour, and custom durations.
           </p>
         </div>
         <div className="rd-gr-hero-stats">
@@ -634,14 +925,27 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
           </div>
           <div className="rd-gr-hero-stat">
             <strong className="tabular-nums">{GAMING_RATE_CATEGORIES.length}</strong>
-            <span>Tiers</span>
+            <span>Categories</span>
           </div>
           <div className="rd-gr-hero-stat">
             <strong className="tabular-nums">{liveRates.length}</strong>
-            <span>Live Rates</span>
+            <span>Active Tiers</span>
           </div>
         </div>
       </section>
+
+      {!canEditRates && (
+        <div
+          className="pos-info-banner"
+          role="status"
+          data-testid="gaming-rates-readonly-banner"
+          style={{ marginBottom: '0.85rem' }}
+        >
+          <span>
+            Read-only counter view: Gaming setup pricing tiers and tariff visibility can only be changed by Admin accounts.
+          </span>
+        </div>
+      )}
 
       {toastMessage && (
         <div className="rd-gr-toast" role="status" data-testid="gaming-rate-toast">
@@ -666,6 +970,103 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
           </button>
         </div>
       )}
+
+      {/* Price Applicability & Display Section */}
+      <section
+        className="rd-pa-card"
+        aria-labelledby="rd-pa-heading"
+        data-testid="price-applicability-section"
+      >
+        <div className="rd-pa-head">
+          <div className="rd-pa-head-copy">
+            <span className="rd-pa-eyebrow">TARIFF VISIBILITY CONTROLS</span>
+            <h2 id="rd-pa-heading">Price Applicability &amp; Display</h2>
+            <p>
+              Select where configured gaming tariffs are applicable and displayed. Session mode selectors and time controls remain active regardless of these checkboxes.
+            </p>
+          </div>
+          <span className="rd-pa-count tabular-nums" data-testid="price-applicability-count">
+            {countEnabledPriceApplicability(priceApplicability)}/{PRICE_APPLICABILITY_OPTIONS.length} active
+          </span>
+        </div>
+
+        <div className="rd-pa-groups">
+          {PRICE_APPLICABILITY_GROUPS.map((group) => {
+            const options = PRICE_APPLICABILITY_OPTIONS.filter(
+              (opt) => opt.group === group.id,
+            );
+            const renderOptionIcon = (key: PriceApplicabilityKey) => {
+              switch (key) {
+                case 'fixedTimer':
+                  return <Clock size={17} />;
+                case 'openTimer':
+                  return <Timer size={17} />;
+                case 'advancedBooking':
+                  return <CalendarClock size={17} />;
+                case 'nextAvailable':
+                  return <Activity size={17} />;
+                case 'posBills':
+                  return <Receipt size={17} />;
+              }
+            };
+
+            return (
+              <div
+                key={group.id}
+                className="rd-pa-group"
+                data-testid={`price-applicability-group-${group.id}`}
+              >
+                <div className="rd-pa-group-head">
+                  <h3>{group.title}</h3>
+                  <span>{group.description}</span>
+                </div>
+
+                <div className="rd-pa-options">
+                  {options.map((option) => {
+                    const checked = Boolean(priceApplicability[option.key]);
+                    const inputId = `price-app-${option.key}`;
+                    return (
+                      <label
+                        key={option.key}
+                        htmlFor={inputId}
+                        className={`rd-pa-option ${checked ? 'is-active' : 'is-inactive'}`}
+                        data-testid={`price-applicability-item-${option.key}`}
+                      >
+                        <input
+                          id={inputId}
+                          type="checkbox"
+                          className="rd-pa-checkbox"
+                          checked={checked}
+                          disabled={!canEditRates}
+                          onChange={(e) => {
+                            if (!canEditRates) return;
+                            const nextVal = e.target.checked;
+                            setPriceApplicabilityOption(option.key, nextVal);
+                            setToastMessage(
+                              `${option.label} tariff display ${nextVal ? 'enabled' : 'disabled'}. Saved locally for this counter.`,
+                            );
+                          }}
+                          data-testid={`price-applicability-toggle-${option.key}`}
+                        />
+                        <span className="rd-pa-option-icon" aria-hidden="true">
+                          {renderOptionIcon(option.key)}
+                        </span>
+                        <span className="rd-pa-option-body">
+                          <strong>{option.label}</strong>
+                          <small>{option.description}</small>
+                        </span>
+                        <span className={`rd-pa-state ${checked ? 'is-on' : 'is-off'}`}>
+                          {checked ? 'Active' : 'Off'}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Category Filter Strip + Optional Reset */}
       <div className="rd-gr-filter-row">
@@ -695,7 +1096,7 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
           ))}
         </div>
 
-        {hasCustomRates && (
+        {canEditRates && hasCustomRates && (
           <button
             type="button"
             className="rd-gr-reset-btn"
@@ -708,14 +1109,118 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
         )}
       </div>
 
-      {/* Category Cards with Station Inventory & Editable Hourly / 30m Extension Rates */}
+      {/* Category Cards with Dynamic Model Subsections, Player Tiers & Duration Cards */}
       <div className="rd-gr-grid">
         {visibleCategories.map((cat) => {
-          const categoryRules = cat.playerTiers
-            .map((pCount) =>
-              liveRates.find((r) => r.category === cat.category && r.playerCount === pCount),
-            )
-            .filter((r): r is GamingRateRuleRecord => Boolean(r));
+          const renderTierRow = (
+            rule: GamingRateRuleRecord,
+            groupRules: readonly GamingRateRuleRecord[],
+            variantModel?: GamingVariantModelMeta,
+          ) => {
+            const durations = resolveEffectiveDurationOptions(rule);
+            const isActive = rule.isActive !== false;
+            const setupKey = variantModel ? `-${variantModel.setupId}` : '';
+            const rowLabel = variantModel ? variantModel.label : cat.shortLabel;
+            return (
+              <div
+                key={`${rule.category}${setupKey}-${rule.playerCount}p`}
+                className={`rd-gr-tier-row ${!isActive ? 'is-inactive' : ''}`}
+                role="listitem"
+                data-testid={`gaming-rate-row-${rule.category}${setupKey}-${rule.playerCount}p`}
+              >
+                <div className="rd-gr-tier-info">
+                  <div className="rd-gr-tier-head-line">
+                    <span className="rd-gr-tier-players">
+                      <PlayersCountSvg size={15} />
+                      <span>
+                        {rule.playerCount} {rule.playerCount === 1 ? 'Player' : 'Players'}
+                      </span>
+                    </span>
+                    <span className={`rd-gr-tier-status ${isActive ? 'is-active' : 'is-inactive'}`}>
+                      {isActive ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
+
+                  <div className="rd-gr-tier-durations">
+                    {durations.length === 0 ? (
+                      <div className="rd-gr-dur-empty">
+                        No durations configured — click Edit Rate to add durations.
+                      </div>
+                    ) : (
+                      durations.map((dur) => {
+                        const durKey =
+                          dur.durationMinutes === 30
+                            ? '30m'
+                            : dur.durationMinutes === 60
+                              ? 'hourly'
+                              : dur.durationMinutes === 120
+                                ? '2h'
+                                : `${dur.durationMinutes}m`;
+                        const isPrimary = dur.durationMinutes === 60;
+                        return (
+                          <div
+                            key={dur.id}
+                            className={`rd-gr-dur-cell ${isPrimary ? 'is-primary' : ''} ${!dur.isActive ? 'is-dur-paused' : ''}`}
+                            data-testid={`gaming-dur-cell-${rule.category}${setupKey}-${rule.playerCount}p-${dur.durationMinutes}m`}
+                          >
+                            <div className="rd-gr-dur-cell-top">
+                              <span>{formatCompactDurationHeading(dur.durationMinutes, dur.label)}</span>
+                              {!dur.isActive && <small className="rd-gr-dur-paused-tag">Paused</small>}
+                            </div>
+                            <strong
+                              className="tabular-nums"
+                              data-testid={`gaming-rate-${durKey}-${rule.category}${setupKey}-${rule.playerCount}p`}
+                            >
+                              ₹{dur.priceInr.toLocaleString('en-IN')}
+                            </strong>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {canEditRates && (
+                  <div className="rd-gr-tier-right">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isActive}
+                      className={`rd-gr-toggle-btn ${isActive ? 'is-on' : 'is-off'}`}
+                      onClick={() => void handleToggleTierActive(cat, rule, variantModel)}
+                      aria-label={`Toggle ${rowLabel} ${rule.playerCount} player rule active`}
+                      data-testid={`toggle-rate-active-${rule.category}${setupKey}-${rule.playerCount}p`}
+                    >
+                      {isActive ? 'Active' : 'Inactive'}
+                    </button>
+                    <button
+                      type="button"
+                      className="rd-gr-edit-btn"
+                      onClick={() => openEditTierModal(cat, rule, groupRules, variantModel)}
+                      data-testid={`edit-rate-btn-${rule.category}${setupKey}-${rule.playerCount}p`}
+                      aria-label={`Edit ${rowLabel} ${rule.playerCount} player rate`}
+                    >
+                      <Edit3 size={14} />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="rd-gr-remove-tier-btn"
+                      onClick={() => setRemoveTierTarget({ categoryMeta: cat, variantModel, rule })}
+                      data-testid={`remove-rate-btn-${rule.category}${setupKey}-${rule.playerCount}p`}
+                      aria-label={`Remove ${rowLabel} ${rule.playerCount} player tier`}
+                      title={`Remove ${rowLabel} ${rule.playerCount}P tier`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          const categoryRules = getRulesForGroup(cat);
+          const categoryCanAddTier = categoryRules.length < cat.maxPlayers;
 
           return (
             <section
@@ -748,51 +1253,90 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
                 ))}
               </div>
 
-              <div className="rd-gr-tiers" role="list" aria-label={`${cat.title} rates`}>
-                {categoryRules.map((rule) => (
-                  <div
-                    key={`${rule.category}-${rule.playerCount}p`}
-                    className="rd-gr-tier-row"
-                    role="listitem"
-                    data-testid={`gaming-rate-row-${rule.category}-${rule.playerCount}p`}
-                  >
-                    <div className="rd-gr-tier-info">
-                      <span className="rd-gr-tier-players">
-                        <PlayersCountSvg size={15} />
-                        <span>
-                          {rule.playerCount} {rule.playerCount === 1 ? 'Player' : 'Players'}
-                        </span>
-                      </span>
-                      <span className="rd-gr-tier-ext tabular-nums">
-                        +30 min extension: <strong>₹{rule.extensionRate30mInr.toLocaleString('en-IN')}</strong>
-                      </span>
-                    </div>
+              {cat.variantModels && cat.variantModels.length > 0 ? (
+                <div className="rd-gr-variant-sections">
+                  {cat.variantModels.map((variant) => {
+                    const modelRules = getRulesForGroup(cat, variant);
+                    const activeCount = modelRules.filter((r) => r.isActive !== false).length;
+                    const canAddModelTier = modelRules.length < cat.maxPlayers;
 
-                    <div className="rd-gr-tier-right">
-                      <div className="rd-gr-tier-hourly">
-                        <strong
-                          className="tabular-nums"
-                          data-testid={`gaming-rate-hourly-${rule.category}-${rule.playerCount}p`}
-                        >
-                          ₹{rule.hourlyRateInr.toLocaleString('en-IN')}
-                        </strong>
-                        <span>per hour</span>
+                    return (
+                      <div
+                        key={variant.setupId}
+                        className="rd-gr-variant-block"
+                        data-testid={`gaming-rate-model-${variant.setupId}`}
+                      >
+                        <div className="rd-gr-variant-head">
+                          <div className="rd-gr-variant-title-wrap">
+                            <span className="rd-gr-station-dot" aria-hidden="true" />
+                            <h4>{variant.label}</h4>
+                          </div>
+                          <div className="rd-gr-variant-head-right">
+                            <span className="rd-gr-variant-count tabular-nums">
+                              {activeCount}/{modelRules.length} Active
+                            </span>
+                            {canEditRates && (
+                              <button
+                                type="button"
+                                className="rd-gr-add-tier-btn"
+                                disabled={!canAddModelTier}
+                                onClick={() => openAddTierModal(cat, modelRules, variant)}
+                                data-testid={`add-tier-btn-${variant.setupId}`}
+                                aria-label={`Add player tier for ${variant.label}`}
+                              >
+                                <Plus size={13} strokeWidth={2.6} />
+                                <span>{canAddModelTier ? 'Add Tier' : `Max ${cat.maxPlayers}P`}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {modelRules.length === 0 ? (
+                          <div className="rd-gr-empty-tiers" data-testid={`empty-tiers-${variant.setupId}`}>
+                            <span>No player tiers configured for {variant.label}.</span>
+                          </div>
+                        ) : (
+                          <div className="rd-gr-tiers" role="list" aria-label={`${variant.label} rates`}>
+                            {modelRules.map((rule) => renderTierRow(rule, modelRules, variant))}
+                          </div>
+                        )}
                       </div>
-
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rd-gr-variant-block">
+                  <div className="rd-gr-variant-head">
+                    <div className="rd-gr-variant-title-wrap">
+                      <span className="rd-gr-station-dot" aria-hidden="true" />
+                      <h4>Player Tiers ({categoryRules.length}/{cat.maxPlayers}P max)</h4>
+                    </div>
+                    {canEditRates && (
                       <button
                         type="button"
-                        className="rd-gr-edit-btn"
-                        onClick={() => openEditModal(cat, rule)}
-                        data-testid={`edit-rate-btn-${rule.category}-${rule.playerCount}p`}
-                        aria-label={`Edit ${cat.shortLabel} ${rule.playerCount} player rate`}
+                        className="rd-gr-add-tier-btn"
+                        disabled={!categoryCanAddTier}
+                        onClick={() => openAddTierModal(cat, categoryRules)}
+                        data-testid={`add-tier-btn-${cat.category}`}
+                        aria-label={`Add player tier for ${cat.shortLabel}`}
                       >
-                        <Edit3 size={14} />
-                        <span>Edit Rate</span>
+                        <Plus size={13} strokeWidth={2.6} />
+                        <span>{categoryCanAddTier ? 'Add Tier' : `Max ${cat.maxPlayers}P`}</span>
                       </button>
-                    </div>
+                    )}
                   </div>
-                ))}
-              </div>
+
+                  {categoryRules.length === 0 ? (
+                    <div className="rd-gr-empty-tiers" data-testid={`empty-tiers-${cat.category}`}>
+                      <span>No player tiers configured for {cat.shortLabel}.</span>
+                    </div>
+                  ) : (
+                    <div className="rd-gr-tiers" role="list" aria-label={`${cat.title} rates`}>
+                      {categoryRules.map((rule) => renderTierRow(rule, categoryRules))}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           );
         })}
@@ -802,7 +1346,7 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
       <div className="rd-gr-safety-note">
         <ShieldCheck size={18} />
         <div>
-          <strong>Historical Bill &amp; Active Session Protection:</strong> Updating a gaming rate applies only to new sessions, new Advanced Bookings, and new POS bills. Existing finalized bills, historical receipts, and active running sessions retain their original locked tariff snapshots.
+          <strong>Historical Bill &amp; Active Session Protection:</strong> Adding, editing, pausing, or removing pricing tiers &amp; durations applies only to future sessions, bookings, and POS bills. Existing finalized bills, historical receipts, and running sessions retain their original locked tariff snapshots.
         </div>
       </div>
 
@@ -825,120 +1369,275 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
         </button>
       </div>
 
-      {/* Edit Gaming Rate Modal */}
-      {editingTarget && validation && (
+      {/* Add / Edit Gaming Rate & Dynamic Durations Modal */}
+      {modalState && playerValidation && durationsValidation && typeof document !== 'undefined' && createPortal(
         <div
           className="rd-gr-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="rd-gr-edit-title"
-          data-testid="edit-gaming-rate-modal"
-          onClick={closeEditModal}
+          data-testid={modalState.mode === 'add' ? 'add-gaming-tier-modal' : 'edit-gaming-rate-modal'}
+          onClick={closeModal}
         >
           <form
-            className="rd-gr-modal"
-            onSubmit={(e) => void handleSaveRate(e)}
+            className="rd-gr-modal is-wide"
+            onSubmit={(e) => void handleSaveTierModal(e)}
             onClick={(e) => e.stopPropagation()}
             noValidate
           >
             <div className="rd-gr-modal-head">
               <div className="rd-gr-modal-head-lead">
                 <GamingSetupIcon
-                  kind={editingTarget.categoryMeta.category}
+                  kind={modalState.categoryMeta.category}
                   variant="badge"
                   tone="orange"
                   size={46}
                 />
                 <div>
                   <h2 id="rd-gr-edit-title">
-                    Edit {editingTarget.categoryMeta.shortLabel} Rate
+                    {modalState.mode === 'add' ? 'Add' : 'Edit'}{' '}
+                    {modalState.variantModel?.label ?? modalState.categoryMeta.shortLabel} Tier
                   </h2>
                   <span className="rd-gr-modal-sub">
-                    {editingTarget.rule.playerCount}{' '}
-                    {editingTarget.rule.playerCount === 1 ? 'Player' : 'Players'} ·{' '}
-                    {editingTarget.categoryMeta.stationLabels.join(', ')}
+                    Max hardware capacity: {modalState.categoryMeta.maxPlayers}{' '}
+                    {modalState.categoryMeta.maxPlayers === 1 ? 'player' : 'players'} ·{' '}
+                    {isTwoHourDurationAllowedForCategory(modalState.categoryMeta.category)
+                      ? 'PC (supports 30m / 1h / 2h / custom)'
+                      : 'Console/TV (2-hour disabled)'}
                   </span>
                 </div>
               </div>
               <button
                 type="button"
                 className="rd-gr-modal-close"
-                onClick={closeEditModal}
+                onClick={closeModal}
                 aria-label="Close rate editor"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <div className="rd-gr-current-banner">
-              <div className="rd-gr-current-cell">
-                <span>Current Hourly Rate</span>
-                <strong className="tabular-nums">
-                  ₹{editingTarget.rule.hourlyRateInr.toLocaleString('en-IN')}/hr
-                </strong>
-              </div>
-              <div className="rd-gr-current-cell">
-                <span>Current +30m Extension</span>
-                <strong className="tabular-nums">
-                  ₹{editingTarget.rule.extensionRate30mInr.toLocaleString('en-IN')}/30m
-                </strong>
-              </div>
-            </div>
-
+            {/* Editable Player Count Selector */}
             <div className="rd-gr-field">
-              <label htmlFor="rd-gr-hourly-input">New Hourly Rate (INR)</label>
-              <div className="rd-gr-input-wrap">
-                <span className="rd-gr-input-prefix" aria-hidden="true">₹</span>
-                <input
-                  id="rd-gr-hourly-input"
-                  type="text"
-                  inputMode="numeric"
-                  className={`rd-gr-input tabular-nums ${attemptedSubmit && validation.hourlyError ? 'has-error' : ''}`}
-                  value={hourlyInput}
-                  onChange={(e) => {
-                    setHourlyInput(e.target.value);
-                    setSaveError(null);
-                  }}
-                  placeholder="e.g. 240"
-                  disabled={saving}
-                  autoFocus
-                  data-testid="edit-rate-hourly-input"
-                />
-              </div>
-              {attemptedSubmit && validation.hourlyError && (
-                <span className="rd-gr-field-err" role="alert" data-testid="edit-rate-hourly-error">
-                  {validation.hourlyError}
+              <label htmlFor="rd-gr-player-count-select">Player Count</label>
+              <select
+                id="rd-gr-player-count-select"
+                className={`rd-gr-select ${attemptedSubmit && playerValidation.error ? 'has-error' : ''}`}
+                value={playerCountStr}
+                onChange={(e) => {
+                  setPlayerCountStr(e.target.value);
+                  setSaveError(null);
+                }}
+                disabled={saving}
+                data-testid="tier-player-count-select"
+              >
+                {Array.from(
+                  { length: modalState.categoryMeta.maxPlayers },
+                  (_, idx) => idx + 1,
+                ).map((count) => {
+                  const takenByAnother =
+                    modalState.existingPlayerCounts.includes(count) &&
+                    count !== modalState.existingRule?.playerCount;
+                  return (
+                    <option key={count} value={String(count)} disabled={takenByAnother}>
+                      {count} {count === 1 ? 'Player' : 'Players'}
+                      {takenByAnother ? ' (Already configured)' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+              {attemptedSubmit && playerValidation.error && (
+                <span className="rd-gr-field-err" role="alert" data-testid="tier-player-count-error">
+                  {playerValidation.error}
                 </span>
               )}
             </div>
 
-            <div className="rd-gr-field">
-              <label htmlFor="rd-gr-ext-input">New 30-Minute Extension Rate (INR)</label>
-              <div className="rd-gr-input-wrap">
-                <span className="rd-gr-input-prefix" aria-hidden="true">₹</span>
-                <input
-                  id="rd-gr-ext-input"
-                  type="text"
-                  inputMode="numeric"
-                  className={`rd-gr-input tabular-nums ${attemptedSubmit && validation.extensionError ? 'has-error' : ''}`}
-                  value={extensionInput}
-                  onChange={(e) => {
-                    setExtensionInput(e.target.value);
-                    setSaveError(null);
-                  }}
-                  placeholder="e.g. 120"
+            {/* Dynamic Duration Options Editor */}
+            <div className="rd-gr-durations-editor">
+              <div className="rd-gr-durations-editor-head">
+                <div>
+                  <strong>Duration Options &amp; Prices (₹)</strong>
+                  <span>₹0 is supported. Negative or non-integer amounts are blocked.</span>
+                </div>
+                <button
+                  type="button"
+                  className="rd-gr-add-dur-btn"
+                  onClick={handleAddDurationDraft}
                   disabled={saving}
-                  data-testid="edit-rate-extension-input"
-                />
+                  data-testid="add-duration-option-btn"
+                >
+                  <Plus size={14} strokeWidth={2.6} />
+                  <span>Add Duration</span>
+                </button>
               </div>
-              {attemptedSubmit && validation.extensionError && (
-                <span className="rd-gr-field-err" role="alert" data-testid="edit-rate-extension-error">
-                  {validation.extensionError}
-                </span>
-              )}
+
+              <div className="rd-gr-dur-draft-list">
+                {durationDrafts.map((draft, idx) => {
+                  const rowErrors = durationsValidation.errorsById[draft.id];
+                  const isConfirmDelete = pendingDeleteDurationId === draft.id;
+                  const cleanMins = Math.trunc(Number(draft.durationMinutesStr));
+                  const legacyRateInputTestId =
+                    cleanMins === 30
+                      ? 'edit-rate-extension-input'
+                      : cleanMins === 60
+                        ? 'edit-rate-hourly-input'
+                        : cleanMins === 120
+                          ? 'edit-rate-two-hour-input'
+                          : undefined;
+
+                  return (
+                    <div
+                      key={draft.id}
+                      className={`rd-gr-dur-draft-row ${!draft.isActive ? 'is-paused' : ''}`}
+                      data-testid={`duration-draft-row-${idx}`}
+                    >
+                      <div className="rd-gr-dur-draft-fields">
+                        <div className="rd-gr-field">
+                          <label htmlFor={`dur-label-${draft.id}`}>Duration Label</label>
+                          <input
+                            id={`dur-label-${draft.id}`}
+                            type="text"
+                            className={`rd-gr-plain-input ${attemptedSubmit && rowErrors?.labelError ? 'has-error' : ''}`}
+                            value={draft.label}
+                            onChange={(e) =>
+                              handleUpdateDurationDraft(draft.id, { label: e.target.value })
+                            }
+                            placeholder="e.g. 90 Minutes"
+                            disabled={saving}
+                            data-testid={`dur-label-input-${idx}`}
+                          />
+                          {attemptedSubmit && rowErrors?.labelError && (
+                            <span className="rd-gr-field-err" role="alert">
+                              {rowErrors.labelError}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="rd-gr-field">
+                          <label htmlFor={`dur-mins-${draft.id}`}>Minutes</label>
+                          <input
+                            id={`dur-mins-${draft.id}`}
+                            type="text"
+                            inputMode="numeric"
+                            className={`rd-gr-plain-input tabular-nums ${attemptedSubmit && rowErrors?.minutesError ? 'has-error' : ''}`}
+                            value={draft.durationMinutesStr}
+                            onChange={(e) =>
+                              handleUpdateDurationDraft(draft.id, {
+                                durationMinutesStr: e.target.value,
+                              })
+                            }
+                            placeholder="e.g. 90"
+                            disabled={saving}
+                            data-testid={`dur-minutes-input-${idx}`}
+                          />
+                          {attemptedSubmit && rowErrors?.minutesError && (
+                            <span className="rd-gr-field-err" role="alert" data-testid={`dur-minutes-error-${idx}`}>
+                              {rowErrors.minutesError}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="rd-gr-field">
+                          <label htmlFor={`dur-price-${draft.id}`}>Price (₹)</label>
+                          <div className="rd-gr-input-wrap">
+                            <span className="rd-gr-input-prefix" aria-hidden="true">₹</span>
+                            <input
+                              id={`dur-price-${draft.id}`}
+                              type="text"
+                              inputMode="numeric"
+                              className={`rd-gr-input tabular-nums ${attemptedSubmit && rowErrors?.priceError ? 'has-error' : ''}`}
+                              value={draft.priceStr}
+                              onChange={(e) =>
+                                handleUpdateDurationDraft(draft.id, { priceStr: e.target.value })
+                              }
+                              placeholder="0"
+                              disabled={saving}
+                              data-testid={legacyRateInputTestId ?? `dur-price-input-${idx}`}
+                            />
+                          </div>
+                          {attemptedSubmit && rowErrors?.priceError && (
+                            <span className="rd-gr-field-err" role="alert" data-testid={`dur-price-error-${idx}`}>
+                              {rowErrors.priceError}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rd-gr-dur-draft-actions">
+                        <label className="rd-gr-dur-active-chk">
+                          <input
+                            type="checkbox"
+                            checked={draft.isActive}
+                            onChange={(e) =>
+                              handleUpdateDurationDraft(draft.id, { isActive: e.target.checked })
+                            }
+                            disabled={saving}
+                            data-testid={`dur-active-toggle-${idx}`}
+                          />
+                          <span>{draft.isActive ? 'Active in POS' : 'Paused'}</span>
+                        </label>
+
+                        {isConfirmDelete ? (
+                          <div className="rd-gr-inline-confirm">
+                            <button
+                              type="button"
+                              className="rd-gr-inline-confirm-yes"
+                              onClick={() => handleConfirmRemoveDurationDraft(draft.id)}
+                              data-testid={`dur-confirm-remove-${idx}`}
+                            >
+                              Confirm Remove
+                            </button>
+                            <button
+                              type="button"
+                              className="rd-gr-inline-confirm-no"
+                              onClick={() => setPendingDeleteDurationId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="rd-gr-dur-remove-btn"
+                            disabled={saving || durationDrafts.length <= 1}
+                            onClick={() => setPendingDeleteDurationId(draft.id)}
+                            aria-label={`Remove duration ${draft.label || idx + 1}`}
+                            data-testid={`dur-remove-btn-${idx}`}
+                          >
+                            <Trash2 size={13} />
+                            <span>Remove</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            {validation.valid && validation.requiresLargeChangeConfirm && (
+            <label className="rd-gr-active-toggle-box">
+              <input
+                type="checkbox"
+                checked={activeInput}
+                onChange={(e) => {
+                  setActiveInput(e.target.checked);
+                  setSaveError(null);
+                }}
+                disabled={saving}
+                data-testid="edit-rate-active-toggle"
+              />
+              <div>
+                <strong>Active Player Tier in POS Menu</strong>
+                <span>
+                  {activeInput
+                    ? 'Visible and selectable for new POS bills.'
+                    : 'Disabled — all durations in this player tier are hidden from POS.'}
+                </span>
+              </div>
+            </label>
+
+            {durationsValidation.valid && durationsValidation.requiresLargeChangeConfirm && (
               <label className="rd-gr-confirm-box" data-testid="edit-rate-major-confirm">
                 <input
                   type="checkbox"
@@ -949,8 +1648,10 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
                   }}
                 />
                 <span>
-                  Confirm major rate update ({validation.changeSummary}) for{' '}
-                  {editingTarget.categoryMeta.stationLabels.join(', ')}.
+                  Confirm major rate update ({durationsValidation.changeSummary}) for{' '}
+                  {modalState.variantModel
+                    ? modalState.variantModel.label
+                    : modalState.categoryMeta.stationLabels.join(', ')}.
                 </span>
               </label>
             )}
@@ -973,7 +1674,7 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
               <button
                 type="button"
                 className="rd-gr-btn-cancel"
-                onClick={closeEditModal}
+                onClick={closeModal}
                 disabled={saving}
               >
                 Cancel
@@ -985,11 +1686,77 @@ export function GamingSetupsManageView({ onNavigate }: { onNavigate: (view: Full
                 data-testid="edit-rate-save-btn"
               >
                 <Check size={16} strokeWidth={2.7} />
-                <span>{saving ? 'Saving Rate…' : 'Save Rate'}</span>
+                <span>
+                  {saving
+                    ? 'Saving…'
+                    : modalState.mode === 'add'
+                      ? 'Add Player Tier'
+                      : 'Save Changes'}
+                </span>
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* Confirm Remove Player Tier Dialog (Accessible In-App Modal) */}
+      {removeTierTarget && typeof document !== 'undefined' && createPortal(
+        <div
+          className="rd-gr-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rd-gr-remove-title"
+          data-testid="confirm-remove-tier-modal"
+          onClick={() => !saving && setRemoveTierTarget(null)}
+        >
+          <div className="rd-gr-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="rd-gr-modal-head">
+              <div>
+                <h2 id="rd-gr-remove-title">Remove Player Tier?</h2>
+                <span className="rd-gr-modal-sub">
+                  {removeTierTarget.variantModel?.label ?? removeTierTarget.categoryMeta.shortLabel} ·{' '}
+                  {removeTierTarget.rule.playerCount}{' '}
+                  {removeTierTarget.rule.playerCount === 1 ? 'Player' : 'Players'}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="rd-gr-modal-close"
+                onClick={() => !saving && setRemoveTierTarget(null)}
+                aria-label="Cancel remove tier"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p className="rd-gr-remove-desc">
+              This removes the <strong>{removeTierTarget.rule.playerCount}-player</strong> tier and its duration SKUs from future POS selection menus. All historical bills, receipts, and active running sessions remain untouched.
+            </p>
+
+            <div className="rd-gr-modal-actions">
+              <button
+                type="button"
+                className="rd-gr-btn-cancel"
+                disabled={saving}
+                onClick={() => setRemoveTierTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="rd-gr-btn-danger"
+                disabled={saving}
+                onClick={() => void handleConfirmRemoveTier()}
+                data-testid="confirm-remove-tier-btn"
+              >
+                <Trash2 size={15} />
+                <span>{saving ? 'Removing…' : 'Remove Tier'}</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

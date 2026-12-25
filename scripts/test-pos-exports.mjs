@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import ExcelJS from 'exceljs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const clientRequire = createRequire(path.join(rootDir, 'client/package.json'));
+const ExcelJS = clientRequire('exceljs');
 import {
   createPosBillSnapshot,
 } from '../client/src/utils/posPricing.ts';

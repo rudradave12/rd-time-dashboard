@@ -768,7 +768,7 @@ try {
       reasonBox.dispatchEvent(new Event('input', { bubbles: true }));
       await new Promise((r) => setTimeout(r, 40));
 
-      const fullCashRadio = [...document.querySelectorAll('[aria-labelledby="pos-correct-modal-title"] [role="radio"]')].find((b) => b.textContent.includes('Full Cash'));
+      const fullCashRadio = [...document.querySelectorAll('[aria-labelledby="pos-correct-modal-title"] [role="radio"]')].find((b) => b.textContent.trim() === 'Cash' || b.textContent.includes('Cash'));
       fullCashRadio.click();
       await new Promise((r) => setTimeout(r, 50));
 

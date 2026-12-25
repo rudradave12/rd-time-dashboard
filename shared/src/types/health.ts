@@ -28,6 +28,19 @@ export interface HealthGoogleSheetsStatus {
   retryAttempts: number;
 }
 
+export interface HealthCapabilitiesInfo {
+  authProvider: 'firebase-email-password' | 'legacy-password' | 'none';
+  deviceSessionStore: 'supabase' | 'memory';
+  deviceSessionsPersistent: boolean;
+  deviceSessionsPersistentReady?: boolean;
+  firebaseAdminRevocationConfigured: boolean;
+  supabaseBackendConfigured: boolean;
+  walletSplitOperatorEnabled?: boolean;
+  walletSplitSupported: boolean;
+  corsConfigured: boolean;
+  productionReady: boolean;
+}
+
 export interface HealthCheckResponse {
   status: 'ok' | 'degraded' | 'error';
   serverName: string;
@@ -39,4 +52,5 @@ export interface HealthCheckResponse {
   network: HealthNetworkInfo;
   realtime: HealthRealtimeStatus;
   googleSheets: HealthGoogleSheetsStatus;
+  capabilities?: HealthCapabilitiesInfo;
 }

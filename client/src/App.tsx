@@ -15,9 +15,15 @@ import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
 import { useLiveSessions } from './hooks/useLiveSessions.ts';
 import { fetchConflictsApi } from './services/api.ts';
 import { DashboardAccessGate } from './components/auth/DashboardAccessGate.tsx';
-import { signOutFromFirebase } from './services/firebase.ts';
+import { firebaseAuth, signOutFromFirebase } from './services/firebase.ts';
 import { useOverlayScrollLock } from './hooks/useOverlayScrollLock.ts';
 import { printerService } from './services/printerService.ts';
+import { SessionCompletionToast } from './components/session/SessionCompletionToast.tsx';
+import type { FinalizedBillOutcome } from './components/session/EndConfirmModal.tsx';
+import {
+  buildSessionCompletionToast,
+  type SessionCompletionToastPayload,
+} from './utils/sessionCompletionToast.ts';
 
 const CustomerDisplay = lazy(() =>
   import('./components/display/CustomerDisplay.tsx').then((m) => ({ default: m.CustomerDisplay }))
@@ -76,9 +82,6 @@ const ProfileView = lazy(() =>
 const ProfileEditView = lazy(() =>
   import('./components/views/ProfileEditView.tsx').then((m) => ({ default: m.ProfileEditView }))
 );
-const AddCardView = lazy(() =>
-  import('./components/views/AddCardView.tsx').then((m) => ({ default: m.AddCardView }))
-);
 const NotificationsSettingsView = lazy(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.NotificationsSettingsView }))
 );
@@ -90,6 +93,11 @@ const SecuritySettingsView = lazy(() =>
 );
 const PaymentMethodsView = lazy(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.PaymentMethodsView }))
+);
+const DigitalWalletHomeView = lazy(() =>
+  import('./components/views/DigitalWalletHomeView.tsx').then((m) => ({
+    default: m.DigitalWalletHomeView,
+  }))
 );
 const GamingSetupsManageView = lazy(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.GamingSetupsManageView }))
@@ -151,7 +159,7 @@ export default function App() {
 
   if (isPrototype) {
     return (
-      <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#FFF6EE', color: '#24232B', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'system-ui, sans-serif' }}>Loading RD Time Design System…</div>}>
+      <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#FFF6EE', color: '#24232B', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'system-ui, sans-serif' }}>Loading RD GAME ZONE…</div>}>
         <DesignSystemPreview />
       </Suspense>
     );
@@ -232,6 +240,8 @@ function updateBrowserUrl(view: FullAppRoute, entityId?: string) {
 function DashboardWorkspace() {
   const [initialState] = useState(getInitialLocationState);
   const [currentView, setCurrentView] = useState<FullAppRoute>(initialState.view);
+  const [walletReturnRoute, setWalletReturnRoute] = useState<FullAppRoute>('settings');
+  const [walletInitialMemberId, setWalletInitialMemberId] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string>(initialState.sessionId);
   const [selectedHistoryOrderId, setSelectedHistoryOrderId] = useState<string>(initialState.orderId);
   const [selectedBookingId, setSelectedBookingId] = useState<string>(initialState.bookingId);
@@ -241,6 +251,8 @@ function DashboardWorkspace() {
   const [selectedStationForBooking, setSelectedStationForBooking] = useState<string | undefined>(undefined);
   const [conflictsCount, setConflictsCount] = useState<number>(0);
   const [isPosFocusedFlow, setIsPosFocusedFlow] = useState<boolean>(false);
+  const [isOpsDetailOpen, setIsOpsDetailOpen] = useState<boolean>(false);
+  const [completionToast, setCompletionToast] = useState<SessionCompletionToastPayload | null>(null);
   const [bookingPrefill, setBookingPrefill] = useState<{
     stationId?: string;
     dateStr?: string;
@@ -313,6 +325,15 @@ function DashboardWorkspace() {
             ? entityId ?? selectedSessionId
             : undefined;
 
+    if (target === 'settings-digital-wallet') {
+      if (currentView !== 'settings-digital-wallet') {
+        setWalletReturnRoute(currentView);
+      }
+      setWalletInitialMemberId(entityId ?? null);
+    } else {
+      setWalletInitialMemberId(null);
+    }
+
     setCurrentView(target);
     updateBrowserUrl(target, urlEntity);
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -359,6 +380,19 @@ function DashboardWorkspace() {
     reloadSummary();
   };
 
+  const handleSessionBillFinalized = (outcome: FinalizedBillOutcome) => {
+    setCompletionToast(
+      buildSessionCompletionToast({
+        bill: outcome.bill,
+        printStatus: outcome.printStatus,
+        errorMessage: outcome.errorMessage,
+      }),
+    );
+    refreshSessions();
+    reloadSummary();
+    navigateTo('dashboard');
+  };
+
   const handleSignOut = async () => {
     try {
       sessionStorage.setItem('rd_explicit_signout', '1');
@@ -379,7 +413,7 @@ function DashboardWorkspace() {
       activeSessionsCount={sessions.length}
       conflictsCount={conflictsCount}
       onSignOut={handleSignOut}
-      forceHideMobileNav={isPosFocusedFlow}
+      forceHideMobileNav={isPosFocusedFlow || (currentView === 'operations' && isOpsDetailOpen)}
     >
       <Suspense fallback={<div className="view-loading-shell" style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#856A5F' }}><span>Loading…</span></div>}>
         {currentView === 'dashboard' && (
@@ -395,6 +429,7 @@ function DashboardWorkspace() {
             onOpenBooking={handleOpenBooking}
             onOpenFoodItems={(session) => navigateTo('session-food', session.id)}
             onSelectSessionDetail={(id) => navigateTo('session-detail', id)}
+            onSessionBillFinalized={handleSessionBillFinalized}
           />
         )}
         {currentView === 'session-detail' && (
@@ -407,6 +442,7 @@ function DashboardWorkspace() {
               setBookingPrefill({ stationId });
               navigateTo('new-booking');
             }}
+            onSessionBillFinalized={handleSessionBillFinalized}
           />
         )}
         {currentView === 'session-food' && (
@@ -426,18 +462,44 @@ function DashboardWorkspace() {
           />
         )}
         {currentView === 'operations' && (
-          <OperationsBoardView onNavigate={navigateTo} />
+          <OperationsBoardView
+            onNavigate={(view, entityOrPrefill) => {
+              if (entityOrPrefill && typeof entityOrPrefill === 'object') {
+                if (view === 'new-session') {
+                  handleOpenBooking(entityOrPrefill.stationId);
+                  return;
+                }
+                if (view === 'new-booking') {
+                  setBookingPrefill(entityOrPrefill);
+                  navigateTo('new-booking');
+                  return;
+                }
+              }
+              navigateTo(view, typeof entityOrPrefill === 'string' ? entityOrPrefill : undefined);
+            }}
+            onOpenNewSession={(stationId) => handleOpenBooking(stationId)}
+            onOpenNewBooking={(prefill) => {
+              setBookingPrefill(prefill);
+              navigateTo('new-booking');
+            }}
+            onSessionChanged={() => {
+              refreshSessions();
+              reloadSummary();
+            }}
+            onSessionBillFinalized={handleSessionBillFinalized}
+            onDetailOpenChange={setIsOpsDetailOpen}
+          />
         )}
         {currentView === 'availability' && (
           <AvailabilityPlanningView
             onNavigate={(view, prefill) => {
-              if (prefill?.stationId) {
+              if (prefill && typeof prefill === 'object' && prefill.stationId) {
                 setSelectedStationForBooking(prefill.stationId);
               }
-              if (prefill) {
+              if (prefill && typeof prefill === 'object') {
                 setBookingPrefill(prefill);
               }
-              navigateTo(view);
+              navigateTo(view, typeof prefill === 'string' ? prefill : undefined);
             }}
             onSelectSetupForBooking={(stId, dStr, sIso, dur, pCount) => {
               setBookingPrefill({
@@ -514,6 +576,7 @@ function DashboardWorkspace() {
         )}
         {(currentView === 'pos-bills' ||
           currentView === 'pos-new-sale' ||
+          currentView === 'pos-collection' ||
           currentView === 'pos-all-bills' ||
           currentView === 'pos-bill-detail' ||
           currentView === 'pos-food' ||
@@ -560,8 +623,16 @@ function DashboardWorkspace() {
         {currentView === 'settings-payments' && (
           <PaymentMethodsView onNavigate={navigateTo} />
         )}
-        {currentView === 'settings-add-card' && (
-          <AddCardView onNavigate={navigateTo} />
+        {currentView === 'settings-digital-wallet' && (
+          <DigitalWalletHomeView
+            onNavigate={navigateTo}
+            onBack={() => {
+              setWalletInitialMemberId(null);
+              navigateTo(walletReturnRoute);
+            }}
+            staffUid={firebaseAuth?.currentUser?.uid ?? null}
+            initialMemberId={walletInitialMemberId}
+          />
         )}
         {currentView === 'settings-setups' && (
           <GamingSetupsManageView onNavigate={navigateTo} />
@@ -588,6 +659,10 @@ function DashboardWorkspace() {
           />
         )}
       </Suspense>
+      <SessionCompletionToast
+        toast={completionToast}
+        onDismiss={() => setCompletionToast(null)}
+      />
     </MainLayout>
   );
 }

@@ -14,6 +14,7 @@ import type {
   PosFinancialsFilter,
   PosPricingMatrixResponse,
   PosSetupCategory,
+  WalletMemberPass,
 } from '@rd-dashboard/shared';
 import {
   createPosBill,
@@ -21,6 +22,13 @@ import {
   fetchPosPricingRules,
   retryUnresolvedOperation,
 } from '../../services/posApi.ts';
+import { topupDigitalWalletMember } from '../../services/walletApi.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
+import {
+  DEFAULT_CAPABILITIES_EVALUATION,
+  fetchBackendCapabilities,
+  type CapabilitiesEvaluation,
+} from '../../services/capabilitiesService.ts';
 import {
   hydrateFoodItemsWithMedia,
   subscribeFoodCatalogChanged,
@@ -31,6 +39,8 @@ import {
 } from '../../services/gamingRatesStore.ts';
 import { mergeLiveRatesIntoPosMatrix } from '../../utils/gamingRatesModel.ts';
 import { usePosBills } from '../../hooks/usePosBills.ts';
+import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
+import { useBookings } from '../../hooks/useBookings.ts';
 import type { FullAppRoute } from '../../utils/navigationModel.ts';
 import type { FoodCartQuantities } from '../../utils/foodCatalogModel.ts';
 import { shouldHideGlobalNavInPos } from '../../utils/posSelectionModel.ts';
@@ -50,6 +60,7 @@ import {
 } from '../pos/PosFoodOrderingFlow.tsx';
 import { PosHistoryTable } from '../pos/PosHistoryTable.tsx';
 import { PosHomeView } from '../pos/PosHomeView.tsx';
+import { PosTodaysCollectionView } from '../pos/PosTodaysCollectionView.tsx';
 import '../../styles/pos-bills.css';
 
 export interface PosBillsViewProps {
@@ -65,7 +76,12 @@ export function PosBillsView({
   onNavigate,
   onFocusedFlowChange,
 }: PosBillsViewProps) {
+  const { isAdmin } = useVerifiedAccountRole();
+  const [backendCapabilities, setBackendCapabilities] = useState<CapabilitiesEvaluation>(
+    DEFAULT_CAPABILITIES_EVALUATION,
+  );
   const isNewSaleRoute = activeRoute === 'pos-new-sale';
+  const isCollectionRoute = activeRoute === 'pos-collection';
   const isAllBillsRoute = activeRoute === 'pos-all-bills';
   const isBillDetailRoute = activeRoute === 'pos-bill-detail';
   const isFoodOrderingRoute =
@@ -80,12 +96,15 @@ export function PosBillsView({
   const isPosHomeRoute = activeRoute === 'pos-bills';
 
   const [posFoodCart, setPosFoodCart] = useState<FoodCartQuantities>({});
-  const [billDetailReturnRoute, setBillDetailReturnRoute] = useState<'pos-bills' | 'pos-all-bills'>('pos-all-bills');
+  const [billDetailReturnRoute, setBillDetailReturnRoute] = useState<
+    'pos-bills' | 'pos-all-bills' | 'pos-collection'
+  >('pos-all-bills');
   const [selectedDetailBill, setSelectedDetailBill] = useState<PosBill | null>(null);
   const [activeRouteBillSnapshot, setActiveRouteBillSnapshot] = useState<PosBill | null>(null);
   const [isFreshDetailPreview, setIsFreshDetailPreview] = useState<boolean>(false);
   const [correctingBill, setCorrectingBill] = useState<PosBill | null>(null);
   const [deletingBill, setDeletingBill] = useState<PosBill | null>(null);
+  const [preselectedPosMember, setPreselectedPosMember] = useState<WalletMemberPass | null>(null);
   const [actionToast, setActionToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [retryingMutationId, setRetryingMutationId] = useState<string | null>(null);
 
@@ -111,6 +130,14 @@ export function PosBillsView({
       onFocusedFlowChange?.(false);
     };
   }, [activeRoute, isNewSaleRoute, isAllBillsRoute, isFinancialsRoute, onFocusedFlowChange]);
+
+  const liveSessionsHook = useLiveSessions({
+    enableClockTick: isNewSaleRoute,
+    disabled: !isNewSaleRoute,
+  });
+  const liveBookingsHook = useBookings({
+    disabled: !isNewSaleRoute,
+  });
 
   const [foodMediaVersion, setFoodMediaVersion] = useState<number>(0);
   const liveGamingRates = useLiveGamingRates();
@@ -169,10 +196,18 @@ export function PosBillsView({
 
   useEffect(() => {
     void loadPricing(false);
-    return subscribeFoodCatalogChanged(() => {
+    let cancelled = false;
+    void fetchBackendCapabilities().then((caps) => {
+      if (!cancelled) setBackendCapabilities(caps);
+    });
+    const unsubscribeFood = subscribeFoodCatalogChanged(() => {
       setFoodMediaVersion((v) => v + 1);
       void loadPricing(true);
     });
+    return () => {
+      cancelled = true;
+      unsubscribeFood();
+    };
   }, [loadPricing]);
 
   const refreshAllPosViews = useCallback(async () => {
@@ -183,9 +218,10 @@ export function PosBillsView({
   }, [refresh, refreshFinancials]);
 
   const handleBillCreated = async (bill: PosBill) => {
+    const walletPart = (bill.walletAmountInr ?? 0) > 0 ? `Wallet ₹${bill.walletAmountInr} · ` : '';
     setActionToast({
       type: 'success',
-      text: `Created bill ${bill.billNumber} (₹${bill.totalAmountInr} · Cash ₹${bill.cashAmountInr} / UPI ₹${bill.upiAmountInr}).`,
+      text: `Created bill ${bill.billNumber} (₹${bill.totalAmountInr} · ${walletPart}Cash ₹${bill.cashAmountInr} / UPI ₹${bill.upiAmountInr}).`,
     });
     await refreshAllPosViews();
   };
@@ -221,7 +257,10 @@ export function PosBillsView({
     }
     setActionToast({
       type: 'success',
-      text: `Permanently deleted ${result.billNumber} and deducted its Cash/UPI totals from Financials.`,
+      text:
+        result.deleteMode === 'VOID_REVERSAL'
+          ? `Voided & removed settled bill ${result.billNumber} from active sales, collections, and Financials (audit record retained).`
+          : `Permanently deleted ${result.billNumber} and cleared its linked local records.`,
     });
     await refreshAllPosViews();
   };
@@ -252,7 +291,10 @@ export function PosBillsView({
     }
   };
 
-  const handleOpenBillDetailPage = (bill: PosBill, returnRoute: 'pos-bills' | 'pos-all-bills' = 'pos-all-bills') => {
+  const handleOpenBillDetailPage = (
+    bill: PosBill,
+    returnRoute: 'pos-bills' | 'pos-all-bills' | 'pos-collection' = 'pos-all-bills',
+  ) => {
     setActiveRouteBillSnapshot(bill);
     setBillDetailReturnRoute(returnRoute);
     if (onNavigate) {
@@ -295,7 +337,7 @@ export function PosBillsView({
         onBackToPos={() => onNavigate?.('pos-bills')}
         onOpenCart={() => onNavigate?.('pos-cart')}
         onOpenCheckout={() => onNavigate?.('pos-checkout')}
-        onManageMenu={onNavigate ? () => onNavigate('food-menu') : undefined}
+        onManageMenu={isAdmin && onNavigate ? () => onNavigate('food-menu') : undefined}
       />
     );
   }
@@ -380,7 +422,40 @@ export function PosBillsView({
         </header>
       )}
 
-      {isFinancialsRoute && !isFinancialsSubRoute && (
+      {isFinancialsRoute && !isAdmin && (
+        <div className="pos-bills-page view-container" data-testid="pos-financials-admin-only">
+          <header className="pos-header-bar">
+            <div className="pos-header-copy">
+              <span className="pos-kicker">ACCESS RESTRICTED · ADMIN ONLY</span>
+              <h1 className="pos-title">POS Financials</h1>
+              <p className="pos-subtitle">
+                Revenue reconciliation, setup &amp; food breakdowns, and financial exports are restricted to Admin accounts.
+              </p>
+            </div>
+            {onNavigate && (
+              <div className="pos-header-controls">
+                <button
+                  type="button"
+                  className="btn btn-secondary compact"
+                  onClick={() => onNavigate('pos-bills')}
+                >
+                  <ArrowLeft size={14} />
+                  <span>POS Bills</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary compact"
+                  onClick={() => onNavigate('settings')}
+                >
+                  <span>Back to Settings</span>
+                </button>
+              </div>
+            )}
+          </header>
+        </div>
+      )}
+
+      {isFinancialsRoute && isAdmin && !isFinancialsSubRoute && (
         <header className="pos-header-bar">
           <div className="pos-header-copy">
             <span className="pos-kicker">SETTINGS · POS MANAGEMENT</span>
@@ -488,8 +563,11 @@ export function PosBillsView({
               : bills.find((b) => b.id === selectedBillId) ?? null
           }
           onBack={handleBackFromBillDetail}
-          onCorrectBill={(b) => setCorrectingBill(b)}
-          onDeleteBill={(b) => setDeletingBill(b)}
+          onCorrectBill={isAdmin ? (b) => setCorrectingBill(b) : undefined}
+          onDeleteBill={isAdmin ? (b) => setDeletingBill(b) : undefined}
+          onOpenWalletProfile={
+            onNavigate ? (memberIdOrCode) => onNavigate('settings-digital-wallet', memberIdOrCode) : undefined
+          }
         />
       )}
 
@@ -510,8 +588,22 @@ export function PosBillsView({
             await reconcilePending();
             await refreshAllPosViews();
           }}
-          onAddSale={() => onNavigate?.('pos-new-sale')}
+          onAddSale={() => {
+            setPreselectedPosMember(null);
+            onNavigate?.('pos-new-sale');
+          }}
+          onOpenTodaysCollection={() => onNavigate?.('pos-collection')}
           onSelectBill={(bill) => handleOpenBillDetailPage(bill, 'pos-bills')}
+        />
+      )}
+
+      {isCollectionRoute && !isBillDetailRoute && (
+        <PosTodaysCollectionView
+          bills={bills}
+          loading={loading}
+          onBackToPosHome={() => onNavigate?.('pos-bills')}
+          onSelectBill={(bill) => handleOpenBillDetailPage(bill, 'pos-collection')}
+          onRefresh={() => void refreshAllPosViews()}
         />
       )}
 
@@ -529,9 +621,30 @@ export function PosBillsView({
           onOpenAllBills={() => onNavigate?.('pos-all-bills')}
           onBackToPosHome={() => onNavigate?.('pos-bills')}
           onOpenFoodCounter={onNavigate ? () => onNavigate('pos-food') : undefined}
-          onManageMenu={onNavigate ? () => onNavigate('food-menu') : undefined}
-          onManageRates={onNavigate ? () => onNavigate('settings-setups') : undefined}
+          onManageMenu={isAdmin && onNavigate ? () => onNavigate('food-menu') : undefined}
+          onManageRates={isAdmin && onNavigate ? () => onNavigate('settings-setups') : undefined}
+          walletSplitSupported={backendCapabilities.walletSplitSupported}
+          preselectedMember={preselectedPosMember}
+          onConsumePreselectedMember={() => setPreselectedPosMember(null)}
+          onTopupMember={topupDigitalWalletMember}
+          onOpenWalletProfile={
+            onNavigate
+              ? (member) => onNavigate('settings-digital-wallet', member.id)
+              : undefined
+          }
           onUnresolvedCreate={() => void refresh(true)}
+          sessions={liveSessionsHook.sessions}
+          bookings={liveBookingsHook.upcomingBookings}
+          nowMs={liveSessionsHook.now}
+          sessionsLoaded={!liveSessionsHook.loading}
+          onViewLiveSessions={
+            onNavigate
+              ? () => {
+                  liveSessionsHook.refreshSessions();
+                  onNavigate('live-sessions');
+                }
+              : undefined
+          }
         />
       )}
 
@@ -546,13 +659,13 @@ export function PosBillsView({
           totalPages={totalPages}
           onChangeFilter={(patch) => setFilter((prev) => ({ ...prev, ...patch }))}
           onSelectBill={(bill) => handleOpenBillDetailPage(bill, 'pos-all-bills')}
-          onCorrectBill={(b) => setCorrectingBill(b)}
-          onDeleteBill={(b) => setDeletingBill(b)}
+          onCorrectBill={isAdmin ? (b) => setCorrectingBill(b) : undefined}
+          onDeleteBill={isAdmin ? (b) => setDeletingBill(b) : undefined}
           onStaleBillNotFound={() => void refreshAllPosViews()}
         />
       )}
 
-      {activeRoute === 'pos-financials-food' && (
+      {isAdmin && activeRoute === 'pos-financials-food' && (
         <PosFoodRevenueView
           financials={financials}
           loading={financialsLoading}
@@ -565,7 +678,7 @@ export function PosBillsView({
         />
       )}
 
-      {activeRoute === 'pos-financials-setup' && (
+      {isAdmin && activeRoute === 'pos-financials-setup' && (
         <PosSetupRevenueView
           financials={financials}
           loading={financialsLoading}
@@ -578,7 +691,7 @@ export function PosBillsView({
         />
       )}
 
-      {activeRoute === 'pos-financials-exports' && (
+      {isAdmin && activeRoute === 'pos-financials-exports' && (
         <PosFinancialExportsView
           financials={financials}
           loading={financialsLoading}
@@ -590,7 +703,7 @@ export function PosBillsView({
         />
       )}
 
-      {activeRoute === 'pos-financials' && (
+      {isAdmin && activeRoute === 'pos-financials' && (
         <PosFinancialsView
           financials={financials}
           loading={financialsLoading}
@@ -616,28 +729,40 @@ export function PosBillsView({
         bill={selectedDetailBill}
         isFreshCreation={isFreshDetailPreview}
         onClose={() => setSelectedDetailBill(null)}
-        onCorrectBill={(target) => {
-          setSelectedDetailBill(null);
-          setCorrectingBill(target);
-        }}
-        onDeleteBill={(target) => {
-          setSelectedDetailBill(null);
-          setDeletingBill(target);
-        }}
+        onCorrectBill={
+          isAdmin
+            ? (target) => {
+                setSelectedDetailBill(null);
+                setCorrectingBill(target);
+              }
+            : undefined
+        }
+        onDeleteBill={
+          isAdmin
+            ? (target) => {
+                setSelectedDetailBill(null);
+                setDeletingBill(target);
+              }
+            : undefined
+        }
       />
 
-      <PosBillCorrectionModal
-        bill={correctingBill}
-        pricingMatrix={effectivePricingMatrix}
-        onClose={() => setCorrectingBill(null)}
-        onCorrected={(updated) => void handleBillCorrected(updated)}
-      />
+      {isAdmin && (
+        <>
+          <PosBillCorrectionModal
+            bill={correctingBill}
+            pricingMatrix={effectivePricingMatrix}
+            onClose={() => setCorrectingBill(null)}
+            onCorrected={(updated) => void handleBillCorrected(updated)}
+          />
 
-      <PosBillDeleteModal
-        bill={deletingBill}
-        onClose={() => setDeletingBill(null)}
-        onDeleted={(result) => void handleBillDeleted(result)}
-      />
+          <PosBillDeleteModal
+            bill={deletingBill}
+            onClose={() => setDeletingBill(null)}
+            onDeleted={(result) => void handleBillDeleted(result)}
+          />
+        </>
+      )}
     </div>
   );
 }

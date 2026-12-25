@@ -17,11 +17,15 @@ import {
   sanitizePersistentFoodImageUrl,
 } from '../utils/foodCatalogModel.ts';
 
+import { parseVerifiedAccountRole } from './staffRoleModel.ts';
+
 type JsonRecord = Record<string, unknown>;
 
 export type FoodMenuAdminApiErrorCode =
   | 'AUTH_REQUIRED'
   | 'FORBIDDEN'
+  | 'MIGRATION_NOT_APPLIED'
+  | 'SESSION_SUPERSEDED'
   | 'DUPLICATE_NAME'
   | 'VALIDATION_ERROR'
   | 'NETWORK_ERROR'
@@ -87,11 +91,31 @@ function classifyError(message: string, code?: string): FoodMenuAdminApiError {
   if (/network|failed to fetch|fetch failed|load failed|offline|timeout|timed out/i.test(message)) {
     return new FoodMenuAdminApiError(message, 'NETWORK_ERROR');
   }
+  if (/session_superseded|signed in on another device/i.test(message) || upperCode === 'SESSION_SUPERSEDED') {
+    return new FoodMenuAdminApiError(
+      message || 'Your session was signed in on another device. Please sign in again.',
+      'SESSION_SUPERSEDED',
+    );
+  }
+  if (
+    upperCode === '42883'
+    || upperCode === 'PGRST202'
+    || upperCode === 'PGRST205'
+    || upperCode === '42P01'
+    || /could not find the function|function .* does not exist/i.test(message)
+  ) {
+    return new FoodMenuAdminApiError(
+      'Required food menu database function is not applied yet. Please contact an administrator.',
+      'MIGRATION_NOT_APPLIED',
+    );
+  }
   if (
     upperCode === '42501'
-    || /valid signed-in firebase account|verified firebase account|permission denied|authenticated/i.test(message)
+    || /admin access|admin account|valid signed-in firebase account|verified firebase account|permission denied|not approved|insufficient privilege/i.test(
+      message,
+    )
   ) {
-    return new FoodMenuAdminApiError(message, 'FORBIDDEN');
+    return new FoodMenuAdminApiError(message || 'Admin access is required to modify the food menu.', 'FORBIDDEN');
   }
   if (upperCode === '23505' || /already exists|already uses the name/i.test(message)) {
     return new FoodMenuAdminApiError(message, 'DUPLICATE_NAME');
@@ -105,13 +129,18 @@ function classifyError(message: string, code?: string): FoodMenuAdminApiError {
 export function normalizeFoodMenuAccess(raw: unknown): FoodMenuAccessContext {
   const rec = asRecord(raw);
   const uid = str(rec.uid).trim();
+  const role = parseVerifiedAccountRole(rec.role);
   const authenticated = typeof rec.authenticated === 'boolean' ? rec.authenticated : uid.length > 0;
-  const canManageMenu = typeof rec.canManageMenu === 'boolean' ? rec.canManageMenu : authenticated;
+  // Fail closed: never infer menu write or admin-management permission merely from `authenticated: true` or client role.
+  const canManageMenu = typeof rec.canManageMenu === 'boolean' ? rec.canManageMenu : false;
+  const canManageAdmins = typeof rec.canManageAdmins === 'boolean' ? rec.canManageAdmins : false;
   return {
     uid,
     authProvider: 'FIREBASE',
     authenticated,
     canManageMenu,
+    role,
+    canManageAdmins,
   };
 }
 
@@ -164,12 +193,13 @@ export function normalizeFoodMenuItem(raw: JsonRecord): PosFoodItem {
 export function normalizeFoodMenuCatalogResponse(raw: unknown): FoodMenuCatalogResponse {
   const rec = asRecord(raw);
   const access = normalizeFoodMenuAccess(rec.access);
+  const rawCanEdit = typeof rec.canEdit === 'boolean' ? rec.canEdit : access.canManageMenu;
   return {
     catalogVersion: str(rec.catalogVersion, 'food-cat-unknown'),
     access,
     categories: asRecords(rec.categories).map(normalizeFoodMenuCategory),
     items: asRecords(rec.items).map(normalizeFoodMenuItem),
-    canEdit: typeof rec.canEdit === 'boolean' ? rec.canEdit : access.canManageMenu,
+    canEdit: Boolean(access.canManageMenu && rawCanEdit),
   };
 }
 
@@ -367,6 +397,13 @@ export const defaultFoodMenuAdminApi = createFoodMenuAdminApi({
   invokeRpc: defaultInvokeAdminRpc,
   getAuthToken: async () => {
     const { firebaseAuth, getFirebaseIdToken, getFirebaseIdTokenResult } = await import('./firebase.ts');
+    if (import.meta.env.DEV) {
+      const { getActiveDevAuthFixture } = await import('./devAuthFixture.ts');
+      const devFixture = getActiveDevAuthFixture();
+      if (devFixture) {
+        return getFirebaseIdToken();
+      }
+    }
     const user = firebaseAuth?.currentUser;
     if (!user || user.isAnonymous || !user.uid) {
       return null;

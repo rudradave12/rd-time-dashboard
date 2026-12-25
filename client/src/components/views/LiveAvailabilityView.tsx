@@ -1,7 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
-import { BookingRecord, GameSession, SOCKET_EVENTS } from '@rd-dashboard/shared';
-import { fetchActiveSessions, fetchUpcomingBookings } from '../../services/api.ts';
+import { Lock } from 'lucide-react';
+import {
+  BookingRecord,
+  GameSession,
+  PhysicalStationInfo,
+  SOCKET_EVENTS,
+} from '@rd-dashboard/shared';
+import {
+  fetchActiveSessions,
+  fetchSetupsList,
+  fetchUpcomingBookings,
+} from '../../services/api.ts';
 import { getSocket } from '../../services/socket.ts';
 import { SETUP_CAPACITY_REGISTRY } from '../../utils/availabilityEngine.ts';
 import { isShopClosed } from '../../utils/timeFormat.ts';
@@ -10,6 +19,23 @@ import {
   type LiveSetupCardInfo,
   evaluateLiveSetupCard,
 } from '../../utils/liveSetupCard.ts';
+import {
+  LIVE_AVAILABILITY_CATEGORY_TABS,
+  STITCH_CATEGORY_GROUP_ORDER,
+  buildLiveAvailabilityTicket,
+  computeLiveAvailabilitySummary,
+  formatStitchGroupMeta,
+  groupTicketsByCategory,
+  type LiveAvailabilityTicketModel,
+} from '../../utils/liveAvailabilityTicketModel.ts';
+import type { NewSessionCategoryId } from '../../utils/newSessionGroupsModel.ts';
+import { FloorOverview } from '../availability/FloorOverview.tsx';
+import {
+  StationCategoryFilters,
+  type StationCategoryFilterOption,
+} from '../availability/StationCategoryFilters.tsx';
+import { StationTicketCard } from '../availability/StationTicketCard.tsx';
+import '../../styles/live-availability-stitch.css';
 
 export {
   type LiveSetupMetricRow,
@@ -17,57 +43,98 @@ export {
   evaluateLiveSetupCard,
 };
 
-interface LiveAvailabilityViewProps {
-  onNavigate?: (view: string, prefill?: any) => void;
+export interface LiveAvailabilityPreviewData {
+  sessions: GameSession[];
+  bookings: BookingRecord[];
+  nowMs: number;
+  stations?: PhysicalStationInfo[];
+  onRefresh?: () => void;
 }
 
-const CATEGORY_TABS = [
-  { id: 'ALL', label: 'All 16' },
-  { id: '32_ps4', label: '32" PS4' },
-  { id: '50_ps5', label: '50" PS5' },
-  { id: '50_ps4', label: '50" PS4' },
-  { id: '65_ps5', label: '65" PS5' },
-  { id: 'pc', label: 'PC Arena' },
-];
+interface LiveAvailabilityViewProps {
+  onNavigate?: (view: string, prefill?: any) => void;
+  previewData?: LiveAvailabilityPreviewData;
+}
 
-export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({ onNavigate: _onNavigate }) => {
-  const [sessions, setSessions] = useState<GameSession[]>([]);
-  const [bookings, setBookings] = useState<BookingRecord[]>([]);
-  const [, setLoading] = useState<boolean>(true);
+function getGroupDotClass(categoryId: NewSessionCategoryId): string {
+  switch (categoryId) {
+    case '65_ps5':
+      return 'is-65-ps5';
+    case '50_ps5':
+      return 'is-50-ps5';
+    case '50_ps4':
+      return 'is-50-ps4';
+    case '32_ps4':
+      return 'is-32-ps4';
+    case 'pc_pro':
+      return 'is-pc-pro';
+    default:
+      return 'is-pc-reg';
+  }
+}
+
+export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({
+  onNavigate,
+  previewData,
+}) => {
+  const [sessions, setSessions] = useState<GameSession[]>(previewData?.sessions || []);
+  const [bookings, setBookings] = useState<BookingRecord[]>(previewData?.bookings || []);
+  const [stations, setStations] = useState<PhysicalStationInfo[]>(previewData?.stations || []);
+  const [, setLoading] = useState<boolean>(!previewData);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [activeCategory, setActiveCategory] = useState<string>('ALL');
-  const [nowMs, setNowMs] = useState<number>(Date.now());
+  const [activeCategory, setActiveCategory] = useState<'ALL' | NewSessionCategoryId>('ALL');
+  const [nowMs, setNowMs] = useState<number>(previewData?.nowMs ?? Date.now());
 
-  // Live 1-second clock tick to ensure real-time countdown presentation without DB calls
+  // Live 1-second clock tick in production (preview receives live ticking nowMs)
   useEffect(() => {
+    if (previewData) return;
     const timer = setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [previewData]);
 
-  // Load live data from source of truth
-  const loadData = useCallback(async (isSilent = false) => {
-    if (!isSilent) setLoading(true);
-    else setRefreshing(true);
+  // Load live data from source of truth (never blocks on optional setups metadata)
+  const loadData = useCallback(
+    async (isSilent = false) => {
+      if (previewData) {
+        setRefreshing(true);
+        try {
+          previewData.onRefresh?.();
+        } finally {
+          setTimeout(() => setRefreshing(false), 260);
+        }
+        return;
+      }
 
-    try {
-      const [sessionList, bookingList] = await Promise.all([
-        fetchActiveSessions(),
-        fetchUpcomingBookings(),
-      ]);
-      setSessions(sessionList || []);
-      setBookings(bookingList || []);
-    } catch (err) {
-      console.error('Failed to load availability data:', err);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+      if (!isSilent) setLoading(true);
+      else setRefreshing(true);
 
-  // Supabase Realtime synchronization
+      try {
+        const [sessionList, bookingList, setupList] = await Promise.all([
+          fetchActiveSessions(),
+          fetchUpcomingBookings(),
+          fetchSetupsList().catch(() => [] as PhysicalStationInfo[]),
+        ]);
+        setSessions(sessionList || []);
+        setBookings(bookingList || []);
+        if (setupList && setupList.length > 0) {
+          setStations(setupList);
+        }
+      } catch (err) {
+        console.error('Failed to load availability data:', err);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [previewData],
+  );
+
+  // Supabase Realtime synchronization (production only)
   useEffect(() => {
+    if (previewData) return;
+
     void loadData();
 
     const socket = getSocket();
@@ -94,207 +161,144 @@ export const LiveAvailabilityView: React.FC<LiveAvailabilityViewProps> = ({ onNa
       socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, handleSync);
       socket.off(SOCKET_EVENTS.CONNECT, handleSync);
     };
-  }, [loadData]);
+  }, [loadData, previewData]);
 
-  // Evaluate all 16 physical setups
+  const effectiveSessions = previewData ? previewData.sessions : sessions;
+  const effectiveBookings = previewData ? previewData.bookings : bookings;
+  const effectiveStations = previewData ? previewData.stations || [] : stations;
+  const effectiveNowMs = previewData ? previewData.nowMs : nowMs;
+
+  const stationMetaById = useMemo(() => {
+    const map: Record<string, PhysicalStationInfo> = {};
+    for (const s of effectiveStations) {
+      map[s.id] = s;
+    }
+    return map;
+  }, [effectiveStations]);
+
+  // Evaluate all 16 authoritative physical setups
   const allSetups = useMemo(() => Object.values(SETUP_CAPACITY_REGISTRY), []);
 
-  const cards = useMemo(() => {
-    return allSetups.map((setup) => evaluateLiveSetupCard(setup.id, sessions, bookings, nowMs));
-  }, [allSetups, sessions, bookings, nowMs]);
+  const tickets = useMemo(() => {
+    return allSetups.map((setup) =>
+      buildLiveAvailabilityTicket(
+        setup.id,
+        effectiveSessions,
+        effectiveBookings,
+        effectiveNowMs,
+        stationMetaById[setup.id],
+      ),
+    );
+  }, [allSetups, effectiveSessions, effectiveBookings, effectiveNowMs, stationMetaById]);
 
-  // Counts for status pills
-  const closed = isShopClosed(nowMs);
-  const counts = useMemo(() => {
-    if (closed) {
-      return {
-        available: 0,
-        active: 0,
-        openTimer: 0,
-        booked: 0,
-        occupied: 16,
-      };
-    }
+  const closed = isShopClosed(effectiveNowMs);
+  const summary = useMemo(
+    () => computeLiveAvailabilitySummary(tickets, closed),
+    [tickets, closed],
+  );
 
-    let available = 0;
-    let active = 0;
-    let openTimer = 0;
-    let booked = 0;
+  // Authoritative 6 categories ordered for display per approved Stitch layout
+  const allGroups = useMemo(() => groupTicketsByCategory(tickets), [tickets]);
 
-    for (const c of cards) {
-      if (c.statusKey === 'available') available++;
-      else if (c.statusKey === 'active' || c.statusKey === 'time-over') active++;
-      else if (c.statusKey === 'open-timer') openTimer++;
-      else if (c.statusKey === 'booked') booked++;
-    }
+  const stitchOrderedGroups = useMemo(() => {
+    const byId = new Map(allGroups.map((g) => [g.categoryId, g]));
+    return STITCH_CATEGORY_GROUP_ORDER.map((id) => byId.get(id)).filter(
+      (g): g is NonNullable<typeof g> => Boolean(g),
+    );
+  }, [allGroups]);
 
-    return {
-      available,
-      active,
-      openTimer,
-      booked,
-      occupied: 16 - available,
-    };
-  }, [cards, closed]);
+  const visibleGroups = useMemo(() => {
+    if (activeCategory === 'ALL') return stitchOrderedGroups;
+    return stitchOrderedGroups.filter((g) => g.categoryId === activeCategory);
+  }, [stitchOrderedGroups, activeCategory]);
 
-  // Filtered by category
-  const filteredCards = useMemo(() => {
-    if (activeCategory === 'ALL') return cards;
-    return cards.filter((c) => c.category === activeCategory);
-  }, [cards, activeCategory]);
+  // Filter pill order from approved Stitch design: All, 32-inch PS4, 50-inch PS4, 50-inch PS5, 65-inch PS5, Regular PC, Pro PC
+  const filterOptions = useMemo<StationCategoryFilterOption[]>(() => {
+    return LIVE_AVAILABILITY_CATEGORY_TABS.map((tab) => ({
+      id: tab.id,
+      label: tab.id === 'ALL' ? 'All' : tab.label,
+      count:
+        tab.id === 'ALL'
+          ? tickets.length
+          : allGroups.find((g) => g.categoryId === tab.id)?.totalCount ?? 0,
+    }));
+  }, [tickets.length, allGroups]);
+
+  // Contextual existing navigation actions only
+  const handleTicketAction = useCallback(
+    (ticket: LiveAvailabilityTicketModel) => {
+      if (!onNavigate) return;
+      if (ticket.actionKind === 'start-session') {
+        onNavigate('new-session', { stationId: ticket.stationId });
+        return;
+      }
+      if (ticket.actionKind === 'view-session' && ticket.activeSessionId) {
+        onNavigate('session-detail', ticket.activeSessionId);
+        return;
+      }
+      if (ticket.actionKind === 'view-booking' && ticket.upcomingBookingId) {
+        onNavigate('booking-detail', ticket.upcomingBookingId);
+      }
+    },
+    [onNavigate],
+  );
 
   return (
-    <div className="live-availability-page view-container">
-      {/* ─── 1. TOP HEADER: TITLE & STATUS SUMMARY ─── */}
-      <header className="avail-compact-header">
-        <div className="avail-header-titles">
-          <span className="avail-kicker">Floor Overview</span>
-          <h1 className="avail-main-title">Live Setup Availability</h1>
-          <p className="avail-meta-sub">
-            {closed
-              ? '16 setups · Lounge closed'
-              : `${counts.available} available · ${counts.occupied} occupied · 16 setups`}
-          </p>
+    <div className="rd-stitch-la" data-testid="live-availability-view">
+      {/* Glossy Floor Overview + Occupancy Indicator */}
+      <FloorOverview
+        summary={summary}
+        refreshing={refreshing}
+        onRefresh={() => void loadData(true)}
+      />
+
+      {summary.isClosed && (
+        <div className="rd-stitch-closed-banner" role="status">
+          <Lock size={16} aria-hidden="true" />
+          <span>Lounge is currently closed. Stations reopen at 10:00 AM IST.</span>
         </div>
+      )}
 
-        <div className="avail-header-stats-and-actions">
-          <div className="avail-summary-pills">
-            {closed ? (
-              <span className="summary-pill pill-shop-closed">
-                Lounge Closed · Opens 10:00 AM
-              </span>
-            ) : (
-              <>
-                <span className="summary-pill pill-available">
-                  <strong>{counts.available}</strong> Available
-                </span>
-                <span className="summary-pill pill-active">
-                  <strong>{counts.active}</strong> Active
-                </span>
-                {counts.openTimer > 0 && (
-                  <span className="summary-pill pill-open-timer">
-                    <strong>{counts.openTimer}</strong> Open Timer
-                  </span>
-                )}
-                {counts.booked > 0 && (
-                  <span className="summary-pill pill-booked">
-                    <strong>{counts.booked}</strong> Booked
-                  </span>
-                )}
-              </>
-            )}
-          </div>
+      {/* Horizontal Category Filter Pills */}
+      <StationCategoryFilters
+        options={filterOptions}
+        activeCategory={activeCategory}
+        onSelect={setActiveCategory}
+      />
 
-          <button
-            type="button"
-            className="btn btn-secondary compact"
-            onClick={() => void loadData(true)}
-            disabled={refreshing}
-            title="Refresh live floor status"
+      {/* Station Ticket Card Groups (16 Physical Stations) */}
+      <div className="rd-stitch-groups" data-testid="la-category-groups">
+        {visibleGroups.map((group) => (
+          <section
+            key={group.categoryId}
+            className="rd-stitch-group"
+            data-group={group.categoryId}
+            data-testid={`la-group-${group.categoryId}`}
+            aria-label={`${group.heading} stations`}
           >
-            <RefreshCw size={14} className={refreshing ? 'spinning' : ''} />
-            <span>{refreshing ? 'Syncing…' : 'Refresh'}</span>
-          </button>
-        </div>
-      </header>
-
-      {/* ─── 2. CATEGORY FILTER TABS ─── */}
-      <div className="avail-category-ribbon">
-        {CATEGORY_TABS.map((tab) => {
-          const count = tab.id === 'ALL'
-            ? cards.length
-            : cards.filter((c) => c.category === tab.id).length;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              className={`category-pill-tab ${activeCategory === tab.id ? 'is-active' : ''}`}
-              onClick={() => setActiveCategory(tab.id)}
-            >
-              <span>{tab.label}</span>
-              <span
-                style={{
-                  fontSize: '0.72rem',
-                  fontWeight: 800,
-                  padding: '2px 7px',
-                  borderRadius: '999px',
-                  background: activeCategory === tab.id ? 'rgba(255, 255, 255, 0.25)' : 'rgba(241, 107, 54, 0.1)',
-                  color: activeCategory === tab.id ? '#FFFFFF' : '#A93800',
-                }}
-              >
-                {count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* ─── 3. RESPONSIVE SETUP CARDS GRID ─── */}
-      <div className="avail-card-grid">
-        {filteredCards.map((card) => (
-          <div
-            key={card.stationId}
-            className={`live-setup-card status-${card.statusKey}`}
-          >
-            {/* Setup Name & Status Tag */}
-            <div className="live-card-header">
-              <div className="live-card-title-group">
-                <strong className="live-card-name">{card.name}</strong>
-                <span className="live-card-platform">
-                  {card.platform} · Max {card.maxPlayers}P
-                </span>
+            <div className="rd-stitch-group-head">
+              <div className="rd-stitch-group-lead">
+                <span
+                  className={`rd-stitch-group-dot ${getGroupDotClass(group.categoryId)}`}
+                  aria-hidden="true"
+                />
+                <h2 className="rd-stitch-group-title">{group.heading}</h2>
               </div>
-              <span className={`live-status-tag tag-${card.statusKey}`}>
-                {card.statusLabel}
+              <span className="rd-stitch-group-meta tabular-nums">
+                {formatStitchGroupMeta(group.totalCount, group.tickets[0]?.maxPlayers ?? 1)}
               </span>
             </div>
 
-            {/* Line 3: Concise Timing Information */}
-            <div
-              className="live-card-timing-headline"
-              style={{
-                fontSize: '0.92rem',
-                fontWeight: 800,
-                letterSpacing: '0.01em',
-                margin: '0.45rem 0 0.6rem 0',
-                fontVariantNumeric: 'tabular-nums',
-                color:
-                  card.statusKey === 'available'
-                    ? '#15803D'
-                    : card.statusKey === 'active'
-                    ? '#A93800'
-                    : card.statusKey === 'time-over'
-                    ? '#BA1A1A'
-                    : card.statusKey === 'open-timer'
-                    ? '#B45309'
-                    : card.statusKey === 'booked'
-                    ? '#006780'
-                    : '#58423A',
-              }}
-            >
-              {card.timingText}
-            </div>
-
-            {/* Exact Required Operational Metrics */}
-            <div className="live-card-metrics">
-              {card.rows.map((row, idx) => (
-                <div key={idx} className="live-metric-row">
-                  <span className="live-metric-label">{row.label}</span>
-                  <div className={`live-metric-val ${row.variant ? `val-${row.variant}` : ''}`}>
-                    {row.value.includes(' → ') ? (
-                      <span className="time-range-wrap">
-                        <span>{row.value.split(' → ')[0]}</span>
-                        <span className="time-range-arrow">→</span>
-                        <span>{row.value.split(' → ')[1]}</span>
-                      </span>
-                    ) : (
-                      row.value
-                    )}
-                  </div>
-                </div>
+            <div className="rd-stitch-ticket-grid">
+              {group.tickets.map((ticket) => (
+                <StationTicketCard
+                  key={ticket.stationId}
+                  ticket={ticket}
+                  onAction={onNavigate ? handleTicketAction : undefined}
+                />
               ))}
             </div>
-          </div>
+          </section>
         ))}
       </div>
     </div>

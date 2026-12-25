@@ -18,7 +18,6 @@ import {
 import {
   BookingRecord,
   GameSession,
-  SessionBill,
   getPublicSetupName,
   SOCKET_EVENTS,
 } from '@rd-dashboard/shared';
@@ -31,8 +30,12 @@ import {
 import { getSocket } from '../../services/socket.ts';
 import { ExtendModal } from '../session/ExtendModal.tsx';
 import { PlayerChangeModal } from '../session/PlayerChangeModal.tsx';
-import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
-import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
+import { EndConfirmModal, type FinalizedBillOutcome } from '../session/EndConfirmModal.tsx';
+import { SessionCompletionToast } from '../session/SessionCompletionToast.tsx';
+import {
+  buildSessionCompletionToast,
+  type SessionCompletionToastPayload,
+} from '../../utils/sessionCompletionToast.ts';
 import { EditStartTimeModal } from '../session/EditStartTimeModal.tsx';
 import { TransferModal } from '../session/TransferModal.tsx';
 import { IndividualRunningTimerModal } from '../session/IndividualRunningTimerModal.tsx';
@@ -63,6 +66,7 @@ interface ActiveSessionsViewProps {
   onOpenBooking: (stationId?: string) => void;
   onOpenFoodItems?: (session: GameSession) => void;
   onSelectSessionDetail?: (sessionOrStationId: string) => void;
+  onSessionBillFinalized?: (outcome: FinalizedBillOutcome) => void;
   /** Optional overrides for workspace preview mode */
   previewSessions?: GameSession[];
   previewNow?: number;
@@ -80,6 +84,7 @@ export function ActiveSessionsView({
   onOpenBooking,
   onOpenFoodItems,
   onSelectSessionDetail,
+  onSessionBillFinalized,
   previewSessions,
   previewNow,
   previewBookings,
@@ -105,10 +110,7 @@ export function ActiveSessionsView({
   const [isTransferOpen, setIsTransferOpen] = useState(false);
   const [isFocusTimerOpen, setIsFocusTimerOpen] = useState(false);
   const [isNextAvailableOpen, setIsNextAvailableOpen] = useState(false);
-  const [finalizedBillOutcome, setFinalizedBillOutcome] = useState<{
-    bill: SessionBill;
-    errorMessage?: string | null;
-  } | null>(null);
+  const [completionToast, setCompletionToast] = useState<SessionCompletionToastPayload | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -882,7 +884,20 @@ export function ActiveSessionsView({
                 setSelectedSessionId(null);
                 setIsEndConfirmOpen(false);
               }}
-              onFinalizedBill={(outcome) => setFinalizedBillOutcome(outcome)}
+              onFinalizedBill={(outcome) => {
+                if (onSessionBillFinalized) {
+                  onSessionBillFinalized(outcome);
+                  return;
+                }
+                setCompletionToast(
+                  buildSessionCompletionToast({
+                    bill: outcome.bill,
+                    printStatus: outcome.printStatus,
+                    errorMessage: outcome.errorMessage,
+                  }),
+                );
+                onNavigate?.('dashboard');
+              }}
               onOpenFoodItems={onOpenFoodItems}
             />
           )}
@@ -940,6 +955,8 @@ export function ActiveSessionsView({
           {isEditStartOpen && (
             <EditStartTimeModal
               session={selectedSession}
+              previewNow={now}
+              upcomingBookings={isPreview ? (previewBookings ?? []) : upcomingBookings}
               onClose={() => setIsEditStartOpen(false)}
               onSuccess={() => {
                 refreshSessions();
@@ -963,14 +980,9 @@ export function ActiveSessionsView({
             }}
           />
 
-          <SessionBillReceiptModal
-            bill={finalizedBillOutcome?.bill ?? null}
-            mode="POST_CLOSE"
-            initialNotice={finalizedBillOutcome?.errorMessage ?? null}
-            onClose={() => setFinalizedBillOutcome(null)}
-            onBillUpdated={(updated) =>
-              setFinalizedBillOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
-            }
+          <SessionCompletionToast
+            toast={completionToast}
+            onDismiss={() => setCompletionToast(null)}
           />
         </>
       )}

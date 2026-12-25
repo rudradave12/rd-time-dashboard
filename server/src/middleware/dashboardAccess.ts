@@ -2,6 +2,17 @@ import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { NextFunction, Request, Response } from 'express';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { config } from '../config/index.js';
+import type { RoleScopedRequest, UserRole } from './auth.js';
+import {
+  DeviceSessionBackendError,
+  deviceSessionRegistry,
+  sanitizeSessionId,
+  SESSION_SUPERSEDED_MESSAGE,
+} from '../services/deviceSessionService.js';
+import {
+  firebaseAdminService,
+  type FirebaseTokenRevocationCheckResult,
+} from '../services/firebaseAdminService.js';
 
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 8;
@@ -20,6 +31,53 @@ export type DashboardAuthenticationProvider = 'firebase-email-password' | 'legac
 export interface FirebaseDashboardIdentity {
   uid: string;
   email: string | null;
+  role?: UserRole;
+}
+
+export function parseServerAccountRole(raw: unknown): UserRole | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'admin') return 'admin';
+  if (normalized === 'staff') return 'staff';
+  return null;
+}
+
+/**
+ * Resolves the calling Firebase user's verified application role from
+ * `public.rd_get_current_firebase_role()` using the caller's own verified
+ * Firebase ID token. Never trusts client-supplied UID or role headers.
+ */
+export async function resolveVerifiedFirebaseAccountRole(
+  firebaseIdToken: string,
+): Promise<UserRole | null> {
+  const supabaseUrl = String(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+  const publishableKey = String(
+    process.env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || '',
+  ).trim();
+
+  if (!supabaseUrl || !publishableKey || !firebaseIdToken.trim()) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(`${supabaseUrl}/rest/v1/rpc/rd_get_current_firebase_role`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: publishableKey,
+        Authorization: `Bearer ${firebaseIdToken}`,
+      },
+      body: '{}',
+    });
+    if (!response.ok) return null;
+    const raw = await response.json();
+    return parseServerAccountRole(raw);
+  } catch {
+    return null;
+  }
 }
 
 function isAccessConfigured(): boolean {
@@ -75,15 +133,28 @@ export function verifyDashboardAccessToken(token: unknown): boolean {
   return safeEquals(sign(`${nonce}.${expiryText}`), signature);
 }
 
-/**
- * Verifies an ID token using Firebase's public signing keys. No Firebase Admin
- * service-account secret is needed or stored in this application.
- */
-export async function verifyFirebaseIdToken(token: unknown): Promise<FirebaseDashboardIdentity | null> {
-  if (!isFirebaseAuthenticationEnabled() || typeof token !== 'string' || !token.trim()) {
-    return null;
-  }
+export interface FirebaseIdTokenVerificationFailure {
+  readonly ok: false;
+  readonly status: 401 | 503;
+  readonly code:
+    | 'FIREBASE_AUTH_REQUIRED'
+    | 'FIREBASE_TOKEN_REVOKED'
+    | 'FIREBASE_TOKEN_EXPIRED'
+    | 'FIREBASE_REVOCATION_CHECK_UNAVAILABLE';
+  readonly error: string;
+}
 
+export type FirebaseIdTokenVerificationResult =
+  | { readonly ok: true; readonly identity: FirebaseDashboardIdentity }
+  | FirebaseIdTokenVerificationFailure;
+
+export interface FirebaseIdTokenVerificationDeps {
+  readonly revocationEnabled?: boolean;
+  readonly verifyJwt?: (token: string) => Promise<FirebaseDashboardIdentity | null>;
+  readonly checkRevocation?: (token: string) => Promise<FirebaseTokenRevocationCheckResult>;
+}
+
+async function verifyFirebaseJwtWithJwks(token: string): Promise<FirebaseDashboardIdentity | null> {
   try {
     const projectId = config.firebaseAuth.projectId;
     const { payload } = await jwtVerify(token, firebaseJwks, {
@@ -112,6 +183,99 @@ export async function verifyFirebaseIdToken(token: unknown): Promise<FirebaseDas
   } catch {
     return null;
   }
+}
+
+/**
+ * Verifies a Firebase ID token using public signing keys, and—when
+ * `FIREBASE_ADMIN_REVOCATION_ENABLED=true`—also enforces live revocation
+ * verification via Firebase Admin (`verifyIdToken(token, true)`). Fails closed
+ * if the revocation check is unavailable.
+ */
+export async function verifyFirebaseIdTokenDetailed(
+  token: unknown,
+  deps: FirebaseIdTokenVerificationDeps = {},
+): Promise<FirebaseIdTokenVerificationResult> {
+  const bypassConfigGate = typeof deps.verifyJwt === 'function';
+  if ((!bypassConfigGate && !isFirebaseAuthenticationEnabled()) || typeof token !== 'string' || !token.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'FIREBASE_AUTH_REQUIRED',
+      error: 'Firebase authentication is required.',
+    };
+  }
+
+  const verifyJwt = deps.verifyJwt ?? verifyFirebaseJwtWithJwks;
+  const identity = await verifyJwt(token);
+  if (!identity) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'FIREBASE_AUTH_REQUIRED',
+      error: 'Firebase authentication is required.',
+    };
+  }
+
+  const revocationEnabled = deps.revocationEnabled ?? firebaseAdminService.isRevocationEnabled();
+  if (!revocationEnabled) {
+    return { ok: true, identity };
+  }
+
+  const checkRevocation = deps.checkRevocation ?? ((idTok: string) => firebaseAdminService.verifyIdTokenWithRevocation(idTok));
+  const revocationRes = await checkRevocation(token);
+  if (revocationRes.status === 'VALID') {
+    if (revocationRes.uid !== identity.uid) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'FIREBASE_AUTH_REQUIRED',
+        error: 'Firebase token subject mismatch.',
+      };
+    }
+    return { ok: true, identity };
+  }
+
+  if (revocationRes.status === 'REVOKED') {
+    return {
+      ok: false,
+      status: 401,
+      code: 'FIREBASE_TOKEN_REVOKED',
+      error: 'Your session was revoked because this account signed in on another device. Please sign in again.',
+    };
+  }
+
+  if (revocationRes.status === 'EXPIRED') {
+    return {
+      ok: false,
+      status: 401,
+      code: 'FIREBASE_TOKEN_EXPIRED',
+      error: 'Your Firebase sign-in token expired. Please sign in again.',
+    };
+  }
+
+  if (revocationRes.status === 'UNAVAILABLE') {
+    return {
+      ok: false,
+      status: 503,
+      code: 'FIREBASE_REVOCATION_CHECK_UNAVAILABLE',
+      error: 'Firebase token revocation verification is temporarily unavailable.',
+    };
+  }
+
+  return {
+    ok: false,
+    status: 401,
+    code: 'FIREBASE_AUTH_REQUIRED',
+    error: 'Firebase authentication is required.',
+  };
+}
+
+/**
+ * Convenience wrapper returning identity on success or null on any failure.
+ */
+export async function verifyFirebaseIdToken(token: unknown): Promise<FirebaseDashboardIdentity | null> {
+  const result = await verifyFirebaseIdTokenDetailed(token);
+  return result.ok ? result.identity : null;
 }
 
 export function getDashboardAccessToken(request: Request): string | null {
@@ -153,18 +317,144 @@ export function clearLoginAttempts(request: Request): void {
   loginAttempts.delete(key);
 }
 
+export type AuthorizedFirebaseUserResult =
+  | { readonly ok: true; readonly identity: FirebaseDashboardIdentity }
+  | FirebaseIdTokenVerificationFailure
+  | { readonly ok: false; readonly status: 403; readonly code: 'ROLE_UNAUTHORIZED'; readonly error: string };
+
+export async function verifyAuthorizedFirebaseUserDetailed(
+  token: unknown,
+): Promise<AuthorizedFirebaseUserResult> {
+  const verified = await verifyFirebaseIdTokenDetailed(token);
+  if (!verified.ok) return verified;
+  if (typeof token !== 'string') {
+    return {
+      ok: false,
+      status: 401,
+      code: 'FIREBASE_AUTH_REQUIRED',
+      error: 'Firebase authentication is required.',
+    };
+  }
+
+  const role = await resolveVerifiedFirebaseAccountRole(token);
+  if (!role) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ROLE_UNAUTHORIZED',
+      error: 'This account is not approved for RD Game Zone dashboard access.',
+    };
+  }
+
+  return {
+    ok: true,
+    identity: {
+      ...verified.identity,
+      role,
+    },
+  };
+}
+
+export async function verifyAuthorizedFirebaseUser(
+  token: unknown,
+): Promise<FirebaseDashboardIdentity | null> {
+  const res = await verifyAuthorizedFirebaseUserDetailed(token);
+  return res.ok ? res.identity : null;
+}
+
 export async function requireDashboardAccess(request: Request, response: Response, next: NextFunction): Promise<void> {
-  if (await hasDashboardAccess(getDashboardAccessToken(request))) {
+  if (!isDashboardAccessRequired()) {
+    next();
+    return;
+  }
+
+  const token = getDashboardAccessToken(request);
+  if (isFirebaseAuthenticationEnabled()) {
+    const verified = await verifyFirebaseIdTokenDetailed(token);
+    if (!verified.ok || !token) {
+      const failure = !verified.ok
+        ? verified
+        : { status: 401, code: 'FIREBASE_AUTH_REQUIRED', error: 'Firebase authentication is required.' };
+      response.status(failure.status).json({
+        error: failure.error,
+        code: failure.code,
+      });
+      return;
+    }
+    const identity = verified.identity;
+
+    const role = await resolveVerifiedFirebaseAccountRole(token);
+    if (!role) {
+      response.status(403).json({
+        error: 'This account is not approved for RD Game Zone dashboard access.',
+        code: 'ROLE_UNAUTHORIZED',
+      });
+      return;
+    }
+
+    const headerSessionRaw = request.headers['x-rd-device-session-id'];
+    const headerSessionId = typeof headerSessionRaw === 'string' ? sanitizeSessionId(headerSessionRaw) : null;
+    const headerVersionRaw = request.headers['x-rd-device-session-version'];
+    const headerVersionParsed = typeof headerVersionRaw === 'string' && headerVersionRaw.trim()
+      ? Number(headerVersionRaw)
+      : null;
+    const headerVersion =
+      typeof headerVersionParsed === 'number' && Number.isInteger(headerVersionParsed) && headerVersionParsed >= 1
+        ? headerVersionParsed
+        : null;
+
+    if (
+      deviceSessionRegistry.isUnavailable
+      || deviceSessionRegistry.isPersistent
+      || headerSessionId
+      || deviceSessionRegistry.getActiveSession(identity.uid)
+    ) {
+      try {
+        const sessionCheck = await deviceSessionRegistry.verifyActiveRequestSession(
+          identity.uid,
+          headerSessionId,
+          headerVersion,
+        );
+        if (!sessionCheck.valid) {
+          response.status(409).json({
+            error: sessionCheck.message || SESSION_SUPERSEDED_MESSAGE,
+            code: 'SESSION_SUPERSEDED',
+          });
+          return;
+        }
+      } catch (err) {
+        if (err instanceof DeviceSessionBackendError) {
+          response.status(err.status).json({
+            error: err.message,
+            code: err.code,
+          });
+          return;
+        }
+        response.status(503).json({
+          error: 'Could not verify active device session.',
+          code: 'DEVICE_SESSION_DB_UNAVAILABLE',
+        });
+        return;
+      }
+    }
+
+    const scoped = request as RoleScopedRequest;
+    scoped.firebaseUid = identity.uid;
+    scoped.userRole = role;
+    if (headerSessionId) {
+      scoped.deviceSessionId = headerSessionId;
+    }
+    next();
+    return;
+  }
+
+  if (verifyDashboardAccessToken(token)) {
     next();
     return;
   }
 
   response.status(401).json({
-    error: isFirebaseAuthenticationEnabled()
-      ? 'Firebase authentication is required.'
-      : 'Dashboard access is required.',
-    code: isFirebaseAuthenticationEnabled()
-      ? 'FIREBASE_AUTH_REQUIRED'
-      : 'DASHBOARD_ACCESS_REQUIRED',
+    error: 'Dashboard access is required.',
+    code: 'DASHBOARD_ACCESS_REQUIRED',
   });
 }

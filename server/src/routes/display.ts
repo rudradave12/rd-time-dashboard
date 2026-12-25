@@ -1,4 +1,4 @@
-﻿import { requireRole } from '../middleware/auth.js';
+import { requireRole } from '../middleware/auth.js';
 import { Router, Request, Response } from 'express';
 import { getDisplayProfileFromDb, saveDisplayProfileInDb } from '@rd-dashboard/database';
 import { getIO } from '../sockets/index.js';
@@ -7,7 +7,7 @@ import { SOCKET_EVENTS } from '@rd-dashboard/shared';
 export const displayRouter = Router();
 
 // GET display profile
-displayRouter.get('/profile', (req: Request, res: Response) => {
+displayRouter.get('/profile', requireRole(['admin', 'staff']), (req: Request, res: Response) => {
   try {
     const profileId = String(req.query.id || 'default');
     const profile = getDisplayProfileFromDb(profileId);

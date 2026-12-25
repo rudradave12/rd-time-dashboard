@@ -3,13 +3,20 @@ import { createPortal } from 'react-dom';
 import { CheckCircle2, Printer, Receipt, AlertTriangle, X } from 'lucide-react';
 import type { SessionBill } from '@rd-dashboard/shared';
 import { manualPrintSessionBill, type SessionBillPrintOutcome } from '../../services/sessionBillingApi.ts';
-import { formatSessionBillHtml } from '../../utils/sessionReceiptFormatter.ts';
+import {
+  DEFAULT_SESSION_RECEIPT_THEME,
+  type SessionReceiptThemeId,
+} from '../../utils/sessionReceiptFormatter.ts';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock.ts';
+import { ReceiptThemePicker } from './ReceiptThemePicker.tsx';
 import '../../styles/session-billing.css';
+import '../../styles/session-flows-stitch.css';
 
 interface SessionBillReceiptModalProps {
   bill: SessionBill | null;
   mode?: 'POST_CLOSE' | 'HISTORY_VIEW';
   initialNotice?: string | null;
+  initialTheme?: SessionReceiptThemeId;
   onClose: () => void;
   onBillUpdated?: (updated: SessionBill) => void;
 }
@@ -44,30 +51,33 @@ export function SessionBillReceiptModal({
   bill,
   mode = 'HISTORY_VIEW',
   initialNotice = null,
+  initialTheme = DEFAULT_SESSION_RECEIPT_THEME,
   onClose,
   onBillUpdated,
 }: SessionBillReceiptModalProps) {
   const [currentBill, setCurrentBill] = useState<SessionBill | null>(bill);
+  const [selectedTheme, setSelectedTheme] = useState<SessionReceiptThemeId>(initialTheme);
   const [isPrinting, setIsPrinting] = useState(false);
   const [printOutcome, setPrintOutcome] = useState<SessionBillPrintOutcome | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const activeBill = currentBill && bill && currentBill.id === bill.id ? currentBill : bill;
+  useModalScrollLock(Boolean(activeBill));
+
   if (!activeBill) return null;
 
   const isReprintAction = activeBill.printStatus === 'PRINTED' || activeBill.printAttempts > 0;
   const actionLabel = isReprintAction ? 'REPRINT BILL' : 'PRINT BILL';
-  const previewHtml = formatSessionBillHtml(activeBill, {
-    isReprint: isReprintAction,
-    includeLogo: true,
-  });
 
   const handleManualPrint = async () => {
     if (isPrinting) return;
     setIsPrinting(true);
     setActionError(null);
     try {
-      const outcome = await manualPrintSessionBill(activeBill, { isReprint: isReprintAction });
+      const outcome = await manualPrintSessionBill(activeBill, {
+        isReprint: isReprintAction,
+        theme: selectedTheme,
+      });
       setCurrentBill(outcome.bill);
       setPrintOutcome(outcome);
       onBillUpdated?.(outcome.bill);
@@ -79,7 +89,15 @@ export function SessionBillReceiptModal({
   };
 
   return createPortal(
-    <div className="apple-sheet-backdrop" data-scroll-lock-overlay="true" onClick={onClose}>
+    <div
+      className="apple-sheet-backdrop"
+      style={{ zIndex: 9500 }}
+      data-scroll-lock-overlay="true"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Session bill ${activeBill.billNumber}`}
+    >
       <div
         className="apple-sheet session-final-bill-sheet"
         onClick={(e) => e.stopPropagation()}
@@ -107,7 +125,7 @@ export function SessionBillReceiptModal({
           </button>
         </div>
 
-        <div className="apple-sheet-body" style={{ overflowY: 'auto', flex: 1 }}>
+        <div className="apple-sheet-body" data-scrollable="true" style={{ overflowY: 'auto', flex: 1 }}>
           {initialNotice && (
             <div className="session-food-notice-banner" style={{ marginBottom: '0.85rem' }}>
               <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
@@ -229,15 +247,15 @@ export function SessionBillReceiptModal({
           </div>
 
           <div>
-            <div className="session-food-context-label" style={{ marginBottom: '0.45rem' }}>
-              58mm Receipt Preview
+            <div className="session-food-context-label" style={{ marginBottom: '0.55rem' }}>
+              58mm Receipt Theme &amp; Preview
             </div>
-            <div className="thermal-preview-container">
-              <div
-                className="thermal-preview-paper"
-                dangerouslySetInnerHTML={{ __html: previewHtml }}
-              />
-            </div>
+            <ReceiptThemePicker
+              bill={activeBill}
+              selectedTheme={selectedTheme}
+              onSelectTheme={setSelectedTheme}
+              includeLogo={true}
+            />
           </div>
         </div>
 

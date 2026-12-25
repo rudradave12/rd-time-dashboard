@@ -1,0 +1,242 @@
+{
+  "reportId": "rd-time-dashboard-phase6-schema-diff-20261226",
+  "generatedAt": "2026-12-25",
+  "project": {
+    "supabaseProject": "rd-time-webapp",
+    "supabaseRef": "dlswlqfmxmcbqtdzsfjf",
+    "region": "ap-south-1",
+    "firebaseProject": "rd-time-management-web"
+  },
+  "inspectionMode": {
+    "liveProductionDbQueriedInThisSession": false,
+    "reason": "No production database URL, service-role key, or read-only psql credentials exist in this workspace environment. Live production facts derive from authoritative operator metadata provided in Phases 1–6 and verified local migration history.",
+    "readonlyInspectionScript": "scripts/inspect-production-schema-readonly.sql"
+  },
+  "postgresVersions": {
+    "productionReported": "17.6.1.166",
+    "stagingTested": "17.12 (Debian 12 PGDG 17.12-1.pgdg12+1)",
+    "exact176AvailableInDebianBookwormPgdg": false,
+    "availableBookwormPgdgPackages": [
+      "17.10-1.pgdg12+1",
+      "17.11-1.pgdg12+2",
+      "17.12-1.pgdg12+1"
+    ],
+    "compatibilityAssessment": "NON_BLOCKING_MINOR_VERSION_DELTA",
+    "notes": "Staged migrations use only standard PostgreSQL 17 PL/pgSQL, pg_advisory_xact_lock, pg_catalog.gen_random_uuid(), set_config, to_regprocedure, and pg_get_functiondef. No 17.7-17.12-only features are referenced. The Phase 5 min(uuid) fix (42883) applies equally to 17.6 and 17.12."
+  },
+  "stagedMigrations": [
+    {
+      "file": "supabase/migrations/20261226010000_rd_persistent_device_sessions.sql",
+      "sha256": "525e4bf5f984c8e8e4b0783c2cd174afe66d054b2dfa0ca548ce6deadae03b15",
+      "appliedToProduction": false,
+      "modifiedInPhase6": false
+    },
+    {
+      "file": "supabase/migrations/20261226020000_rd_pos_wallet_split_receivables.sql",
+      "sha256": "7f2f63ffd2f9b0fb2cca9f34fb68b9668c9273a784347feae9fef3e761c003a3",
+      "appliedToProduction": false,
+      "modifiedInPhase6": false,
+      "phase5FixApplied": "Replaced invalid min(uuid) with case when count(distinct bill_id) = 1 then min(bill_id::text)::uuid else null end and added explicit ::text casts on source_id."
+    },
+    {
+      "file": "supabase/migrations/20261226030000_rd_security_definer_search_path_hardening.sql",
+      "sha256": "aeb5c4e47c4fc2f47cbbe097e4d022c1e85ae3e2600a4a4020d4080ce6c7ee39",
+      "appliedToProduction": false,
+      "modifiedInPhase6": false
+    }
+  ],
+  "migrationReplayDrift": {
+    "localMigrationFilesTotal": 83,
+    "pre20261226LocalFiles": 80,
+    "stagingBaselineMigrationsReplayed": 14,
+    "stagingBaselineDescription": "scripts/test-postgres17-validation.mjs replays 9 core POS/food/pricing migrations + 5 RBAC migrations (20261225060001..20261225094642) and creates the authoritative live-production wallet schema directly in SQL (source_id TEXT, transaction_type, resulting_balance_inr, event_type, before_state, after_state).",
+    "notReplayedInStagingHarness": [
+      {
+        "migration": "20261212100000_rd_security_and_performance_remediation.sql",
+        "reason": "References Supabase-managed public.rls_auto_enable(), which does not exist in vanilla PostgreSQL 17. Directly caused the staging-vs-production ACL difference on public.rd_pos_get_bill(text)."
+      },
+      {
+        "migration": "20261225102703_rd_food_menu_catalog_empty_search_path_20261225.sql",
+        "reason": "Pins search_path = '' on public.rd_food_menu_list_catalog(boolean); already applied in production and outside the 20261226* mutation surface."
+      },
+      {
+        "migration": "20261224* and 20261225050128..20261225053651 wallet migrations",
+        "reason": "Replaced in staging harness by direct DDL matching the authoritative live-production wallet table columns, constraints, and types."
+      }
+    ],
+    "manualCompatibilityObjectsInStaging": [
+      "roles: anon (nologin), authenticated (nologin), service_role (nologin bypassrls)",
+      "publication: supabase_realtime",
+      "schemas: auth, storage, extensions",
+      "functions: auth.jwt(), auth.role(), auth.uid()",
+      "tables: storage.buckets, storage.objects (RLS enabled)"
+    ],
+    "appliedProductionMigrationsNeverReapply": [
+      "20261225050128",
+      "20261225050219",
+      "20261225052453",
+      "20261225053651",
+      "20261225060001",
+      "20261225060043",
+      "20261225060807",
+      "20261225083228",
+      "20261225094642_rd_production_database_rbac_hardening_20261225",
+      "20261225102703_rd_food_menu_catalog_empty_search_path_20261225"
+    ]
+  },
+  "functionDiscrepancies": [
+    {
+      "signature": "public.rd_pos_get_bill(text)",
+      "classification": "PRESENT in production",
+      "productionAcl": { "public": false, "anon": false, "authenticated": true, "service_role": true },
+      "stagingAcl": { "public": false, "anon": false, "authenticated": true, "service_role": false },
+      "rootCause": "20261211162000_rd_pos_billing_rpcs.sql:1512-1530 granted EXECUTE only to authenticated. 20261212100000_rd_security_and_performance_remediation.sql:461-462 added service_role. Phase 5 staging skipped 20261212100000 because it references public.rls_auto_enable().",
+      "callSites": {
+        "client": ["client/src/services/posApi.ts:1501"],
+        "server": []
+      },
+      "stagedMigrationImpact": "SAFE. 20261226030000 executes only `alter function public.rd_pos_get_bill(text) set search_path = ''`, which preserves existing ACLs in PostgreSQL (service_role remains true in production).",
+      "actionRequired": "NONE in 20261226*. Optionally add the service_role grant to the staging baseline harness on a future test update."
+    },
+    {
+      "signature": "public.rd_pos_update_pricing_rule(text, integer, integer, integer)",
+      "classification": "PRESENT only in staging",
+      "sourceMigration": "20261214150000_rd_gaming_rate_management_rpc.sql (hardened in 20261219100000)",
+      "callSites": {
+        "client": ["client/src/services/gamingRatesStore.ts:228-248 (expects newer 7/8-arg overload first, local fallback on missing RPC)"],
+        "server": []
+      },
+      "stagedMigrationImpact": "SAFE. 20261226030000 guards with `if to_regprocedure(v_sig) is not null`; skips cleanly if absent in production, hardens to rd_internal.require_rd_admin() if present.",
+      "actionRequired": "Verify live presence via scripts/inspect-production-schema-readonly.sql section 11. Do not invent missing pricing RPCs inside 20261226*."
+    },
+    {
+      "signature": "public.rd_pos_update_pricing_rule(text, integer, integer, integer, integer)",
+      "classification": "OBSOLETE",
+      "sourceMigration": "20261220120000 (dropped by 20261220150000)",
+      "stagedMigrationImpact": "SAFE. Guarded by to_regprocedure() check in 20261226030000.",
+      "actionRequired": "None."
+    },
+    {
+      "signature": "public.rd_pos_update_pricing_rule(text, integer, integer, integer, integer, text, boolean)",
+      "classification": "OBSOLETE",
+      "sourceMigration": "20261220150000 (dropped by 20261220180000)",
+      "stagedMigrationImpact": "SAFE. Guarded by to_regprocedure() check in 20261226030000.",
+      "actionRequired": "None."
+    },
+    {
+      "signature": "public.rd_pos_update_pricing_rule(text, integer, integer, integer, integer, text, boolean, jsonb)",
+      "classification": "PRESENT only in local migrations",
+      "sourceMigration": "20261220180000",
+      "callSites": {
+        "client": ["client/src/services/gamingRatesStore.ts:228 (graceful local fallback on PGRST202 / missing function)"],
+        "server": []
+      },
+      "stagedMigrationImpact": "SAFE. Guarded by to_regprocedure() check in 20261226030000.",
+      "actionRequired": "Separate future migration decision if cloud-synced multi-duration pricing edits are desired in production."
+    },
+    {
+      "signature": "public.rd_pos_upsert_pricing_tier(text, text, integer, integer, jsonb, boolean)",
+      "classification": "PRESENT only in local migrations",
+      "sourceMigration": "20261220180000",
+      "callSites": {
+        "client": ["client/src/services/gamingRatesStore.ts:367,428 (graceful local fallback on PGRST202 / missing function)"],
+        "server": []
+      },
+      "stagedMigrationImpact": "SAFE. Guarded by to_regprocedure() check in 20261226030000.",
+      "actionRequired": "Separate future migration decision if cloud-synced tier upsert is desired in production."
+    },
+    {
+      "signature": "public.rd_pos_delete_pricing_tier(text, text, integer)",
+      "classification": "PRESENT only in local migrations",
+      "sourceMigration": "20261220180000",
+      "callSites": {
+        "client": ["client/src/services/gamingRatesStore.ts:484 (graceful local fallback on PGRST202 / missing function)"],
+        "server": []
+      },
+      "stagedMigrationImpact": "SAFE. Guarded by to_regprocedure() check in 20261226030000.",
+      "actionRequired": "Separate future migration decision if cloud-synced tier deletion is desired in production."
+    },
+    {
+      "signature": "public.rd_pos_require_admin()",
+      "classification": "PRESENT only in local migrations",
+      "sourceMigration": "20261215190000 (replaced in staged 20261226030000)",
+      "stagedMigrationImpact": "20261226030000 creates or replaces public.rd_pos_require_admin() delegating to rd_internal.require_rd_admin() with search_path = '', revoked from public/anon/authenticated, granted only to service_role.",
+      "actionRequired": "Confirm rd_internal.require_rd_admin() exists in live production via read-only script section 11 before running 20261226030000."
+    },
+    {
+      "signature": "public.rd_food_menu_list_catalog(boolean)",
+      "classification": "PRESENT in production",
+      "sourceMigration": "20261225102703 (already applied remotely)",
+      "stagedMigrationImpact": "Untouched by 20261226*.",
+      "actionRequired": "Never reapply 20261225102703."
+    }
+  ],
+  "schemaObjectsIntroducedByStagedMigrations": {
+    "20261226010000": {
+      "tables": [
+        "rd_internal.staff_device_sessions",
+        "rd_internal.staff_device_session_audit",
+        "rd_internal.staff_device_takeover_receipts"
+      ],
+      "functions": [
+        "public.rd_check_or_claim_staff_session(text, text, text, integer)",
+        "public.rd_takeover_staff_session(text, text, text, text, integer)",
+        "public.rd_verify_staff_session(text, bigint, integer)",
+        "public.rd_release_staff_session(text)",
+        "rd_internal.current_device_session_version_valid()",
+        "public.rd_backend_check_or_claim_staff_session(text, text, text, text, integer)",
+        "public.rd_backend_takeover_staff_session(text, text, text, text, text, integer)",
+        "public.rd_backend_verify_staff_session(text, text, bigint, integer)",
+        "public.rd_backend_release_staff_session(text, text)"
+      ],
+      "existingDependenciesRequired": [
+        "rd_internal.firebase_staff_allowlist",
+        "rd_internal.current_verified_firebase_uid()"
+      ]
+    },
+    "20261226020000": {
+      "alteredTables": [
+        "public.pos_bills (additive nullable/defaulted wallet & receivable columns + check constraints + 2 indexes)",
+        "public.pos_bill_payments (additive wallet_transaction_id column + check constraints)",
+        "public.wallet_transactions (additive pos_bill_id column + unique partial debit index)"
+      ],
+      "functions": [
+        "public.rd_pos_create_bill_with_wallet(date, text, text, integer, integer, integer, integer, bigint, uuid, text, text, boolean, text, integer)",
+        "public.rd_pos_resolve_payment_split(uuid, integer, integer, bigint, text, text)",
+        "public.rd_pos_get_financial_reconciliation(date, date)"
+      ],
+      "existingDependenciesRequired": [
+        "public.pos_bills",
+        "public.pos_bill_payments",
+        "public.wallet_members",
+        "public.member_wallets",
+        "public.wallet_transactions (with source_id TEXT)",
+        "public.wallet_member_audit",
+        "rd_internal.firebase_staff_allowlist",
+        "rd_internal.current_verified_firebase_uid()",
+        "rd_internal.require_rd_admin()",
+        "public.rd_pos_next_rd_bill_id()",
+        "public.rd_pos_bill_json(uuid)",
+        "pos_bills_guard GUC compatibility"
+      ]
+    },
+    "20261226030000": {
+      "createdOrReplaced": [
+        "public.rd_pos_require_admin() (revoked from public, anon, authenticated; granted to service_role)"
+      ],
+      "alteredSearchPathTargets": "29 schema-qualified Wallet/POS RPCs guarded by to_regprocedure() check; preserves existing ACLs.",
+      "pricingGuardUpgrades": "6 pricing mutation signatures guarded by to_regprocedure() check; upgrades guard to rd_internal.require_rd_admin(), pins search_path = '', revokes public/anon, grants authenticated/service_role."
+    }
+  },
+  "historicalDataPreservation": {
+    "walletTransactionsSourceIdType": "TEXT (matched in Phase 5 staging and 20261226020000)",
+    "existingPaidBillsMutated": false,
+    "existingWalletRecordsMutated": false,
+    "phase5SnapshotVerified": "Byte-for-byte identical before and after applying all 3 staged migrations on PG 17.12."
+  },
+  "liveReadOnlyDiffVerificationPending": [
+    "Run scripts/inspect-production-schema-readonly.sql against live production (read-only credentials) to confirm exact table columns, constraints, indexes, triggers (incl. pos_bills_guard), RLS policies, pg_depend links, and to_regprocedure() results.",
+    "Specifically verify whether any of the 6 pricing mutation RPC signatures or public.rd_pos_require_admin() currently exist in live production.",
+    "Confirm rd_internal.current_verified_firebase_uid() and rd_internal.require_rd_admin() signatures and ACLs match staging."
+  ]
+}

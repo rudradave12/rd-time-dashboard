@@ -62,6 +62,8 @@ const sensitiveContentPatterns = [
   { name: 'RSA Private Key header', regex: /-----BEGIN RSA PRIVATE KEY-----/ },
   { name: 'Hardcoded admin password', regex: /DASHBOARD_ACCESS_PASSWORD\s*=\s*['"][^'"]+['"]/ },
   { name: 'Google service account secret', regex: /client_email.*gserviceaccount\.com/ },
+  { name: 'DEV auth fixture storage key leaked into production bundle', regex: /rd_dev_auth_fixture_v1/ },
+  { name: 'DEV RPC hook leaked into production bundle', regex: /__rd_dev_rpc/ },
 ];
 
 for (const file of allFiles) {

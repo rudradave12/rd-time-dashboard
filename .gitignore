@@ -30,3 +30,7 @@ temp_mig1.json
 scripts/apply-arg.json
 scripts/mcp-arg.json
 scripts/tmp_chunk1.txt
+.playwright-cli/
+.aistudio/
+public/assets/aistudio/
+*.tsbuildinfo

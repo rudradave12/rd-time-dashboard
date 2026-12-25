@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, PlayCircle, Plus, Sparkles } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Plus, Sparkles } from 'lucide-react';
 import {
+  INITIAL_STATIONS,
   POS_SETUPS,
+  getPublicSetupName,
   type ArchiveFoodCategoryInput,
   type ArchiveFoodItemInput,
   type BookingRecord,
+  type ConsolidatedSessionFoodSummary,
   type DashboardSummary,
+  type DigitalWalletHomeOverviewResponse,
+  type DigitalWalletTab,
   type FoodMenuCatalogResponse,
   type GameSession,
   type HistoryRecord,
@@ -18,9 +23,24 @@ import {
   type PosFoodCategoryRecord,
   type PosFoodItem,
   type PosPricingMatrixResponse,
+  type DeductWalletMemberInput,
   type PosSetupCategory,
+  type ReactivateWalletMemberInput,
+  type RegisterWalletMemberInput,
   type SaveFoodCategoryInput,
   type SaveFoodItemInput,
+  type SessionBill,
+  type TopupWalletMemberInput,
+  type UpdateWalletMemberAvatarInput,
+  type UpdateWalletMemberProfileInput,
+  type UpdateWalletMemberStatusInput,
+  type WalletDeductMutationResult,
+  type WalletMemberMutationResult,
+  type WalletMemberPass,
+  type WalletMemberProfileResponse,
+  type WalletStoredStatus,
+  type WalletTopupMutationResult,
+  type WalletTransactionRecord,
 } from '@rd-dashboard/shared';
 import { MainLayout } from '../../components/layout/MainLayout.tsx';
 import { DashboardView } from '../../components/views/DashboardView.tsx';
@@ -30,7 +50,6 @@ import { SettingsView } from '../../components/views/SettingsView.tsx';
 import { HardwareSettingsView } from '../../components/views/HardwareSettingsView.tsx';
 import { ProfileView } from '../../components/views/ProfileView.tsx';
 import { ProfileEditView } from '../../components/views/ProfileEditView.tsx';
-import { AddCardView } from '../../components/views/AddCardView.tsx';
 import {
   AboutRdView,
   DeviceLinksSyncView,
@@ -56,13 +75,16 @@ import { PosFinancialExportsView } from '../../components/pos/PosFinancialExport
 import { PosBillBuilder } from '../../components/pos/PosBillBuilder.tsx';
 import { PosHistoryTable } from '../../components/pos/PosHistoryTable.tsx';
 import { PosHomeView } from '../../components/pos/PosHomeView.tsx';
+import { PosTodaysCollectionView } from '../../components/pos/PosTodaysCollectionView.tsx';
 import { PosBillDetailView } from '../../components/pos/PosBillDetailView.tsx';
+import { PosBillDeleteModal } from '../../components/pos/PosBillDeleteModal.tsx';
 import {
   PosFoodCartView,
   PosFoodCatalogueView,
   PosFoodCheckoutView,
 } from '../../components/pos/PosFoodOrderingFlow.tsx';
 import { calculatePosBillPricing } from '../../utils/posPricing.ts';
+import { mergeLiveRatesIntoPosMatrix } from '../../utils/gamingRatesModel.ts';
 import { useLiveGamingRates } from '../../services/gamingRatesStore.ts';
 import {
   FoodMenuManagementView,
@@ -72,11 +94,13 @@ import { getIstDateIsoFromMs } from '../../utils/posAllBillsModel.ts';
 import { BookingsView } from '../../components/views/BookingsView.tsx';
 import { BookingDetailView } from '../../components/views/BookingDetailView.tsx';
 import { NewBookingView } from '../../components/views/NewBookingView.tsx';
-import { SetupCard } from '../../components/common/SetupCard.tsx';
+import { NewSessionView } from '../../components/views/NewSessionView.tsx';
+import { LiveAvailabilityView } from '../../components/views/LiveAvailabilityView.tsx';
+import { OperationsBoardView } from '../../components/views/OperationsBoardView.tsx';
+import type { OperationsBookingPrefill } from '../../utils/operationsBoardModel.ts';
 import { computeBusinessAnalytics } from '../../utils/analyticsMetrics.ts';
 import type { FullAppRoute } from '../../utils/navigationModel.ts';
 import { shouldHideGlobalNavInPos } from '../../utils/posSelectionModel.ts';
-import { SETUP_CAPACITY_REGISTRY, type SetupCapacityRule } from '../../utils/availabilityEngine.ts';
 import type { SystemStatusState } from '../../hooks/useSystemStatus.ts';
 import type { PreviewFoodCatalogData } from '../../hooks/useBookingFoodCatalogWithPrices.ts';
 import type { FoodCartQuantities } from '../../utils/foodCatalogModel.ts';
@@ -85,6 +109,338 @@ import {
   saveFoodItemMedia,
   subscribeFoodCatalogChanged,
 } from '../../services/foodMediaStore.ts';
+import { ExtendModal } from '../../components/session/ExtendModal.tsx';
+import { PlayerChangeModal } from '../../components/session/PlayerChangeModal.tsx';
+import { EditStartTimeModal } from '../../components/session/EditStartTimeModal.tsx';
+import { EndConfirmModal } from '../../components/session/EndConfirmModal.tsx';
+import { TransferModal } from '../../components/session/TransferModal.tsx';
+import { SessionCompletionToast } from '../../components/session/SessionCompletionToast.tsx';
+import {
+  buildSessionCompletionToast,
+  type SessionCompletionToastPayload,
+} from '../../utils/sessionCompletionToast.ts';
+import { applyPureSessionGroupTransfer } from '../../utils/transferSplitEngine.ts';
+import {
+  calculateAuthoritativePlayedSeconds,
+  formatSessionPlayedDuration,
+} from '../../utils/sessionBilling.ts';
+import { DigitalWalletHomeView } from '../../components/views/DigitalWalletHomeView.tsx';
+import type { DigitalWalletPreviewAdapter } from '../../hooks/useDigitalWalletHome.ts';
+import {
+  assignNextMemberCardTheme,
+  computeIstCalendarExpiryPreviewIso,
+  computeTwoCalendarMonthGraceMeta,
+  deriveEffectiveMemberStatus,
+  validateMemberRegistrationDraft,
+} from '../../utils/digitalWalletModel.ts';
+
+function buildPreviewDigitalWalletOverview(baseNowMs: number): DigitalWalletHomeOverviewResponse {
+  const m1 = new Date(baseNowMs - 15 * 60_000).toISOString();
+  const m2 = new Date(baseNowMs - 55 * 60_000).toISOString();
+  const m3 = new Date(baseNowMs - 3 * 3600_000).toISOString();
+  const m4 = new Date(baseNowMs - 8 * 3600_000).toISOString();
+  const m5 = new Date(baseNowMs - 14 * 3600_000).toISOString();
+  const m6 = new Date(baseNowMs - 20 * 3600_000).toISOString();
+  const m7 = new Date(baseNowMs - 26 * 3600_000).toISOString();
+  const m8 = new Date(baseNowMs - 34 * 3600_000).toISOString();
+  const expiringSoonIso = new Date(baseNowMs + 3 * 24 * 3600_000).toISOString();
+  const recentExpiredIso = new Date(baseNowMs - 12 * 24 * 3600_000).toISOString();
+  const recentGraceMeta = computeTwoCalendarMonthGraceMeta(recentExpiredIso, 'EXPIRED', baseNowMs);
+  const archivedExpiredIso = new Date(baseNowMs - 75 * 24 * 3600_000).toISOString();
+  const archivedGraceMeta = computeTwoCalendarMonthGraceMeta(archivedExpiredIso, 'ARCHIVED', baseNowMs);
+
+  return {
+    pool: {
+      totalWalletPoolInr: 17970,
+      currency: 'INR',
+      eligibleMemberWalletCount: 9,
+      registeredMemberCount: 10,
+      activeMemberCount: 8,
+      expiringSoonMemberCount: 1,
+      expiredMemberCount: 1,
+      blockedMemberCount: 0,
+      archivedMemberCount: 1,
+    },
+    members: [
+      {
+        id: 'pw-mem-1',
+        customerId: 'cust-aarav-family',
+        sharedPhoneCardCount: 2,
+        memberCode: 'RD-000001',
+        cardLast4: '0001',
+        fullName: 'Aarav Sharma',
+        phone: '9876543210',
+        email: 'aarav@rdlounge.in',
+        gamerUsername: 'AaravACE',
+        avatarUrl: '/assets/avatars/meta-horizon.jpg',
+        cardTheme: 'lavender',
+        status: 'ACTIVE',
+        storedStatus: 'ACTIVE',
+        balanceInr: 2450,
+        activatedAtIso: '2026-09-01T06:30:00.000Z',
+        expiresAtIso: '2027-08-31T18:29:59.000Z',
+        isActiveWallet: true,
+        updatedAtIso: m1,
+      },
+      {
+        id: 'pw-mem-9',
+        customerId: 'cust-aarav-family',
+        sharedPhoneCardCount: 2,
+        memberCode: 'RD-000009',
+        cardLast4: '0009',
+        fullName: 'Aarya Sharma',
+        phone: '9876543210',
+        email: 'aarya@rdlounge.in',
+        gamerUsername: 'AaryaGG',
+        avatarUrl: '/assets/avatars/meta-hoodie.jpg',
+        cardTheme: 'soft_mint',
+        status: 'ACTIVE',
+        storedStatus: 'ACTIVE',
+        balanceInr: 850,
+        activatedAtIso: '2026-10-15T06:30:00.000Z',
+        expiresAtIso: '2027-10-14T18:29:59.000Z',
+        isActiveWallet: true,
+        updatedAtIso: m1,
+      },
+      {
+        id: 'pw-mem-2',
+        customerId: 'cust-vikram',
+        sharedPhoneCardCount: 1,
+        memberCode: 'RD-000002',
+        cardLast4: '0002',
+        fullName: 'Vikram Rao',
+        phone: '9822011223',
+        gamerUsername: 'VikramPS5',
+        avatarUrl: '/assets/avatars/ps-pulse.jpg',
+        cardTheme: 'sage',
+        status: 'ACTIVE',
+        storedStatus: 'ACTIVE',
+        balanceInr: 1850,
+        activatedAtIso: '2026-12-01T06:30:00.000Z',
+        expiresAtIso: '2027-11-30T18:29:59.000Z',
+        isActiveWallet: true,
+        updatedAtIso: m2,
+      },
+      {
+        id: 'pw-mem-3',
+        customerId: 'cust-neha',
+        sharedPhoneCardCount: 1,
+        memberCode: 'RD-000003',
+        cardLast4: '0003',
+        fullName: 'Neha Kulkarni',
+        phone: '9890445566',
+        avatarUrl: '/assets/avatars/ps-valkyrie.jpg',
+        cardTheme: 'soft_rose',
+        status: 'ACTIVE',
+        storedStatus: 'ACTIVE',
+        balanceInr: 1320,
+        activatedAtIso: '2026-06-01T06:30:00.000Z',
+        expiresAtIso: '2027-05-31T18:29:59.000Z',
+        isActiveWallet: true,
+        updatedAtIso: m3,
+      },
+      {
+        id: 'pw-mem-4',
+        customerId: 'cust-rohan',
+        sharedPhoneCardCount: 1,
+        memberCode: 'RD-000004',
+        cardLast4: '0004',
+        fullName: 'Rohan Mehta',
+        phone: '9811122233',
+        avatarUrl: '/assets/avatars/xbox-striker.jpg',
+        cardTheme: 'powder_blue',
+        status: 'ACTIVE',
+        storedStatus: 'ACTIVE',
+        balanceInr: 3100,
+        activatedAtIso: '2026-10-01T06:30:00.000Z',
+        expiresAtIso: '2027-09-30T18:29:59.000Z',
+        isActiveWallet: true,
+        updatedAtIso: m4,
+      },
+      {
+        id: 'pw-mem-5',
+        customerId: 'cust-kabir',
+        sharedPhoneCardCount: 1,
+        memberCode: 'RD-000005',
+        cardLast4: '0005',
+        fullName: 'Kabir Patel',
+        phone: '9833019900',
+        avatarUrl: '/assets/avatars/xbox-ranger.jpg',
+        cardTheme: 'warm_pearl',
+        status: 'ACTIVE',
+        storedStatus: 'ACTIVE',
+        balanceInr: 1580,
+        activatedAtIso: '2026-05-01T06:30:00.000Z',
+        expiresAtIso: '2027-04-30T18:29:59.000Z',
+        isActiveWallet: true,
+        updatedAtIso: m5,
+      },
+      {
+        id: 'pw-mem-6',
+        customerId: 'cust-simran',
+        sharedPhoneCardCount: 1,
+        memberCode: 'RD-000006',
+        cardLast4: '0006',
+        fullName: 'Simran Kaur',
+        phone: '9844028811',
+        gamerUsername: 'SimranGG',
+        avatarUrl: '/assets/avatars/crimson-ace.jpg',
+        cardTheme: 'muted_apricot',
+        status: 'EXPIRING_SOON',
+        storedStatus: 'ACTIVE',
+        balanceInr: 2240,
+        activatedAtIso: '2025-12-26T06:30:00.000Z',
+        expiresAtIso: expiringSoonIso,
+        isActiveWallet: true,
+        updatedAtIso: m6,
+      },
+      {
+        id: 'pw-mem-7',
+        customerId: 'cust-ananya',
+        sharedPhoneCardCount: 1,
+        memberCode: 'RD-000007',
+        cardLast4: '0007',
+        fullName: 'Ananya Iyer',
+        phone: '9855037722',
+        avatarUrl: '/assets/avatars/fluent-pro.jpg',
+        cardTheme: 'deep_plum',
+        status: 'ACTIVE',
+        storedStatus: 'ACTIVE',
+        balanceInr: 3900,
+        activatedAtIso: '2027-01-01T06:30:00.000Z',
+        expiresAtIso: '2027-12-31T18:29:59.000Z',
+        isActiveWallet: true,
+        updatedAtIso: m7,
+      },
+      {
+        id: 'pw-mem-8',
+        customerId: 'cust-karan',
+        sharedPhoneCardCount: 1,
+        memberCode: 'RD-000008',
+        cardLast4: '0008',
+        fullName: 'Karan Verma',
+        phone: '9871122334',
+        gamerUsername: 'KaranV8',
+        avatarUrl: '/assets/avatars/pixel-spark.jpg',
+        cardTheme: 'lavender',
+        status: 'EXPIRED',
+        storedStatus: 'EXPIRED',
+        balanceInr: 680,
+        activatedAtIso: '2025-12-01T06:30:00.000Z',
+        expiresAtIso: recentExpiredIso,
+        graceEndsAtIso: recentGraceMeta.graceEndsAtIso,
+        inGracePeriod: true,
+        isArchived: false,
+        isActiveWallet: true,
+        updatedAtIso: m8,
+      },
+      {
+        id: 'pw-mem-10',
+        customerId: 'cust-devansh',
+        sharedPhoneCardCount: 1,
+        memberCode: 'RD-000010',
+        cardLast4: '0010',
+        fullName: 'Devansh Kulkarni',
+        phone: '9822044556',
+        gamerUsername: 'DevanshK',
+        avatarUrl: '/assets/avatars/xbox-ranger.jpg',
+        cardTheme: 'sage',
+        status: 'ARCHIVED',
+        storedStatus: 'ARCHIVED',
+        balanceInr: 450,
+        activatedAtIso: '2025-09-01T06:30:00.000Z',
+        expiresAtIso: archivedExpiredIso,
+        graceEndsAtIso: archivedGraceMeta.graceEndsAtIso,
+        inGracePeriod: false,
+        isArchived: true,
+        isActiveWallet: true,
+        updatedAtIso: m8,
+      },
+    ],
+    totalMembersInFeed: 10,
+    recentTransactions: [
+      {
+        id: 'pw-tx-1',
+        memberId: 'pw-mem-1',
+        memberName: 'Aarav Sharma',
+        memberCode: 'RD-101',
+        memberAvatarUrl: null,
+        direction: 'CREDIT',
+        txType: 'TOPUP_UPI',
+        txLabel: 'UPI Top-Up',
+        status: 'COMPLETED',
+        amountInr: 1000,
+        balanceAfterInr: 2450,
+        referenceType: 'WALLET_TOPUP',
+        referenceId: 'topup-101',
+        referenceLabel: 'UPI Top-Up',
+        occurredAtIso: m1,
+      },
+      {
+        id: 'pw-tx-2',
+        memberId: 'pw-mem-2',
+        memberName: 'Vikram Rao',
+        memberCode: 'RD-102',
+        memberAvatarUrl: null,
+        direction: 'DEBIT',
+        txType: 'SESSION_FIXED_DEBIT',
+        txLabel: '50" PS5 Session',
+        status: 'COMPLETED',
+        amountInr: 320,
+        balanceAfterInr: 1850,
+        referenceType: 'SESSION',
+        referenceId: 'sess-204',
+        referenceLabel: '50" PS5 Session',
+        occurredAtIso: m2,
+      },
+      {
+        id: 'pw-tx-3',
+        memberId: 'pw-mem-3',
+        memberName: 'Neha Kulkarni',
+        memberCode: 'RD-103',
+        memberAvatarUrl: null,
+        direction: 'DEBIT',
+        txType: 'POS_BILL_DEBIT',
+        txLabel: 'POS Counter',
+        status: 'COMPLETED',
+        amountInr: 280,
+        balanceAfterInr: 1320,
+        referenceType: 'POS_BILL',
+        referenceId: 'RD-00105',
+        referenceLabel: 'POS Counter',
+        occurredAtIso: m3,
+      },
+      {
+        id: 'pw-tx-4',
+        memberId: 'pw-mem-1',
+        memberName: 'Aarav Sharma',
+        memberCode: 'RD-101',
+        memberAvatarUrl: null,
+        direction: 'CREDIT',
+        txType: 'REFUND_CREDIT',
+        txLabel: 'Slot Adjustment Refund',
+        status: 'COMPLETED',
+        amountInr: 150,
+        balanceAfterInr: 1450,
+        referenceType: 'REFUND',
+        referenceId: 'ref-44',
+        referenceLabel: 'Slot Adjustment Refund',
+        occurredAtIso: m4,
+      },
+    ],
+    settings: {
+      autoRenewalAlertsEnabled: true,
+      expiryReminderDays: 7,
+      defaultValidityMonths: 12,
+      showTxSourceBadge: true,
+      topupBonusConfigured: false,
+      topupBonusPercent: 0,
+      topupBonusMinInr: null,
+      updatedAtIso: m1,
+    },
+    canEditSettings: true,
+  };
+}
 
 function buildPreviewSessions(baseNowMs: number): GameSession[] {
   const startA = new Date(baseNowMs - 34 * 60 * 1000).toISOString();
@@ -217,8 +573,8 @@ function buildPreviewSessions(baseNowMs: number): GameSession[] {
       platform: 'PS4',
       stationCategory: '32_ps4',
       customerName: 'Siddharth Nair',
-      playerCount: 2,
-      initialPlayerCount: 2,
+      playerCount: 1,
+      initialPlayerCount: 1,
       durationMinutes: 60,
       plannedDurationMinutes: 60,
       mode: 'FIXED',
@@ -1569,8 +1925,6 @@ function buildPreviewPosBills(baseNowMs: number): PosBill[] {
   ];
 }
 
-const ALL_PREVIEW_SETUPS: SetupCapacityRule[] = Object.values(SETUP_CAPACITY_REGISTRY);
-
 export function LiveWorkspacePreview() {
   const [currentView, setCurrentView] = useState<FullAppRoute>('dashboard');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -1579,7 +1933,9 @@ export function LiveWorkspacePreview() {
   const [foodCategories, setFoodCategories] = useState<PosFoodCategoryRecord[]>(() => INITIAL_PREVIEW_FOOD_CATEGORIES);
   const [foodItems, setFoodItems] = useState<PosFoodItem[]>(() => hydrateFoodItemsWithMedia(INITIAL_PREVIEW_FOOD_ITEMS));
   const [posBills, setPosBills] = useState<PosBill[]>(() => buildPreviewPosBills(Date.now()));
-  const [posBillReturnRoute, setPosBillReturnRoute] = useState<'pos-bills' | 'pos-all-bills'>('pos-bills');
+  const [posBillReturnRoute, setPosBillReturnRoute] = useState<
+    'pos-bills' | 'pos-all-bills' | 'pos-collection'
+  >('pos-bills');
   const [posFoodCart, setPosFoodCart] = useState<FoodCartQuantities>({});
   const liveGamingRates = useLiveGamingRates();
   const [posBillsFilter, setPosBillsFilter] = useState<PosBillHistoryFilter>({
@@ -1590,8 +1946,17 @@ export function LiveWorkspacePreview() {
     limit: 50,
   });
   const [selectedPosBillId, setSelectedPosBillId] = useState<string>('preview-pos-105');
+  const [deletingPosBill, setDeletingPosBill] = useState<PosBill | null>(null);
+  const [previewExtendSession, setPreviewExtendSession] = useState<GameSession | null>(null);
+  const [previewPlayerSession, setPreviewPlayerSession] = useState<GameSession | null>(null);
+  const [previewEditStartSession, setPreviewEditStartSession] = useState<GameSession | null>(null);
+  const [previewTransferSession, setPreviewTransferSession] = useState<GameSession | null>(null);
+  const [previewEndSession, setPreviewEndSession] = useState<GameSession | null>(null);
+  const [completionToast, setCompletionToast] = useState<SessionCompletionToastPayload | null>(null);
   const [detailSessionId, setDetailSessionId] = useState<string>('preview-sess-1');
   const [detailBookingId, setDetailBookingId] = useState<string>('preview-bk-1');
+  const [preselectedSessionStationId, setPreselectedSessionStationId] = useState<string | undefined>(undefined);
+  const [previewBookingPrefill, setPreviewBookingPrefill] = useState<OperationsBookingPrefill | null>(null);
   const [historySessionId, setHistorySessionId] = useState<string>('ps-101');
   const [historyOrderId, setHistoryOrderId] = useState<string>('sfo-bill-101');
   const [analyticsPeriod, setAnalyticsPeriod] = useState<AnalyticsPeriod>('last7days');
@@ -1602,11 +1967,556 @@ export function LiveWorkspacePreview() {
   const [posSetupCategoryFilter, setPosSetupCategoryFilter] = useState<PosSetupCategory | undefined>(
     undefined,
   );
+  const [isOpsDetailOpen, setIsOpsDetailOpen] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [selectedSetups, setSelectedSetups] = useState<Record<string, number>>({
-    '50-ps5-b': 2,
-    'pc-02': 1,
-  });
+  const [walletReturnRoute, setWalletReturnRoute] = useState<FullAppRoute>('settings');
+  const [walletInitialTab, setWalletInitialTab] = useState<DigitalWalletTab>('home');
+  const [walletInitialMemberId, setWalletInitialMemberId] = useState<string | null>(null);
+  const [preselectedPosMember, setPreselectedPosMember] = useState<WalletMemberPass | null>(null);
+  const [previewWalletOverview, setPreviewWalletOverview] = useState<DigitalWalletHomeOverviewResponse>(() =>
+    buildPreviewDigitalWalletOverview(Date.now()),
+  );
+
+  const handlePreviewTopupMember = async (
+    input: TopupWalletMemberInput,
+  ): Promise<WalletTopupMutationResult> => {
+    const amountInr = Math.max(1, Math.round(input.amountInr));
+    const target = previewWalletOverview.members.find(
+      (m) => m.id === input.memberId || m.memberCode === input.memberId,
+    );
+    if (!target) {
+      throw new Error('Member not found.');
+    }
+    if (target.status === 'BLOCKED' || target.status === 'ARCHIVED') {
+      throw new Error(`Member ${target.memberCode} is ${target.status.toLowerCase()} and cannot be topped up.`);
+    }
+    const nowIso = new Date().toISOString();
+    const prevBal = Math.max(0, target.balanceInr);
+    const nextBal = prevBal + amountInr;
+    const updatedMember: WalletMemberPass = {
+      ...target,
+      balanceInr: nextBal,
+      updatedAtIso: nowIso,
+    };
+    const isSplit = input.paymentMethod === 'SPLIT';
+    const txType = isSplit
+      ? 'TOPUP_SPLIT'
+      : input.paymentMethod === 'UPI'
+        ? 'TOPUP_UPI'
+        : 'TOPUP_CASH';
+    const defaultLabel = isSplit
+      ? `Cash ₹${Math.max(0, Math.round(input.cashAmountInr ?? 0)).toLocaleString('en-IN')} + UPI ₹${Math.max(0, Math.round(input.upiAmountInr ?? 0)).toLocaleString('en-IN')} Top-Up`
+      : `${input.paymentMethod} Counter Top-Up`;
+
+    const topupTx: WalletTransactionRecord = {
+      id: `pw-tx-topup-${Date.now()}`,
+      memberId: updatedMember.id,
+      memberName: updatedMember.fullName,
+      memberCode: updatedMember.memberCode,
+      memberAvatarUrl: updatedMember.avatarUrl,
+      direction: 'CREDIT',
+      txType,
+      txLabel: input.notes?.trim() || defaultLabel,
+      status: 'COMPLETED',
+      amountInr,
+      previousBalanceInr: prevBal,
+      balanceAfterInr: nextBal,
+      paymentMethod: input.paymentMethod,
+      referenceType: 'WALLET_TOPUP',
+      referenceId: updatedMember.id,
+      referenceLabel: updatedMember.memberCode,
+      occurredAtIso: nowIso,
+    };
+
+    setPreviewWalletOverview((prev) => ({
+      ...prev,
+      members: prev.members.map((m) => (m.id === updatedMember.id ? updatedMember : m)),
+      recentTransactions: [topupTx, ...prev.recentTransactions].slice(0, 20),
+      pool: {
+        ...prev.pool,
+        totalWalletPoolInr: prev.pool.totalWalletPoolInr + amountInr,
+      },
+    }));
+
+    return {
+      member: updatedMember,
+      transaction: topupTx,
+      idempotentReplay: false,
+    };
+  };
+
+  const previewWalletAdapter = useMemo<DigitalWalletPreviewAdapter>(
+    () => ({
+      data: previewWalletOverview,
+      onRefresh: () => {
+        setStatusNotice('Digital Wallet overview refreshed.');
+      },
+      onLookupPhoneMatches: async (phone: string) => {
+        const digits = phone.replace(/\D+/g, '').slice(-10);
+        const matches = digits.length >= 6
+          ? previewWalletOverview.members.filter((m) => (m.phone ?? '').includes(digits))
+          : [];
+        const uniqueCustomers = new Map<string, { customerId: string; fullName: string; phone: string; email?: string | null; cardCount: number }>();
+        for (const card of matches) {
+          const cid = card.customerId || card.id;
+          const existing = uniqueCustomers.get(cid);
+          if (existing) {
+            existing.cardCount += 1;
+          } else {
+            uniqueCustomers.set(cid, {
+              customerId: cid,
+              fullName: card.fullName,
+              phone: card.phone ?? digits,
+              email: card.email ?? null,
+              cardCount: 1,
+            });
+          }
+        }
+        return {
+          phone: digits,
+          matchingCardsCount: matches.length,
+          customers: [...uniqueCustomers.values()],
+          cards: matches,
+        };
+      },
+      onRegisterMember: async (
+        input: RegisterWalletMemberInput,
+      ): Promise<WalletMemberMutationResult> => {
+        const validation = validateMemberRegistrationDraft(input);
+        if (!validation.valid) {
+          throw new Error(validation.firstError ?? 'Invalid registration details.');
+        }
+
+        const nextSeq = previewWalletOverview.members.length + 1;
+        const memberCode = `RD-${String(nextSeq).padStart(6, '0')}`;
+        const nowIso = new Date().toISOString();
+        const expiresAtIso = computeIstCalendarExpiryPreviewIso(validation.sanitized.validityMonths);
+        const cardTheme = assignNextMemberCardTheme(previewWalletOverview.members);
+        const openingBalanceInr = validation.sanitized.openingBalanceInr ?? 0;
+        const openingPaymentMethod = validation.sanitized.openingPaymentMethod ?? 'CASH';
+        const customerId = validation.sanitized.customerId || `cust-pw-${nextSeq}`;
+        const samePhoneCount =
+          previewWalletOverview.members.filter((m) => m.phone === validation.sanitized.phone).length + 1;
+
+        const newMember: WalletMemberPass = {
+          id: `pw-mem-${nextSeq}`,
+          customerId,
+          sharedPhoneCardCount: samePhoneCount,
+          memberCode,
+          cardLast4: memberCode.slice(-4),
+          fullName: validation.sanitized.fullName,
+          phone: validation.sanitized.phone,
+          email: validation.sanitized.email ?? null,
+          gamerUsername: validation.sanitized.gamerUsername ?? null,
+          avatarUrl: validation.sanitized.avatarUrl ?? null,
+          cardTheme,
+          status: 'ACTIVE',
+          storedStatus: 'ACTIVE',
+          balanceInr: openingBalanceInr,
+          activatedAtIso: nowIso,
+          expiresAtIso,
+          isActiveWallet: true,
+          updatedAtIso: nowIso,
+        };
+
+        const openingTx: WalletTransactionRecord | null =
+          openingBalanceInr > 0
+            ? {
+                id: `pw-tx-open-${nextSeq}`,
+                memberId: newMember.id,
+                memberName: newMember.fullName,
+                memberCode: newMember.memberCode,
+                memberAvatarUrl: newMember.avatarUrl,
+                direction: 'CREDIT',
+                txType: openingPaymentMethod === 'UPI' ? 'TOPUP_UPI' : 'TOPUP_CASH',
+                txLabel: `Opening ${openingPaymentMethod} Top-Up`,
+                status: 'COMPLETED',
+                amountInr: openingBalanceInr,
+                previousBalanceInr: 0,
+                balanceAfterInr: openingBalanceInr,
+                paymentMethod: openingPaymentMethod,
+                referenceType: 'TOPUP',
+                referenceId: newMember.id,
+                referenceLabel: newMember.memberCode,
+                occurredAtIso: nowIso,
+              }
+            : null;
+
+        setPreviewWalletOverview((prev) => {
+          const updatedExisting = prev.members.map((m) =>
+            m.phone === newMember.phone ? { ...m, sharedPhoneCardCount: samePhoneCount } : m,
+          );
+          const nextMembers = [newMember, ...updatedExisting];
+          const nextRecent = openingTx
+            ? [openingTx, ...prev.recentTransactions].slice(0, 14)
+            : prev.recentTransactions;
+          return {
+            ...prev,
+            members: nextMembers,
+            totalMembersInFeed: nextMembers.length,
+            recentTransactions: nextRecent,
+            pool: {
+              ...prev.pool,
+              totalWalletPoolInr: prev.pool.totalWalletPoolInr + openingBalanceInr,
+              eligibleMemberWalletCount: nextMembers.filter(
+                (m) => m.isActiveWallet && (m.storedStatus ?? m.status) !== 'BLOCKED',
+              ).length,
+              registeredMemberCount: nextMembers.length,
+              activeMemberCount: nextMembers.filter(
+                (m) => m.status === 'ACTIVE' || m.status === 'EXPIRING_SOON',
+              ).length,
+              expiringSoonMemberCount: nextMembers.filter((m) => m.status === 'EXPIRING_SOON').length,
+              expiredMemberCount: nextMembers.filter((m) => m.status === 'EXPIRED').length,
+              blockedMemberCount: nextMembers.filter((m) => m.status === 'BLOCKED').length,
+            },
+          };
+        });
+
+        return {
+          member: newMember,
+          idempotentReplay: false,
+        };
+      },
+      onTopupMember: handlePreviewTopupMember,
+      onDeductMember: async (
+        input: DeductWalletMemberInput,
+      ): Promise<WalletDeductMutationResult> => {
+        const amountInr = Math.max(1, Math.round(input.amountInr));
+        const target = previewWalletOverview.members.find(
+          (m) => m.id === input.memberId || m.memberCode === input.memberId,
+        );
+        if (!target) {
+          throw new Error('Member not found.');
+        }
+        if (target.status === 'BLOCKED' || target.status === 'EXPIRED' || target.status === 'ARCHIVED') {
+          throw new Error(`Member ${target.memberCode} is ${target.status.toLowerCase()} and cannot deduct wallet funds.`);
+        }
+        const prevBal = Math.max(0, target.balanceInr);
+        if (prevBal < amountInr) {
+          throw new Error(`Insufficient wallet balance (available ₹${prevBal}, requested ₹${amountInr}). Wallet balance cannot go negative.`);
+        }
+        const nowIso = new Date().toISOString();
+        const nextBal = prevBal - amountInr;
+        const updatedMember: WalletMemberPass = {
+          ...target,
+          balanceInr: nextBal,
+          updatedAtIso: nowIso,
+        };
+        const txType = input.reason === 'SESSION' ? 'SESSION_FIXED_DEBIT' : 'POS_BILL_DEBIT';
+        const defaultLabel =
+          input.reason === 'SESSION'
+            ? 'Gaming Session Charge'
+            : input.reason === 'FOOD_ORDER'
+              ? 'Food & Drinks Order'
+              : 'POS Counter Charge';
+        const deductTx: WalletTransactionRecord = {
+          id: `pw-tx-deduct-${Date.now()}`,
+          memberId: updatedMember.id,
+          memberName: updatedMember.fullName,
+          memberCode: updatedMember.memberCode,
+          memberAvatarUrl: updatedMember.avatarUrl,
+          direction: 'DEBIT',
+          txType,
+          txLabel: input.notes?.trim() || defaultLabel,
+          status: 'COMPLETED',
+          amountInr,
+          previousBalanceInr: prevBal,
+          balanceAfterInr: nextBal,
+          paymentMethod: 'WALLET',
+          referenceType: input.reason,
+          referenceId: updatedMember.id,
+          referenceLabel: input.notes?.trim() || defaultLabel,
+          occurredAtIso: nowIso,
+        };
+        setPreviewWalletOverview((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === updatedMember.id ? updatedMember : m)),
+          recentTransactions: [deductTx, ...prev.recentTransactions].slice(0, 20),
+          pool: {
+            ...prev.pool,
+            totalWalletPoolInr: Math.max(0, prev.pool.totalWalletPoolInr - amountInr),
+          },
+        }));
+        return {
+          member: updatedMember,
+          transaction: deductTx,
+          idempotentReplay: false,
+        };
+      },
+      onFetchMemberProfile: async (memberId: string): Promise<WalletMemberProfileResponse> => {
+        const clean = memberId.trim().toLowerCase();
+        const found = previewWalletOverview.members.find(
+          (m) => m.id.toLowerCase() === clean || m.memberCode.toLowerCase() === clean,
+        );
+        if (!found) {
+          throw new Error('Selected member record could not be found.');
+        }
+        const memberTxs = previewWalletOverview.recentTransactions.filter(
+          (t) => t.memberId === found.id,
+        );
+        const memberBills = posBills.filter(
+          (b) =>
+            b.memberId === found.id ||
+            (Boolean(found.phone) &&
+              Boolean(b.customerPhone) &&
+              b.customerPhone?.replace(/\D/g, '').slice(-10) === found.phone?.replace(/\D/g, '').slice(-10)),
+        );
+        const memberSessions = sessions.filter(
+          (s) =>
+            s.memberId === found.id ||
+            (Boolean(found.phone) &&
+              Boolean(s.customerPhone) &&
+              s.customerPhone?.replace(/\D/g, '').slice(-10) === found.phone?.replace(/\D/g, '').slice(-10)),
+        );
+        const memberBookings = bookings.filter(
+          (b) =>
+            b.memberId === found.id ||
+            (Boolean(found.phone) &&
+              Boolean(b.customerPhone) &&
+              b.customerPhone?.replace(/\D/g, '').slice(-10) === found.phone?.replace(/\D/g, '').slice(-10)),
+        );
+        const billMinutes = memberBills.reduce(
+          (acc, bill) => acc + bill.items.reduce((sAcc, item) => sAcc + (item.totalDurationMinutes || 0), 0),
+          0,
+        );
+        const sessionMinutes = memberSessions.reduce(
+          (acc, sess) => acc + (sess.durationMinutes || 0),
+          0,
+        );
+        const foodOrdersCount = memberBills.filter((b) => (b.foodItems?.length ?? 0) > 0).length;
+        const foodSpentInr = memberBills.reduce((acc, b) => acc + (b.foodSubtotalInr || 0), 0);
+
+        return {
+          member: found,
+          transactions: memberTxs,
+          bills: memberBills,
+          audits: [
+            {
+              id: `pw-audit-create-${found.id}`,
+              actionType: 'MEMBER_CREATED',
+              validityMonths: 12,
+              previousStatus: null,
+              newStatus: found.storedStatus ?? 'ACTIVE',
+              previousExpiresAtIso: null,
+              newExpiresAtIso: found.expiresAtIso,
+              reason: 'Digital Wallet member registration',
+              createdAtIso: found.activatedAtIso || found.updatedAtIso,
+            },
+          ],
+          linkedActivity: {
+            posBillsCount: memberBills.length,
+            sessionsCount: memberSessions.length,
+            bookingsCount: memberBookings.length,
+            gameMinutesTotal: billMinutes + sessionMinutes,
+            todayGameMinutes: sessionMinutes,
+            lastStationLabel: memberSessions[0]?.stationName ?? memberBills[0]?.items[0]?.setupNameSnapshot ?? null,
+            foodOrdersCount,
+            foodSpentInr,
+          },
+        };
+      },
+      onUpdateMemberAvatar: async (
+        input: UpdateWalletMemberAvatarInput,
+      ): Promise<WalletMemberMutationResult> => {
+        const target = previewWalletOverview.members.find((m) => m.id === input.memberId);
+        if (!target) {
+          throw new Error('Member not found.');
+        }
+        const updatedMember: WalletMemberPass = {
+          ...target,
+          avatarUrl: input.avatarUrl,
+          updatedAtIso: new Date().toISOString(),
+        };
+        setPreviewWalletOverview((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === updatedMember.id ? updatedMember : m)),
+          recentTransactions: prev.recentTransactions.map((tx) =>
+            tx.memberId === updatedMember.id
+              ? { ...tx, memberAvatarUrl: updatedMember.avatarUrl }
+              : tx,
+          ),
+        }));
+        return {
+          member: updatedMember,
+          idempotentReplay: false,
+        };
+      },
+      onUpdateMemberProfile: async (
+        input: UpdateWalletMemberProfileInput,
+      ): Promise<WalletMemberMutationResult> => {
+        const target = previewWalletOverview.members.find((m) => m.id === input.memberId);
+        if (!target) {
+          throw new Error('Member not found.');
+        }
+        const nowIso = new Date().toISOString();
+        const updatedMember: WalletMemberPass = {
+          ...target,
+          fullName: input.fullName.trim(),
+          phone: input.phone.replace(/\D/g, ''),
+          email: input.email ? input.email.trim() : null,
+          gamerUsername: input.gamerUsername
+            ? input.gamerUsername.trim().replace(/^@+/, '') || null
+            : null,
+          avatarUrl: input.avatarUrl !== undefined ? input.avatarUrl : target.avatarUrl,
+          updatedAtIso: nowIso,
+        };
+        setPreviewWalletOverview((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === updatedMember.id ? updatedMember : m)),
+          recentTransactions: prev.recentTransactions.map((tx) =>
+            tx.memberId === updatedMember.id
+              ? { ...tx, memberName: updatedMember.fullName, memberAvatarUrl: updatedMember.avatarUrl }
+              : tx,
+          ),
+        }));
+        return {
+          member: updatedMember,
+          idempotentReplay: false,
+        };
+      },
+      onUpdateMemberStatus: async (
+        input: UpdateWalletMemberStatusInput,
+      ): Promise<WalletMemberMutationResult> => {
+        const target = previewWalletOverview.members.find((m) => m.id === input.memberId);
+        if (!target) {
+          throw new Error('Member not found.');
+        }
+        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        let nextStored: WalletStoredStatus = target.storedStatus ?? 'ACTIVE';
+        let nextExpiresAt = target.expiresAtIso ?? null;
+        let nextLast4 = target.cardLast4;
+
+        if (input.action === 'BLOCK') {
+          nextStored = 'BLOCKED';
+        } else if (input.action === 'DEACTIVATE') {
+          nextStored = 'EXPIRED';
+          if (!nextExpiresAt || new Date(nextExpiresAt).getTime() > nowMs) {
+            nextExpiresAt = nowIso;
+          }
+        } else if (input.action === 'ARCHIVE') {
+          nextStored = 'ARCHIVED';
+        } else if (input.action === 'RESTORE') {
+          const isExpiredTime = nextExpiresAt ? new Date(nextExpiresAt).getTime() <= nowMs : false;
+          nextStored = isExpiredTime ? 'EXPIRED' : 'ACTIVE';
+        } else if (input.action === 'REPLACE_CARD') {
+          nextLast4 = String(Math.floor(1000 + Math.random() * 9000));
+        }
+
+        const nextEffective = deriveEffectiveMemberStatus(nextStored, nextExpiresAt, 7, nowMs);
+        const graceMeta = computeTwoCalendarMonthGraceMeta(nextExpiresAt, nextStored, nowMs);
+
+        const updatedMember: WalletMemberPass = {
+          ...target,
+          cardLast4: nextLast4,
+          status: nextEffective,
+          storedStatus: nextStored,
+          expiresAtIso: nextExpiresAt,
+          graceEndsAtIso: graceMeta.graceEndsAtIso,
+          inGracePeriod: graceMeta.inGracePeriod,
+          isArchived: nextEffective === 'ARCHIVED',
+          updatedAtIso: nowIso,
+        };
+
+        setPreviewWalletOverview((prev) => {
+          const nextMembers = prev.members.map((m) =>
+            m.id === updatedMember.id ? updatedMember : m,
+          );
+          return {
+            ...prev,
+            members: nextMembers,
+            pool: {
+              ...prev.pool,
+              totalWalletPoolInr: nextMembers
+                .filter((m) => m.isActiveWallet && m.status !== 'BLOCKED' && m.status !== 'ARCHIVED')
+                .reduce((sum, m) => sum + m.balanceInr, 0),
+              eligibleMemberWalletCount: nextMembers.filter(
+                (m) => m.isActiveWallet && m.status !== 'BLOCKED' && m.status !== 'ARCHIVED',
+              ).length,
+              activeMemberCount: nextMembers.filter(
+                (m) => m.status === 'ACTIVE' || m.status === 'EXPIRING_SOON',
+              ).length,
+              expiringSoonMemberCount: nextMembers.filter((m) => m.status === 'EXPIRING_SOON').length,
+              expiredMemberCount: nextMembers.filter((m) => m.status === 'EXPIRED').length,
+              blockedMemberCount: nextMembers.filter((m) => m.status === 'BLOCKED').length,
+              archivedMemberCount: nextMembers.filter((m) => m.status === 'ARCHIVED').length,
+            },
+          };
+        });
+
+        return {
+          member: updatedMember,
+          idempotentReplay: false,
+        };
+      },
+      onReactivateMember: async (
+        input: ReactivateWalletMemberInput,
+      ): Promise<WalletMemberMutationResult> => {
+        const target = previewWalletOverview.members.find((m) => m.id === input.memberId);
+        if (!target) {
+          throw new Error('Member not found.');
+        }
+        if (target.status === 'BLOCKED') {
+          throw new Error('Blocked member accounts cannot be reactivated.');
+        }
+
+        const nowDate = new Date();
+        const anchorDate =
+          target.storedStatus === 'ACTIVE' &&
+          target.expiresAtIso &&
+          new Date(target.expiresAtIso).getTime() > nowDate.getTime()
+            ? new Date(target.expiresAtIso)
+            : nowDate;
+        const nextExpiresAt = computeIstCalendarExpiryPreviewIso(input.validityMonths, anchorDate);
+        const nowIso = nowDate.toISOString();
+        const nextEffective = deriveEffectiveMemberStatus('ACTIVE', nextExpiresAt, 7, nowDate.getTime());
+        const graceMeta = computeTwoCalendarMonthGraceMeta(nextExpiresAt, 'ACTIVE', nowDate.getTime());
+
+        const updatedMember: WalletMemberPass = {
+          ...target,
+          status: nextEffective,
+          storedStatus: 'ACTIVE',
+          expiresAtIso: nextExpiresAt,
+          graceEndsAtIso: graceMeta.graceEndsAtIso,
+          inGracePeriod: false,
+          isArchived: false,
+          updatedAtIso: nowIso,
+        };
+
+        setPreviewWalletOverview((prev) => {
+          const nextMembers = prev.members.map((m) =>
+            m.id === updatedMember.id ? updatedMember : m,
+          );
+          return {
+            ...prev,
+            members: nextMembers,
+            pool: {
+              ...prev.pool,
+              totalWalletPoolInr: nextMembers
+                .filter((m) => m.isActiveWallet && m.status !== 'BLOCKED' && m.status !== 'ARCHIVED')
+                .reduce((sum, m) => sum + m.balanceInr, 0),
+              eligibleMemberWalletCount: nextMembers.filter(
+                (m) => m.isActiveWallet && m.status !== 'BLOCKED' && m.status !== 'ARCHIVED',
+              ).length,
+              activeMemberCount: nextMembers.filter(
+                (m) => m.status === 'ACTIVE' || m.status === 'EXPIRING_SOON',
+              ).length,
+              expiringSoonMemberCount: nextMembers.filter((m) => m.status === 'EXPIRING_SOON').length,
+              expiredMemberCount: nextMembers.filter((m) => m.status === 'EXPIRED').length,
+              blockedMemberCount: nextMembers.filter((m) => m.status === 'BLOCKED').length,
+              archivedMemberCount: nextMembers.filter((m) => m.status === 'ARCHIVED').length,
+            },
+          };
+        });
+
+        return {
+          member: updatedMember,
+          idempotentReplay: false,
+        };
+      },
+    }),
+    [previewWalletOverview, posBills, sessions, bookings],
+  );
 
   useEffect(() => {
     return subscribeFoodCatalogChanged(() => {
@@ -1616,32 +2526,8 @@ export function LiveWorkspacePreview() {
 
   const previewPosPricingMatrix = useMemo<PosPricingMatrixResponse>(() => {
     const hydratedFoods = hydrateFoodItemsWithMedia(foodItems);
-    const rulesByCatAndPlayers = new Map(
-      liveGamingRates.map((rule) => [`${rule.category}::${rule.playerCount}`, rule]),
-    );
-    const matrixRules = POS_SETUPS.flatMap((setup) =>
-      Array.from({ length: setup.maxPlayers }, (_, idx) => {
-        const playerCount = idx + 1;
-        const rate = rulesByCatAndPlayers.get(`${setup.category}::${playerCount}`);
-        return {
-          id: `${setup.id}-${playerCount}p`,
-          setupId: setup.id,
-          setupCode: setup.code,
-          displayName: setup.name,
-          category: setup.category,
-          categoryLabel: setup.categoryLabel,
-          platform: setup.platform,
-          maxPlayers: setup.maxPlayers,
-          playerCount,
-          hourlyRateInr: rate?.hourlyRateInr ?? 100,
-          extensionRateInr: rate?.extensionRate30mInr ?? 50,
-          isActive: true,
-        };
-      }),
-    );
-
-    return {
-      pricingVersion: 'v1',
+    const seedMatrix: PosPricingMatrixResponse = {
+      pricingVersion: 'v2-dynamic',
       setups: POS_SETUPS.map((s) => ({
         id: s.id,
         setupCode: s.code,
@@ -1653,10 +2539,13 @@ export function LiveWorkspacePreview() {
         sortOrder: s.sortOrder,
         isActive: true,
       })),
-      rules: matrixRules,
+      rules: [],
       foodCategories: [...foodCategories],
       foodItems: hydratedFoods,
     };
+
+    const merged = mergeLiveRatesIntoPosMatrix(seedMatrix, liveGamingRates);
+    return merged ?? seedMatrix;
   }, [liveGamingRates, foodCategories, foodItems]);
 
   const previewBookingFoodCatalog = useMemo<PreviewFoodCatalogData>(
@@ -1939,22 +2828,64 @@ export function LiveWorkspacePreview() {
     const nextNum = 101 + posBills.length;
     const billId = `preview-pos-${nextNum}`;
     const billNumber = `RD-${String(nextNum).padStart(5, '0')}`;
-    const paymentMode = input.payment.mode ?? 'FULL_UPI';
     const totalAmountInr = pricing.totalAmountInr;
+    const paymentMode = input.payment.mode ?? 'FULL_UPI';
+    const walletAmountInr =
+      paymentMode === 'FULL_WALLET'
+        ? totalAmountInr
+        : paymentMode === 'PARTIAL_WALLET'
+          ? Math.max(0, Math.min(totalAmountInr, Math.round(input.payment.walletAmountInr ?? 0)))
+          : 0;
     const cashAmountInr =
       paymentMode === 'FULL_CASH'
         ? totalAmountInr
         : paymentMode === 'PARTIAL_CASH_UPI'
           ? Math.max(0, Math.min(totalAmountInr, input.payment.cashAmountInr ?? 0))
-          : 0;
+          : paymentMode === 'PARTIAL_WALLET'
+            ? Math.max(0, Math.min(totalAmountInr - walletAmountInr, input.payment.cashAmountInr ?? 0))
+            : 0;
     const upiAmountInr =
       paymentMode === 'FULL_UPI'
         ? totalAmountInr
         : paymentMode === 'PARTIAL_CASH_UPI'
           ? Math.max(0, totalAmountInr - cashAmountInr)
-          : 0;
+          : paymentMode === 'PARTIAL_WALLET'
+            ? Math.max(0, totalAmountInr - walletAmountInr - cashAmountInr)
+            : 0;
+
+    let debitedMember: WalletMemberPass | null = null;
+    if (walletAmountInr > 0) {
+      const memberLookupId = (input.memberId || input.memberCode || '').trim().toLowerCase();
+      debitedMember =
+        previewWalletOverview.members.find(
+          (m) => m.id.toLowerCase() === memberLookupId || m.memberCode.toLowerCase() === memberLookupId,
+        ) ?? null;
+      if (!debitedMember) {
+        throw new Error('Select a valid Digital Wallet member card to settle via Wallet.');
+      }
+      if (debitedMember.status === 'BLOCKED' || debitedMember.status === 'EXPIRED') {
+        throw new Error(`Member ${debitedMember.memberCode} is ${debitedMember.status} and cannot pay via Wallet.`);
+      }
+      if (debitedMember.balanceInr < walletAmountInr) {
+        throw new Error(
+          `Insufficient wallet balance for ${debitedMember.memberCode}: available ₹${debitedMember.balanceInr}, required ₹${walletAmountInr}.`,
+        );
+      }
+    }
 
     const payments: PosBillPayment[] = [];
+    if (walletAmountInr > 0) {
+      payments.push({
+        id: `pp-${nextNum}-wallet`,
+        billId,
+        entryType: 'INITIAL',
+        method: 'WALLET',
+        amountInr: walletAmountInr,
+        received: true,
+        referenceNote: debitedMember ? `Wallet ${debitedMember.memberCode}` : null,
+        createdAtIso: nowIso,
+      });
+    }
     if (cashAmountInr > 0) {
       payments.push({
         id: `pp-${nextNum}-cash`,
@@ -1986,6 +2917,8 @@ export function LiveWorkspacePreview() {
       businessDate: todayIso,
       customerName: input.customerName?.trim() || 'Walk-in Customer',
       customerPhone: input.customerPhone?.trim() || null,
+      memberId: input.memberId ?? null,
+      memberCode: input.memberCode ?? null,
       initialSubtotalInr: pricing.initialSubtotalInr,
       extensionSubtotalInr: pricing.extensionSubtotalInr,
       setupSubtotalInr: pricing.setupSubtotalInr,
@@ -1995,6 +2928,7 @@ export function LiveWorkspacePreview() {
       paymentStatus: 'PAID',
       cashAmountInr,
       upiAmountInr,
+      walletAmountInr,
       totalReceivedInr: totalAmountInr,
       currency: 'INR',
       pricingVersion: 'v1',
@@ -2023,6 +2957,10 @@ export function LiveWorkspacePreview() {
         initialAmountInr: line.initialAmountInr,
         extensionAmountInr: line.extensionAmountInr,
         lineTotalInr: line.lineTotalInr,
+        productSku: line.productSku ?? null,
+        durationMinutes: line.durationMinutes ?? null,
+        quantity: line.quantity,
+        unitPriceSnapshotInr: line.unitPriceSnapshotInr ?? null,
         pricingVersionSnapshot: 'v1',
         createdAtIso: nowIso,
       })),
@@ -2044,6 +2982,41 @@ export function LiveWorkspacePreview() {
       categorySubtotals: pricing.categorySubtotals,
       payments,
     };
+
+    if (debitedMember && walletAmountInr > 0) {
+      const prevBal = debitedMember.balanceInr;
+      const nextBal = Math.max(0, prevBal - walletAmountInr);
+      const debitTx: WalletTransactionRecord = {
+        id: `pw-tx-pos-${Date.now()}`,
+        memberId: debitedMember.id,
+        memberName: debitedMember.fullName,
+        memberCode: debitedMember.memberCode,
+        memberAvatarUrl: debitedMember.avatarUrl,
+        direction: 'DEBIT',
+        txType: 'POS_BILL_DEBIT',
+        txLabel: `POS Bill ${billNumber}`,
+        status: 'COMPLETED',
+        amountInr: walletAmountInr,
+        previousBalanceInr: prevBal,
+        balanceAfterInr: nextBal,
+        paymentMethod: 'WALLET',
+        referenceType: 'POS_BILL',
+        referenceId: billId,
+        referenceLabel: billNumber,
+        occurredAtIso: nowIso,
+      };
+      setPreviewWalletOverview((prev) => ({
+        ...prev,
+        members: prev.members.map((m) =>
+          m.id === debitedMember!.id ? { ...m, balanceInr: nextBal, updatedAtIso: nowIso } : m,
+        ),
+        recentTransactions: [debitTx, ...prev.recentTransactions].slice(0, 14),
+        pool: {
+          ...prev.pool,
+          totalWalletPoolInr: Math.max(0, prev.pool.totalWalletPoolInr - walletAmountInr),
+        },
+      }));
+    }
 
     setPosBills((prev) => [createdBill, ...prev]);
     return createdBill;
@@ -2080,7 +3053,8 @@ export function LiveWorkspacePreview() {
         const hit =
           bill.billNumber.toLowerCase().includes(cq)
           || bill.customerName.toLowerCase().includes(cq)
-          || (bill.customerPhone ?? '').toLowerCase().includes(cq);
+          || (bill.customerPhone ?? '').toLowerCase().includes(cq)
+          || (bill.memberCode ?? '').toLowerCase().includes(cq);
         if (!hit) return false;
       }
       return true;
@@ -2109,31 +3083,6 @@ export function LiveWorkspacePreview() {
     () => computeBusinessAnalytics(PREVIEW_HISTORY, PREVIEW_FINANCIALS),
     [],
   );
-
-  const occupiedStationIds = useMemo(
-    () => new Set(sessions.map((s) => s.stationId)),
-    [sessions],
-  );
-
-  const handleToggleSetup = (setup: SetupCapacityRule) => {
-    setSelectedSetups((prev) => {
-      if (prev[setup.id] !== undefined) {
-        const next = { ...prev };
-        delete next[setup.id];
-        return next;
-      }
-      return { ...prev, [setup.id]: Math.min(2, setup.maxPlayers) };
-    });
-  };
-
-  const handleSetupPlayerChange = (setup: SetupCapacityRule, delta: number, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setSelectedSetups((prev) => {
-      const curr = prev[setup.id] ?? 1;
-      const nextVal = Math.max(1, Math.min(setup.maxPlayers, curr + delta));
-      return { ...prev, [setup.id]: nextVal };
-    });
-  };
 
   const handleTogglePause = (sessionId: string) => {
     setSessions((prev) =>
@@ -2239,13 +3188,97 @@ export function LiveWorkspacePreview() {
         setDetailBookingId(entityId);
       } else if (next === 'pos-bill-detail') {
         setSelectedPosBillId(entityId);
+      } else if (next === 'settings-digital-wallet') {
+        setWalletInitialMemberId(entityId);
       } else {
         setDetailSessionId(entityId);
       }
+    } else if (next === 'settings-digital-wallet') {
+      setWalletInitialMemberId(null);
+    }
+    if (next === 'settings-digital-wallet' && currentView !== 'settings-digital-wallet') {
+      setWalletReturnRoute(currentView);
+    } else if (next !== 'settings-digital-wallet') {
+      setWalletInitialTab('home');
+      setWalletInitialMemberId(null);
     }
     setCurrentView(next);
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
+
+  const previewConsolidatedFood = useMemo<ConsolidatedSessionFoodSummary | undefined>(() => {
+    if (!previewEndSession) return undefined;
+    return {
+      sessionId: previewEndSession.id,
+      bookingId: previewEndSession.bookingId ?? null,
+      bookingGroupId: null,
+      bookingFoodAlreadyClaimedByBillNumber: null,
+      hasFood: true,
+      foodSubtotalInr: 510,
+      canFinalize: true,
+      blockingIssues: [],
+      gameChargeInr: 400,
+      lines: [
+        {
+          foodItemId: 'preview-food-fries',
+          foodName: 'Peri-Peri Fries',
+          category: 'SNACKS',
+          categoryLabel: 'Snacks',
+          categoryId: 'cat-snacks',
+          categoryName: 'Snacks',
+          itemType: 'FOOD',
+          bookingQuantity: 1,
+          sessionQuantity: 0,
+          quantity: 1,
+          unitPriceInr: 180,
+          lineTotalInr: 180,
+          isActive: true,
+          isPriceConfigured: true,
+          issueReason: null,
+          sourceBookingId: null,
+          sourceSessionOrderIds: [],
+        },
+        {
+          foodItemId: 'preview-food-coffee',
+          foodName: 'Cold Coffee',
+          category: 'BEVERAGES',
+          categoryLabel: 'Beverages',
+          categoryId: 'cat-beverages',
+          categoryName: 'Beverages',
+          itemType: 'FOOD',
+          bookingQuantity: 0,
+          sessionQuantity: 2,
+          quantity: 2,
+          unitPriceInr: 120,
+          lineTotalInr: 240,
+          isActive: true,
+          isPriceConfigured: true,
+          issueReason: null,
+          sourceBookingId: null,
+          sourceSessionOrderIds: ['preview-order-1'],
+        },
+        {
+          foodItemId: 'preview-addon-grips',
+          foodName: 'Controller Grips',
+          category: 'ADD_ONS',
+          categoryLabel: 'Add-Ons',
+          categoryId: 'cat-addons',
+          categoryName: 'Add-Ons',
+          itemType: 'ADD_ON',
+          bookingQuantity: 0,
+          sessionQuantity: 1,
+          quantity: 1,
+          unitPriceInr: 90,
+          lineTotalInr: 90,
+          isActive: true,
+          isPriceConfigured: true,
+          issueReason: null,
+          sourceBookingId: null,
+          sourceSessionOrderIds: ['preview-order-2'],
+        },
+      ],
+    };
+  }, [previewEndSession]);
 
   return (
     <div style={{ minHeight: '100dvh', background: 'var(--bg-primary)' }}>
@@ -2257,7 +3290,9 @@ export function LiveWorkspacePreview() {
         activeSessionsCount={sessions.length}
         conflictsCount={0}
         previewUser={PREVIEW_USER}
-        forceHideMobileNav={shouldHideGlobalNavInPos(currentView)}
+        forceHideMobileNav={
+          shouldHideGlobalNavInPos(currentView) || (currentView === 'operations' && isOpsDetailOpen)
+        }
         onSignOut={() => {
           window.location.href = '/';
         }}
@@ -2307,7 +3342,7 @@ export function LiveWorkspacePreview() {
             previewNow={nowMs}
             previewBookings={bookings}
             onStartSessionForStation={(stationId) => {
-              setSelectedSetups((prev) => ({ ...prev, [stationId]: prev[stationId] ?? 1 }));
+              setStatusNotice(`New session opened for station ${stationId}.`);
               handleNavigate('new-session');
             }}
             onBookStation={(stationId) => {
@@ -2317,95 +3352,259 @@ export function LiveWorkspacePreview() {
             onPreviewAction={(action, session) => {
               if (action === 'pause' || action === 'resume') {
                 handleTogglePause(session.id);
+              } else if (action === 'extend') {
+                setPreviewExtendSession(session);
+              } else if (action === 'players') {
+                setPreviewPlayerSession(session);
+              } else if (action === 'transfer') {
+                setPreviewTransferSession(session);
+              } else if (action === 'edit-time') {
+                setPreviewEditStartSession(session);
+              } else if (action === 'end') {
+                setPreviewEndSession(session);
               }
             }}
           />
         )}
 
         {currentView === 'new-session' && (
-          <div className="view-container rd-setup-preview-page">
-            <section className="rd-subpage-hero">
-              <div className="rd-subpage-hero-copy">
-                <button
-                  type="button"
-                  className="rd-hero-back-pill"
-                  onClick={() => handleNavigate('sessions')}
-                >
-                  <ArrowLeft size={15} />
-                  <span>Active Sessions</span>
-                </button>
-                <span className="rd-hero-eyebrow">NEW SESSION · FLOOR SELECTION</span>
-                <h1>Select Gaming Setups</h1>
-                <p>Tap any available console or PC to select it, then adjust player count directly on the card.</p>
-              </div>
-              <div className="rd-subpage-hero-stats">
-                <div className="rd-hero-stat-pill">
-                  <strong className="tabular-nums">{Object.keys(selectedSetups).length}</strong>
-                  <span>Selected</span>
-                </div>
-                <div className="rd-hero-stat-pill">
-                  <strong className="tabular-nums">{16 - occupiedStationIds.size}</strong>
-                  <span>Available</span>
-                </div>
-              </div>
-            </section>
-
-            <div className="rd-setup-selection-grid">
-              {ALL_PREVIEW_SETUPS.map((setup: SetupCapacityRule) => {
-                const isOccupied = occupiedStationIds.has(setup.id);
-                const isSelected = selectedSetups[setup.id] !== undefined;
-                const playerCount = selectedSetups[setup.id] ?? 1;
-
-                return (
-                  <SetupCard
-                    key={setup.id}
-                    setup={setup}
-                    isSelected={isSelected}
-                    playerCount={playerCount}
-                    isBlocked={isOccupied}
-                    timing={
-                      isOccupied
-                        ? {
-                            statusBadgeText: 'ACTIVE NOW',
-                            secondaryNotice: 'Occupied · Free in ~26m',
-                          }
-                        : {
-                            statusBadgeText: 'AVAILABLE NOW',
-                          }
-                    }
-                    onToggleSelect={handleToggleSetup}
-                    onPlayerChange={handleSetupPlayerChange}
-                  />
+          <NewSessionView
+            onNavigate={(view) => {
+              setPreselectedSessionStationId(undefined);
+              handleNavigate(view as FullAppRoute);
+            }}
+            preselectedStationId={preselectedSessionStationId}
+            previewData={{
+              sessions,
+              bookings,
+              members: previewWalletOverview.members,
+              nowMs,
+              onPreviewStart: (payload) => {
+                const startIso = new Date(nowMs).toISOString();
+                const endIso =
+                  payload.mode === 'OPEN_TIMER'
+                    ? ''
+                    : new Date(nowMs + payload.plannedDurationMinutes * 60_000).toISOString();
+                const tokenDisplay = `RD-${Math.floor(100 + Math.random() * 900)}`;
+                const createdSessions: GameSession[] = payload.stations.map((st, idx) => {
+                  const stInfo = INITIAL_STATIONS.find((s) => s.id === st.stationId);
+                  return {
+                    id: `preview-sess-${nowMs}-${idx + 1}`,
+                    stationId: st.stationId,
+                    stationName: stInfo?.name || st.stationId,
+                    stationLabel: stInfo?.label || st.stationId,
+                    setupTypeId: stInfo?.setupTypeId || 'tv50_ps5',
+                    setupTitle: stInfo?.type || 'Console Setup',
+                    platform: stInfo?.platform || 'Console',
+                    playerCount: st.playerCount,
+                    initialPlayerCount: st.playerCount,
+                    actualStartTime: startIso,
+                    startTime: startIso,
+                    endTime: endIso,
+                    plannedDurationMinutes: payload.plannedDurationMinutes,
+                    durationMinutes: payload.plannedDurationMinutes,
+                    mode: payload.mode,
+                    currentEndTime: endIso,
+                    finalEndTime: null,
+                    isPaused: false,
+                    currentPauseStart: null,
+                    totalPauseSeconds: 0,
+                    status: 'active',
+                    customerName: payload.customerName || 'Customer',
+                    customerPhone: payload.customerPhone || undefined,
+                    memberId: payload.memberId ?? null,
+                    memberCode: payload.memberCode ?? null,
+                    startMethod: 'MANUAL',
+                    bookingId: null,
+                    groupId: payload.stations.length > 1 ? `grp_preview_sess_${nowMs}` : null,
+                    extensions: [],
+                    playerChanges: [],
+                    pauseIntervals: [],
+                    tokenDisplay,
+                    createdAt: startIso,
+                    updatedAt: startIso,
+                  };
+                });
+                setSessions((prev) => [...createdSessions, ...prev]);
+                setStatusNotice(
+                  `Started ${payload.mode === 'OPEN_TIMER' ? 'Open Timer' : 'Fixed Session'} on ${payload.stations.length} setup(s).`,
                 );
-              })}
-            </div>
+                return { tokenDisplay };
+              },
+            }}
+          />
+        )}
 
-            <div className="rd-setup-preview-bar">
-              <div>
-                <strong>
-                  {Object.keys(selectedSetups).length} station{Object.keys(selectedSetups).length === 1 ? '' : 's'} selected
-                </strong>
-                <span>
-                  Total players:{' '}
-                  {Object.values(selectedSetups).reduce((acc, count) => acc + count, 0)}P
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn btn-action-primary"
-                disabled={Object.keys(selectedSetups).length === 0}
-                onClick={() => {
+        {currentView === 'operations' && (
+          <OperationsBoardView
+            onNavigate={(view, entityOrPrefill) => {
+              if (view === 'session-detail' && typeof entityOrPrefill === 'string') {
+                handleNavigate('session-detail', entityOrPrefill);
+                return;
+              }
+              if (view === 'booking-detail' && typeof entityOrPrefill === 'string') {
+                handleNavigate('booking-detail', entityOrPrefill);
+                return;
+              }
+              if (view === 'new-session') {
+                setPreselectedSessionStationId(
+                  entityOrPrefill && typeof entityOrPrefill === 'object' ? entityOrPrefill.stationId : undefined,
+                );
+                handleNavigate('new-session');
+                return;
+              }
+              if (view === 'new-booking') {
+                if (entityOrPrefill && typeof entityOrPrefill === 'object') {
+                  setPreviewBookingPrefill(entityOrPrefill as OperationsBookingPrefill);
+                }
+                handleNavigate('new-booking');
+                return;
+              }
+              handleNavigate(view as FullAppRoute);
+            }}
+            onOpenNewSession={(stationId) => {
+              setPreselectedSessionStationId(stationId);
+              handleNavigate('new-session');
+            }}
+            onOpenNewBooking={(prefill) => {
+              setPreviewBookingPrefill(prefill);
+              handleNavigate('new-booking');
+            }}
+            onDetailOpenChange={setIsOpsDetailOpen}
+            previewData={{
+              sessions,
+              bookings,
+              nowMs,
+              onRefresh: () => setStatusNotice('Operations Board refreshed from live counters.'),
+              onTogglePause: handleTogglePause,
+              onSessionAction: (action, session) => {
+                if (action === 'extend') {
+                  setPreviewExtendSession(session);
+                } else if (action === 'players') {
+                  setPreviewPlayerSession(session);
+                } else if (action === 'transfer') {
+                  setPreviewTransferSession(session);
+                } else if (action === 'edit-time') {
+                  setPreviewEditStartSession(session);
+                } else if (action === 'end') {
+                  setPreviewEndSession(session);
+                } else if (action === 'food') {
                   setStatusNotice(
-                    `Ready to start ${Object.keys(selectedSetups).length} selected setup(s) in production workspace.`,
+                    `Food Orders & Bill opened for ${getPublicSetupName(session.stationId, session.stationName)} (${session.tokenDisplay || 'Live'}).`,
                   );
-                  handleNavigate('sessions');
-                }}
-              >
-                <PlayCircle size={16} />
-                <span>Start Selected Setups</span>
-              </button>
-            </div>
-          </div>
+                }
+              },
+              onPreviewStartSession: (payload) => {
+                const startMs = Date.now();
+                const startIso = new Date(startMs).toISOString();
+                const endIso = new Date(startMs + payload.durationMinutes * 60_000).toISOString();
+                const setupMeta = POS_SETUPS.find((s) => s.id === payload.stationId);
+                const tokenDisplay = `T-${Math.floor(100 + Math.random() * 899)}`;
+                const createdSession: GameSession = {
+                  id: `preview-sess-${startMs}`,
+                  stationId: payload.stationId,
+                  stationName: payload.stationName,
+                  stationLabel: payload.stationName,
+                  setupTypeId: setupMeta?.category ?? '50_ps5',
+                  setupTitle: setupMeta?.categoryLabel ?? 'Gaming Setup',
+                  platform: setupMeta?.platform ?? 'PS5',
+                  stationCategory: setupMeta?.category ?? '50_ps5',
+                  customerName: payload.customerName || 'Walk-in Guest',
+                  customerPhone: payload.customerPhone || undefined,
+                  playerCount: Math.max(1, payload.playerCount),
+                  initialPlayerCount: Math.max(1, payload.playerCount),
+                  durationMinutes: payload.durationMinutes,
+                  plannedDurationMinutes: payload.durationMinutes,
+                  mode: 'FIXED',
+                  status: 'active',
+                  isPaused: false,
+                  startTime: startIso,
+                  actualStartTime: startIso,
+                  endTime: endIso,
+                  currentEndTime: endIso,
+                  totalPauseSeconds: 0,
+                  tokenDisplay,
+                  foodOrders: [],
+                  extensions: [],
+                  playerChanges: [],
+                  pauseIntervals: [],
+                  createdAt: startIso,
+                  updatedAt: startIso,
+                } as unknown as GameSession;
+                setSessions((prev) => [
+                  createdSession,
+                  ...prev.filter((s) => s.stationId !== payload.stationId),
+                ]);
+                setStatusNotice(
+                  `Started session on ${getPublicSetupName(payload.stationId, payload.stationName)} (${tokenDisplay}).`,
+                );
+                return { session: createdSession, tokenDisplay };
+              },
+              onPreviewReserveSlot: (payload) => {
+                const startMs = new Date(payload.scheduledStartTime).getTime();
+                const endIso = new Date(startMs + payload.durationMinutes * 60_000).toISOString();
+                const setupMeta = POS_SETUPS.find((s) => s.id === payload.stationId);
+                const tokenDisplay = `BK-${Math.floor(100 + Math.random() * 899)}`;
+                const nowIso = new Date(nowMs).toISOString();
+                const createdBooking: BookingRecord = {
+                  id: `preview-bk-${Date.now()}`,
+                  stationId: payload.stationId,
+                  stationName: payload.stationName,
+                  stationLabel: payload.stationName,
+                  setupTypeId: payload.setupTypeId || setupMeta?.category || '50_ps5',
+                  setupTitle: setupMeta?.categoryLabel ?? 'Gaming Setup',
+                  platform: setupMeta?.platform ?? 'PS5',
+                  playerCount: Math.max(1, payload.playerCount),
+                  customerName: payload.customerName || 'Guest',
+                  customerPhone: payload.customerPhone || undefined,
+                  scheduledDate: getIstDateIsoFromMs(startMs),
+                  scheduledStartTime: payload.scheduledStartTime,
+                  scheduledEndTime: endIso,
+                  durationMinutes: payload.durationMinutes,
+                  status: 'SCHEDULED',
+                  mode: 'FIXED',
+                  tokenDisplay,
+                  foodItems: [],
+                  paymentStatus: 'UNPAID',
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                };
+                setBookings((prev) => [createdBooking, ...prev]);
+                setStatusNotice(
+                  `Reserved ${getPublicSetupName(payload.stationId, payload.stationName)} (${tokenDisplay}).`,
+                );
+                return { booking: createdBooking, tokenDisplay };
+              },
+            }}
+          />
+        )}
+
+        {currentView === 'availability' && (
+          <LiveAvailabilityView
+            onNavigate={(view, prefill) => {
+              if (view === 'session-detail' && typeof prefill === 'string') {
+                setDetailSessionId(prefill);
+                handleNavigate('session-detail', prefill);
+                return;
+              }
+              if (view === 'booking-detail' && typeof prefill === 'string') {
+                setDetailBookingId(prefill);
+                handleNavigate('booking-detail', prefill);
+                return;
+              }
+              if (view === 'new-session') {
+                handleNavigate('new-session');
+                return;
+              }
+              handleNavigate(view as FullAppRoute);
+            }}
+            previewData={{
+              sessions,
+              bookings,
+              nowMs,
+              onRefresh: () => setStatusNotice('Live availability refreshed.'),
+            }}
+          />
         )}
 
         {(currentView === 'settings' || currentView === 'tools') && (
@@ -2461,12 +3660,23 @@ export function LiveWorkspacePreview() {
           <PaymentMethodsView onNavigate={handleNavigate} />
         )}
 
-        {currentView === 'settings-add-card' && (
-          <AddCardView onNavigate={handleNavigate} defaultHolderName={PREVIEW_USER.displayName} />
+        {currentView === 'settings-digital-wallet' && (
+          <DigitalWalletHomeView
+            onNavigate={handleNavigate}
+            onBack={() => {
+              setWalletInitialMemberId(null);
+              setWalletInitialTab('home');
+              handleNavigate(walletReturnRoute);
+            }}
+            previewAdapter={previewWalletAdapter}
+            staffUid={PREVIEW_USER.uid}
+            initialTab={walletInitialTab}
+            initialMemberId={walletInitialMemberId}
+          />
         )}
 
         {currentView === 'settings-setups' && (
-          <GamingSetupsManageView onNavigate={handleNavigate} />
+          <GamingSetupsManageView onNavigate={handleNavigate} previewAllowAdmin={true} />
         )}
 
         {currentView === 'settings-devices' && (
@@ -2530,7 +3740,11 @@ export function LiveWorkspacePreview() {
             <PosHomeView
               bills={posBills}
               loading={false}
-              onAddSale={() => handleNavigate('pos-new-sale')}
+              onAddSale={() => {
+                setPreselectedPosMember(null);
+                handleNavigate('pos-new-sale');
+              }}
+              onOpenTodaysCollection={() => handleNavigate('pos-collection')}
               onSelectBill={(bill) => {
                 setPosBillReturnRoute('pos-bills');
                 handleNavigate('pos-bill-detail', bill.id);
@@ -2538,6 +3752,21 @@ export function LiveWorkspacePreview() {
               onDirectPrintBill={(bill) =>
                 `Sent 58mm thermal receipt for ${bill.billNumber} (RD GAME ZONE · NO GAMER NO ENTRY).`
               }
+            />
+          </div>
+        )}
+
+        {currentView === 'pos-collection' && (
+          <div className="pos-bills-page view-container">
+            <PosTodaysCollectionView
+              bills={posBills}
+              loading={false}
+              onBackToPosHome={() => handleNavigate('pos-bills')}
+              onSelectBill={(bill) => {
+                setPosBillReturnRoute('pos-collection');
+                handleNavigate('pos-bill-detail', bill.id);
+              }}
+              onRefresh={() => setStatusNotice("Today's POS collection refreshed.")}
             />
           </div>
         )}
@@ -2562,13 +3791,102 @@ export function LiveWorkspacePreview() {
               onOpenFoodCounter={() => handleNavigate('pos-food')}
               onManageMenu={() => handleNavigate('food-menu')}
               onManageRates={() => handleNavigate('settings-setups')}
+              previewMembers={previewWalletOverview.members}
+              previewMemberTransactions={previewWalletOverview.recentTransactions}
+              walletSplitSupported={true}
+              preselectedMember={preselectedPosMember}
+              onConsumePreselectedMember={() => setPreselectedPosMember(null)}
+              onTopupMember={handlePreviewTopupMember}
+              onOpenWalletProfile={(member) => handleNavigate('settings-digital-wallet', member.id)}
               onUnresolvedCreate={() => {}}
+              sessions={sessions}
+              bookings={bookings}
+              nowMs={nowMs}
+              sessionsLoaded={true}
+              onViewLiveSessions={() => handleNavigate('live-sessions')}
+              onStartSessionOverride={async (payload) => {
+                const startIso = new Date(nowMs).toISOString();
+                const endIso = new Date(nowMs + payload.durationMinutes * 60_000).toISOString();
+                const tokenDisplay = `RD-${Math.floor(100 + Math.random() * 900)}`;
+                const createdSessions: GameSession[] = payload.setups.map((st, idx) => {
+                  const stInfo = INITIAL_STATIONS.find((s) => s.id === st.stationId);
+                  const sessionId = `preview-sess-${nowMs}-${idx + 1}`;
+                  const foodOrders =
+                    idx === 0
+                      ? payload.preOrderFoodItems.map((entry, foodIdx) => {
+                          const unitPrice = entry.foodItem.priceInr ?? 0;
+                          return {
+                            id: `preview-preorder-${nowMs}-${foodIdx + 1}`,
+                            sessionId,
+                            foodItemId: entry.foodItem.id,
+                            foodName: entry.foodItem.name,
+                            category: entry.foodItem.category,
+                            categoryLabel: entry.foodItem.categoryLabel,
+                            categoryIdSnapshot: entry.foodItem.categoryId || entry.foodItem.category,
+                            itemTypeSnapshot: entry.foodItem.itemType,
+                            quantity: entry.quantity,
+                            source: 'SESSION' as const,
+                            orderKind: 'PRE_ORDER' as const,
+                            unitPriceInr: unitPrice,
+                            lineTotalInr: Math.round(unitPrice * entry.quantity),
+                            paymentStatus: 'UNPAID' as const,
+                            paidAmountInr: 0,
+                            createdAt: startIso,
+                            updatedAt: startIso,
+                          };
+                        })
+                      : [];
+                  return {
+                    id: sessionId,
+                    stationId: st.stationId,
+                    stationName: stInfo?.name || st.stationName,
+                    stationLabel: stInfo?.label || st.stationCode,
+                    setupTypeId: stInfo?.setupTypeId || 'tv50_ps5',
+                    setupTitle: stInfo?.type || 'Console Setup',
+                    platform: stInfo?.platform || 'Console',
+                    playerCount: st.playerCount,
+                    initialPlayerCount: st.playerCount,
+                    actualStartTime: startIso,
+                    startTime: startIso,
+                    endTime: endIso,
+                    plannedDurationMinutes: payload.durationMinutes,
+                    durationMinutes: payload.durationMinutes,
+                    mode: 'FIXED',
+                    currentEndTime: endIso,
+                    finalEndTime: null,
+                    isPaused: false,
+                    currentPauseStart: null,
+                    totalPauseSeconds: 0,
+                    status: 'active',
+                    customerName: payload.customerName || 'Walk-in Customer',
+                    customerPhone: payload.customerPhone || undefined,
+                    memberId: payload.memberId ?? null,
+                    memberCode: payload.memberCode ?? null,
+                    startMethod: 'MANUAL',
+                    bookingId: null,
+                    groupId: payload.setups.length > 1 ? `grp_preview_pos_${nowMs}` : null,
+                    extensions: [],
+                    playerChanges: [],
+                    pauseIntervals: [],
+                    foodOrders,
+                    hasUnbilledFood: foodOrders.length > 0,
+                    tokenDisplay,
+                    createdAt: startIso,
+                    updatedAt: startIso,
+                  };
+                });
+                setSessions((prev) => [...createdSessions, ...prev]);
+                setStatusNotice(
+                  `Started Fixed-Time session ${tokenDisplay} on ${createdSessions.length} setup(s). No final bill created.`,
+                );
+                return { tokenDisplay, sessionCount: createdSessions.length };
+              }}
               onCreateBillOverride={handlePreviewCreateCombinedPosBill}
               onAutoPrintOverride={async (bill, isReprint) => ({
                 printedDirect: true,
                 message: isReprint
                   ? `Reprinted 58mm thermal receipt for ${bill.billNumber}.`
-                  : `Auto-printed 58mm thermal receipt for ${bill.billNumber} (RD GAME ZONE · NO GAMER NO ENTRY).`,
+                  : `Printed 58mm thermal receipt for ${bill.billNumber} (RD GAME ZONE · NO GAMER NO ENTRY).`,
               })}
             />
           </div>
@@ -2677,6 +3995,10 @@ export function LiveWorkspacePreview() {
               onBack={() => handleNavigate(posBillReturnRoute)}
               onPrintBill={(bill) =>
                 `Sent 58mm thermal receipt for ${bill.billNumber} (RD GAME ZONE · NO GAMER NO ENTRY).`
+              }
+              onDeleteBill={(bill) => setDeletingPosBill(bill)}
+              onOpenWalletProfile={(memberIdOrCode) =>
+                handleNavigate('settings-digital-wallet', memberIdOrCode)
               }
             />
           </div>
@@ -2818,11 +4140,21 @@ export function LiveWorkspacePreview() {
 
         {(currentView === 'new-booking' || currentView === 'booking-edit') && (
           <NewBookingView
-            onNavigate={handleNavigate}
+            onNavigate={(view, entityId) => {
+              if (view !== 'new-booking') {
+                setPreviewBookingPrefill(null);
+              }
+              handleNavigate(view, entityId);
+            }}
             editBookingId={currentView === 'booking-edit' ? detailBookingId : undefined}
+            initialStationId={currentView === 'new-booking' ? previewBookingPrefill?.stationId : undefined}
+            initialDate={currentView === 'new-booking' ? previewBookingPrefill?.dateStr : undefined}
+            initialStartIso={currentView === 'new-booking' ? previewBookingPrefill?.startIso : undefined}
+            initialDuration={currentView === 'new-booking' ? previewBookingPrefill?.durationMinutes : undefined}
             previewData={{
               bookings,
               sessions,
+              members: previewWalletOverview.members,
               foodCatalog: previewBookingFoodCatalog,
               nowMs,
               onPreviewCreateBooking: (created) => {
@@ -2840,6 +4172,8 @@ export function LiveWorkspacePreview() {
           currentView !== 'sessions' &&
           currentView !== 'session-detail' &&
           currentView !== 'new-session' &&
+          currentView !== 'availability' &&
+          currentView !== 'operations' &&
           currentView !== 'bookings' &&
           currentView !== 'booking-detail' &&
           currentView !== 'new-booking' &&
@@ -2850,6 +4184,7 @@ export function LiveWorkspacePreview() {
           currentView !== 'history-food-order-detail' &&
           currentView !== 'pos-bills' &&
           currentView !== 'pos-new-sale' &&
+          currentView !== 'pos-collection' &&
           currentView !== 'pos-all-bills' &&
           currentView !== 'pos-bill-detail' &&
           currentView !== 'pos-food' &&
@@ -2869,7 +4204,7 @@ export function LiveWorkspacePreview() {
           currentView !== 'settings-preferences' &&
           currentView !== 'settings-security' &&
           currentView !== 'settings-payments' &&
-          currentView !== 'settings-add-card' &&
+          currentView !== 'settings-digital-wallet' &&
           currentView !== 'settings-setups' &&
           currentView !== 'settings-devices' &&
           currentView !== 'settings-help' &&
@@ -2880,7 +4215,7 @@ export function LiveWorkspacePreview() {
               <h3>Production screen active in authenticated workspace</h3>
               <p>
                 This destination ({currentView}) connects directly to live counter data once signed in.
-                Switch to Dashboard, Active Sessions, Session Details, Setup Selection, POS Financials, Profile &amp; Settings, Edit Profile, Add Card, or Printer to inspect all redesigned flows.
+                Switch to Dashboard, Active Sessions, Session Details, Setup Selection, POS Financials, Profile &amp; Settings, Edit Profile, or Printer to inspect all redesigned flows.
               </p>
               <div className="rd-empty-actions">
                 <button type="button" className="btn btn-action-primary" onClick={() => handleNavigate('dashboard')}>
@@ -2894,6 +4229,332 @@ export function LiveWorkspacePreview() {
             </section>
           )}
       </MainLayout>
+
+      <PosBillDeleteModal
+        bill={deletingPosBill}
+        onClose={() => setDeletingPosBill(null)}
+        onDeleteOverride={async (input) => {
+          const target = posBills.find((b) => b.id === input.billId);
+          if (!target) {
+            throw new Error('POS bill not found or already deleted.');
+          }
+          const isSettled = target.paymentStatus === 'PAID' && target.syncStatus !== 'PENDING_SYNC';
+          return {
+            ok: true,
+            deletedBillId: target.id,
+            billNumber: target.billNumber,
+            deleteMode: isSettled ? 'VOID_REVERSAL' : 'HARD_DELETE',
+            deletionAudit: {
+              id: `preview_del_${Date.now()}`,
+              billNumber: target.billNumber,
+              businessDate: target.businessDate,
+              deletedTotalInr: target.totalAmountInr,
+              cashAmountInr: target.cashAmountInr,
+              upiAmountInr: target.upiAmountInr,
+              deletionReason: isSettled
+                ? 'Owner/Admin confirmed permanent deletion and void reversal of settled POS bill'
+                : 'Owner/Admin confirmed permanent deletion of unpaid POS bill',
+              deletedBy: 'preview-owner',
+              deletedAtIso: new Date().toISOString(),
+            },
+          };
+        }}
+        onDeleted={(result) => {
+          setDeletingPosBill(null);
+          setPosBills((prev) => prev.filter((b) => b.id !== result.deletedBillId));
+          setStatusNotice(
+            result.deleteMode === 'VOID_REVERSAL'
+              ? `Voided & removed settled bill ${result.billNumber} from active sales, collections, and Financials (audit record retained).`
+              : `Permanently deleted ${result.billNumber}.`,
+          );
+          handleNavigate(posBillReturnRoute);
+        }}
+      />
+
+      <ExtendModal
+        session={previewExtendSession}
+        onClose={() => setPreviewExtendSession(null)}
+        onSuccess={() => setPreviewExtendSession(null)}
+        previewSessions={sessions}
+        previewBookings={bookings}
+        previewNow={nowMs}
+        onPreviewConfirm={(addedMinutes, newEndIso) => {
+          if (!previewExtendSession) return;
+          setSessions((prev) =>
+            prev.map((item) =>
+              item.id === previewExtendSession.id
+                ? {
+                    ...item,
+                    endTime: newEndIso,
+                    currentEndTime: newEndIso,
+                    plannedDurationMinutes: (item.plannedDurationMinutes || 60) + addedMinutes,
+                    durationMinutes: (item.durationMinutes || 60) + addedMinutes,
+                  }
+                : item,
+            ),
+          );
+          setStatusNotice(
+            `Extended ${getPublicSetupName(previewExtendSession.stationId, previewExtendSession.stationName)} by +${addedMinutes} min.`,
+          );
+        }}
+      />
+
+      <PlayerChangeModal
+        session={previewPlayerSession}
+        onClose={() => setPreviewPlayerSession(null)}
+        onSuccess={() => setPreviewPlayerSession(null)}
+        onPreviewSave={(newPlayerCount) => {
+          if (!previewPlayerSession) return;
+          const nowIso = new Date(nowMs).toISOString();
+          const delta = newPlayerCount - previewPlayerSession.playerCount;
+          setSessions((prev) =>
+            prev.map((item) =>
+              item.id === previewPlayerSession.id
+                ? {
+                    ...item,
+                    playerCount: newPlayerCount,
+                    version: (item.version ?? 1) + 1,
+                    updatedAt: nowIso,
+                    playerChanges:
+                      delta === 0
+                        ? item.playerChanges
+                        : [
+                            ...(item.playerChanges || []),
+                            {
+                              id: `preview-spc-${Date.now()}`,
+                              sessionId: item.id,
+                              delta,
+                              newPlayerCount,
+                              timestamp: nowIso,
+                              createdAt: nowIso,
+                            },
+                          ],
+                  }
+                : item,
+            ),
+          );
+          setStatusNotice(
+            `Updated ${getPublicSetupName(
+              previewPlayerSession.stationId,
+              previewPlayerSession.stationName,
+            )} to ${newPlayerCount} ${newPlayerCount === 1 ? 'Player' : 'Players'}.`,
+          );
+        }}
+      />
+
+      <EditStartTimeModal
+        session={previewEditStartSession}
+        previewNow={nowMs}
+        upcomingBookings={bookings}
+        onClose={() => setPreviewEditStartSession(null)}
+        onSuccess={() => setPreviewEditStartSession(null)}
+        onPreviewSave={(newStartIso) => {
+          if (!previewEditStartSession) return;
+          const nowIso = new Date(nowMs).toISOString();
+          setSessions((prev) =>
+            prev.map((item) => {
+              if (item.id !== previewEditStartSession.id) return item;
+              const next: GameSession = {
+                ...item,
+                actualStartTime: newStartIso,
+                version: (item.version ?? 1) + 1,
+                updatedAt: nowIso,
+              };
+              if (item.bookingId) {
+                // Advance booking retains locked scheduled end.
+                return next;
+              }
+              if (item.mode === 'FIXED') {
+                const pauseMs = Math.max(0, (item.totalPauseSeconds || 0) * 1000);
+                const endMs =
+                  new Date(newStartIso).getTime() +
+                  (item.plannedDurationMinutes || 60) * 60_000 +
+                  pauseMs;
+                const nextEndIso = new Date(endMs).toISOString();
+                next.startTime = newStartIso;
+                next.currentEndTime = nextEndIso;
+                next.endTime = nextEndIso;
+                return next;
+              }
+              next.startTime = newStartIso;
+              return next;
+            }),
+          );
+          if (previewEditStartSession.bookingId) {
+            const linkedId = previewEditStartSession.bookingId;
+            setBookings((prev) =>
+              prev.map((bk) =>
+                bk.id === linkedId
+                  ? { ...bk, actualStartTime: newStartIso, updatedAt: nowIso }
+                  : bk,
+              ),
+            );
+          }
+          setStatusNotice(
+            `Updated start time for ${getPublicSetupName(
+              previewEditStartSession.stationId,
+              previewEditStartSession.stationName,
+            )}.`,
+          );
+        }}
+      />
+
+      <TransferModal
+        session={previewTransferSession}
+        onClose={() => setPreviewTransferSession(null)}
+        onSuccess={() => setPreviewTransferSession(null)}
+        previewSessions={sessions}
+        previewBookings={bookings}
+        previewNow={nowMs}
+        onPreviewTransfer={({ plan, reason, markSourceOutOfService }) => {
+          if (!previewTransferSession) return undefined;
+          const nowIso = new Date(nowMs).toISOString();
+          const res = applyPureSessionGroupTransfer({
+            sessions,
+            sourceSessionId: previewTransferSession.id,
+            plan,
+            reason,
+            markSourceOutOfService,
+            nowIso,
+            idPrefix: `preview-${Math.floor(nowMs / 1000)}`,
+          });
+          setSessions(res.nextSessions);
+          setDetailSessionId(res.movedPrimarySessionId);
+          setStatusNotice(res.summaryText);
+          return res;
+        }}
+      />
+
+      <EndConfirmModal
+        session={previewEndSession}
+        now={nowMs}
+        onClose={() => setPreviewEndSession(null)}
+        onSuccess={() => setPreviewEndSession(null)}
+        onOpenFoodItems={(session) => {
+          setPreviewEndSession(null);
+          setStatusNotice(`Food & Billing opened for ${session.stationName}.`);
+        }}
+        previewConsolidatedFood={previewConsolidatedFood}
+        onPreviewFinalize={({ gameChargeInr, theme }) => {
+          const target = previewEndSession!;
+          const netSec = calculateAuthoritativePlayedSeconds(target, nowMs);
+          const billNumber = `RD-2026-0142`;
+          const bill: SessionBill = {
+            id: `preview-bill-${target.id}`,
+            billNumber,
+            sessionId: target.id,
+            bookingId: target.bookingId ?? null,
+            bookingGroupId: null,
+            bookingFoodClaimed: false,
+            businessDate: getIstDateIsoFromMs(nowMs),
+            tokenNumber: 14,
+            tokenDisplay: target.tokenDisplay ?? '#RD-014',
+            stationId: target.stationId,
+            setupNameSnapshot: getPublicSetupName(target.stationId, target.stationName),
+            setupTitleSnapshot: target.setupTitle || target.platform || 'Gaming Setup',
+            platformSnapshot: target.platform || 'PS5',
+            playerCountSnapshot: target.playerCount,
+            customerNameSnapshot: target.customerName || 'Walk-in Guest',
+            customerPhoneSnapshot: target.customerPhone ?? null,
+            actualPlayedSeconds: netSec,
+            actualDurationDisplay: formatSessionPlayedDuration(netSec),
+            totalPauseSecondsSnapshot: target.totalPauseSeconds || 0,
+            foodSubtotalInr: 510,
+            gameplayAmountInr: gameChargeInr,
+            gameChargeInr,
+            finalTotalInr: gameChargeInr + 510,
+            currency: 'INR',
+            printStatus: 'NOT_PRINTED',
+            lastPrintJobId: null,
+            printAttempts: 0,
+            printedAtIso: null,
+            lastPrintError: null,
+            createdBy: 'preview-staff',
+            createdAtIso: new Date(nowMs).toISOString(),
+            items: [
+              {
+                id: 'pbi-1',
+                billId: `preview-bill-${target.id}`,
+                foodItemId: 'preview-food-fries',
+                foodNameSnapshot: 'Peri-Peri Fries',
+                categorySnapshot: 'SNACKS',
+                categoryLabelSnapshot: 'Snacks',
+                categoryIdSnapshot: 'cat-snacks',
+                itemTypeSnapshot: 'FOOD',
+                unitPriceSnapshotInr: 180,
+                bookingQuantity: 1,
+                sessionQuantity: 0,
+                quantity: 1,
+                lineTotalInr: 180,
+                sourceBookingId: null,
+                sourceSessionOrderIds: [],
+                sortOrder: 0,
+                createdAtIso: new Date(nowMs).toISOString(),
+              },
+              {
+                id: 'pbi-2',
+                billId: `preview-bill-${target.id}`,
+                foodItemId: 'preview-food-coffee',
+                foodNameSnapshot: 'Cold Coffee',
+                categorySnapshot: 'BEVERAGES',
+                categoryLabelSnapshot: 'Beverages',
+                categoryIdSnapshot: 'cat-beverages',
+                itemTypeSnapshot: 'FOOD',
+                unitPriceSnapshotInr: 120,
+                bookingQuantity: 0,
+                sessionQuantity: 2,
+                quantity: 2,
+                lineTotalInr: 240,
+                sourceBookingId: null,
+                sourceSessionOrderIds: ['preview-order-1'],
+                sortOrder: 1,
+                createdAtIso: new Date(nowMs).toISOString(),
+              },
+              {
+                id: 'pbi-3',
+                billId: `preview-bill-${target.id}`,
+                foodItemId: 'preview-addon-grips',
+                foodNameSnapshot: 'Controller Grips',
+                categorySnapshot: 'ADD_ONS',
+                categoryLabelSnapshot: 'Add-Ons',
+                categoryIdSnapshot: 'cat-addons',
+                itemTypeSnapshot: 'ADD_ON',
+                unitPriceSnapshotInr: 90,
+                bookingQuantity: 0,
+                sessionQuantity: 1,
+                quantity: 1,
+                lineTotalInr: 90,
+                sourceBookingId: null,
+                sourceSessionOrderIds: ['preview-order-2'],
+                sortOrder: 2,
+                createdAtIso: new Date(nowMs).toISOString(),
+              },
+            ],
+          };
+          setSessions((prev) => prev.filter((item) => item.id !== target.id));
+          return {
+            bill,
+            theme,
+            printStatus: 'NOT_PRINTED',
+            errorMessage: null,
+          };
+        }}
+        onFinalizedBill={(outcome) => {
+          setCompletionToast(
+            buildSessionCompletionToast({
+              bill: outcome.bill,
+              printStatus: outcome.printStatus,
+              errorMessage: outcome.errorMessage,
+            }),
+          );
+          handleNavigate('dashboard');
+        }}
+      />
+
+      <SessionCompletionToast
+        toast={completionToast}
+        onDismiss={() => setCompletionToast(null)}
+      />
     </div>
   );
 }

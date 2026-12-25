@@ -2,146 +2,436 @@ import { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
-  ArrowRightLeft,
+  ArrowLeft,
+  ArrowUpDown,
+  ChevronsRight,
   Tv,
   Monitor,
   Gamepad2,
   AlertTriangle,
   CheckCircle2,
-  Clock,
-  Users,
-  ChevronRight,
-  ArrowLeft,
+  ShieldCheck,
   Loader2,
 } from 'lucide-react';
 import type { BookingRecord, GameSession } from '@rd-dashboard/shared';
 import {
+  CloudOperationError,
   fetchSetupsList,
   fetchActiveSessions,
   fetchUpcomingBookings,
-  transferSessionApi,
+  transferSessionGroupApi,
   transferBookingApi,
 } from '../../services/api.ts';
 import {
   evaluateTransferEligibility,
-  SetupTransferOption,
-  StationSimple,
+  evaluateMultiSetupTransferOptions,
+  type SetupTransferOption,
+  type StationSimple,
+  type TransferSetupGroupKey,
 } from '../../utils/transferEligibility.ts';
-import { formatClockTime12, formatDurationHumanFriendly } from '../../utils/timeFormat.ts';
-import { SETUP_CAPACITY_REGISTRY } from '../../utils/availabilityEngine.ts';
+import {
+  TRANSFER_CATEGORY_GROUPS,
+  getSegmentTimingSnapshot,
+  getSessionPlayerSlots,
+  validateTransferSplitPlan,
+  type PreviewTransferExecutionResult,
+  type TransferPlanValidationResult,
+} from '../../utils/transferSplitEngine.ts';
+import { getSessionTiming } from '../../utils/sessionTiming.ts';
+import {
+  formatClockTime12,
+  formatDurationHumanFriendly,
+  formatHHMMSS,
+  formatMMSS,
+} from '../../utils/timeFormat.js';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock.ts';
+import '../../styles/transfer-setup-stitch.css';
 
-interface TransferModalProps {
+export interface TransferModalProps {
   session?: GameSession | null;
   booking?: BookingRecord | null;
   onClose: () => void;
   onSuccess: () => void;
+  previewSessions?: readonly GameSession[];
+  previewStations?: readonly StationSimple[];
+  previewBookings?: readonly BookingRecord[];
+  previewNow?: number;
+  onPreviewTransfer?: (params: {
+    plan: TransferPlanValidationResult;
+    reason: string;
+    markSourceOutOfService: boolean;
+  }) => PreviewTransferExecutionResult | void;
 }
 
 const TRANSFER_REASONS = [
-  'Customer Requested Change',
+  'Customer Request',
   'Hardware Problem',
-  'Console / Display Issue',
-  'Audio / Controller Issue',
-  'Game Availability / Update',
-  'Other Staff Adjustment',
+  'Console / Display',
+  'Controller Issue',
+  'Game Update',
 ] as const;
 
-export function TransferModal({ session, booking, onClose, onSuccess }: TransferModalProps) {
-  const target = session || booking;
-  const isBooking = Boolean(booking);
+function isHardwareReason(value: string): boolean {
+  return (
+    value === 'Hardware Problem' ||
+    value === 'Console / Display' ||
+    value === 'Controller Issue'
+  );
+}
 
-  const [stations, setStations] = useState<StationSimple[]>([]);
-  const [allSessions, setAllSessions] = useState<GameSession[]>([]);
-  const [bookings, setBookings] = useState<BookingRecord[]>([]);
-  const [selectedTarget, setSelectedTarget] = useState<SetupTransferOption | null>(null);
-  const [reason, setReason] = useState<string>('Customer Requested Change');
+function getCategoryIcon(groupKey: TransferSetupGroupKey, size = 18) {
+  if (groupKey === 'pro_pc' || groupKey === 'reg_pc') {
+    return <Monitor size={size} />;
+  }
+  if (groupKey === '32_ps4' || groupKey === '50_ps4') {
+    return <Tv size={size} />;
+  }
+  return <Gamepad2 size={size} />;
+}
+
+function formatCompactTimingNote(setup: SetupTransferOption): string {
+  if (setup.timingInfo) {
+    if (setup.timingInfo === 'Free rest of day') return 'Free today';
+    if (setup.timingInfo.startsWith('Next booking ')) {
+      return `Booked ${setup.timingInfo.replace('Next booking ', '').split(' → ')[0]}`;
+    }
+    return setup.timingInfo;
+  }
+  if (!setup.isEligible && setup.reason) {
+    return setup.reason;
+  }
+  return '';
+}
+
+function formatCompactSlots(slots: readonly string[]): string {
+  if (slots.length >= 3) {
+    return `${slots[0]}–${slots[slots.length - 1]}`;
+  }
+  return slots.join(', ');
+}
+
+export function TransferModal({
+  session,
+  booking,
+  onClose,
+  onSuccess,
+  previewSessions,
+  previewStations,
+  previewBookings,
+  previewNow,
+  onPreviewTransfer,
+}: TransferModalProps) {
+  const target = session || booking || null;
+  const isBooking = Boolean(booking && !session);
+  const isPreview = Boolean(
+    previewSessions || previewStations || previewBookings || onPreviewTransfer,
+  );
+
+  useModalScrollLock(Boolean(target));
+
+  const [stations, setStations] = useState<StationSimple[]>(() =>
+    previewStations ? [...previewStations] : [],
+  );
+  const [allSessions, setAllSessions] = useState<GameSession[]>(() =>
+    previewSessions ? [...previewSessions] : [],
+  );
+  const [bookings, setBookings] = useState<BookingRecord[]>(() =>
+    previewBookings ? [...previewBookings] : [],
+  );
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => previewNow ?? Date.now());
+
+  const [activeCategory, setActiveCategory] = useState<'ALL' | TransferSetupGroupKey>('ALL');
+  const [allocations, setAllocations] = useState<Record<string, number>>({});
+  const [explicitSlotsByStation, setExplicitSlotsByStation] = useState<Record<string, string[]>>(
+    {},
+  );
+  const [selectedBookingTarget, setSelectedBookingTarget] = useState<SetupTransferOption | null>(
+    null,
+  );
+
+  const [reason, setReason] = useState<string>('Customer Request');
   const [markOutOfService, setMarkOutOfService] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflictPrompt, setConflictPrompt] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // Load latest stations, sessions, and bookings
   useEffect(() => {
-    if (!target) return;
+    setActiveCategory('ALL');
+    setAllocations({});
+    setExplicitSlotsByStation({});
+    setSelectedBookingTarget(null);
+    setReason('Customer Request');
+    setMarkOutOfService(false);
+    setIsSubmitting(false);
+    setError(null);
+    setConflictPrompt(null);
+    setSuccessMessage(null);
+  }, [session?.id, booking?.id]);
+
+  useEffect(() => {
+    if (previewStations) setStations([...previewStations]);
+  }, [previewStations]);
+
+  useEffect(() => {
+    if (previewSessions) setAllSessions([...previewSessions]);
+  }, [previewSessions]);
+
+  useEffect(() => {
+    if (previewBookings) setBookings([...previewBookings]);
+  }, [previewBookings]);
+
+  useEffect(() => {
+    if (!target || isPreview) return;
+    let cancelled = false;
     Promise.all([
       fetchSetupsList().catch(() => []),
       fetchActiveSessions().catch(() => []),
       fetchUpcomingBookings().catch(() => []),
     ]).then(([stList, sesList, bkList]) => {
+      if (cancelled) return;
       setStations(stList || []);
       setAllSessions(sesList || []);
       setBookings(bkList || []);
     });
-  }, [target]);
+    return () => {
+      cancelled = true;
+    };
+  }, [target, isPreview]);
 
-  // Evaluate all 16 setups
+  useEffect(() => {
+    if (!target) return;
+    if (typeof previewNow === 'number') {
+      setLiveNowMs(previewNow);
+      return;
+    }
+    setLiveNowMs(Date.now());
+    const id = window.setInterval(() => setLiveNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [target, previewNow]);
+
+  useEffect(() => {
+    if (!target) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isSubmitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [target, isSubmitting, onClose]);
+
+  const effectiveNowMs = typeof previewNow === 'number' ? previewNow : liveNowMs;
+
   const setupOptions = useMemo(() => {
     if (!target) return [];
+    if (session) {
+      return evaluateMultiSetupTransferOptions(
+        session,
+        stations,
+        allSessions,
+        bookings,
+        effectiveNowMs,
+      );
+    }
     return evaluateTransferEligibility(
       target,
       stations,
       allSessions,
       bookings,
-      Date.now()
+      effectiveNowMs,
+      { allowSplitCapacity: false },
     );
-  }, [target, stations, allSessions, bookings]);
+  }, [target, session, stations, allSessions, bookings, effectiveNowMs]);
 
-  // Group setups by category for structured scanning
-  const groupedSetups = useMemo(() => {
-    return {
-      ps4_32: setupOptions.filter((s) => s.category === '32_ps4'),
-      ps5_50: setupOptions.filter((s) => s.category === '50_ps5'),
-      ps5_65: setupOptions.filter((s) => s.category === '65_ps5'),
-      pc: setupOptions.filter((s) => s.category === 'pc'),
-    };
-  }, [setupOptions]);
+  const plan = useMemo(() => {
+    if (!session) return null;
+    return validateTransferSplitPlan({
+      session,
+      options: setupOptions,
+      allocations,
+      explicitSlotsByStation,
+      markSourceOutOfService: markOutOfService,
+    });
+  }, [session, setupOptions, allocations, explicitSlotsByStation, markOutOfService]);
 
-  // Auto-toggle markOutOfService when reason relates to hardware
-  const handleReasonChange = (newReason: string) => {
-    setReason(newReason);
-    if (
-      newReason === 'Hardware Problem' ||
-      newReason === 'Console / Display Issue' ||
-      newReason === 'Audio / Controller Issue'
-    ) {
+  useEffect(() => {
+    if (plan && plan.remainingPlayersOnSource > 0 && markOutOfService) {
+      setMarkOutOfService(false);
+    }
+  }, [plan, markOutOfService]);
+
+  const totalOpenSetups = useMemo(
+    () => setupOptions.filter((opt) => opt.isEligible).length,
+    [setupOptions],
+  );
+
+  const handleReasonChange = (nextReason: string) => {
+    setReason(nextReason);
+    if (isHardwareReason(nextReason) && (!plan || plan.remainingPlayersOnSource === 0)) {
       setMarkOutOfService(true);
-    } else {
+    } else if (!isHardwareReason(nextReason)) {
       setMarkOutOfService(false);
     }
   };
 
-  const handleConfirmTransfer = async () => {
-    if (!target || !selectedTarget) return;
-    setIsSubmitting(true);
+  const handleSetStationAllocation = (stationId: string, requestedCount: number) => {
+    if (!session) return;
     setError(null);
+    setConflictPrompt(null);
 
-    try {
-      if (booking) {
+    setAllocations((prev) => {
+      const current = prev[stationId] ?? 0;
+      const next = { ...prev };
+      if (current === requestedCount || requestedCount <= 0) {
+        delete next[stationId];
+      } else {
+        next[stationId] = requestedCount;
+      }
+      return next;
+    });
+
+    setExplicitSlotsByStation((prev) => {
+      if (!prev[stationId]) return prev;
+      const next = { ...prev };
+      delete next[stationId];
+      return next;
+    });
+  };
+
+  const handleClearStation = (stationId: string) => {
+    handleSetStationAllocation(stationId, 0);
+  };
+
+  const handleAssignSlotToDestination = (targetStationId: string, slot: string) => {
+    if (!plan) return;
+    const nextExplicit: Record<string, string[]> = {};
+    for (const dest of plan.destinations) {
+      nextExplicit[dest.stationId] = [...dest.playerSlots];
+    }
+
+    const targetList = nextExplicit[targetStationId];
+    if (!targetList || targetList.includes(slot)) return;
+
+    let donorStationId: string | null = null;
+    for (const dest of plan.destinations) {
+      if (dest.stationId !== targetStationId && nextExplicit[dest.stationId].includes(slot)) {
+        donorStationId = dest.stationId;
+        break;
+      }
+    }
+
+    const displacedSlot = targetList[targetList.length - 1];
+    targetList[targetList.length - 1] = slot;
+    if (donorStationId && displacedSlot) {
+      const donorList = nextExplicit[donorStationId];
+      const idx = donorList.indexOf(slot);
+      if (idx >= 0) {
+        donorList[idx] = displacedSlot;
+      }
+    }
+
+    setExplicitSlotsByStation(nextExplicit);
+  };
+
+  const handleSubmit = async (overrideConflict = false) => {
+    if (!target) return;
+
+    if (isBooking && booking) {
+      if (!selectedBookingTarget) return;
+      setIsSubmitting(true);
+      setError(null);
+      setConflictPrompt(null);
+      try {
         await transferBookingApi(booking.id, {
-          targetStationId: selectedTarget.stationId,
+          targetStationId: selectedBookingTarget.stationId,
         });
         setSuccessMessage(
-          `Booking transferred to ${selectedTarget.stationName} successfully.`
+          `Booking transferred to ${selectedBookingTarget.stationName} successfully.`,
         );
-      } else if (session) {
-        await transferSessionApi(
-          session.id,
-          selectedTarget.stationId,
+        window.setTimeout(() => {
+          onSuccess();
+          onClose();
+        }, 450);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Failed to transfer booking.';
+        setError(message);
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    if (!session || !plan || !plan.valid) {
+      if (plan && plan.errors.length > 0) {
+        setError(plan.errors[0]);
+      }
+      return;
+    }
+
+    setIsSubmitting(true);
+    setError(null);
+    setConflictPrompt(null);
+
+    try {
+      const effectiveOutOfService =
+        plan.remainingPlayersOnSource === 0 && markOutOfService;
+
+      if (onPreviewTransfer) {
+        const previewRes = onPreviewTransfer({
+          plan,
           reason,
-          markOutOfService,
-          false
-        );
+          markSourceOutOfService: effectiveOutOfService,
+        });
         setSuccessMessage(
-          `Session transferred to ${selectedTarget.stationName} successfully.`
+          previewRes?.summaryText ||
+            `Transferred ${plan.totalMovingPlayers}P successfully.`,
         );
+        window.setTimeout(() => {
+          onSuccess();
+          onClose();
+        }, 350);
+        return;
       }
 
-      setTimeout(() => {
+      const result = await transferSessionGroupApi({
+        sessionId: session.id,
+        destinations: plan.destinations.map((dest) => ({
+          stationId: dest.stationId,
+          playerCount: dest.playerCount,
+          playerSlots: [...dest.playerSlots],
+        })),
+        reason,
+        markSourceOutOfService: effectiveOutOfService,
+        overrideConflict,
+        expectedVersion: session.version,
+      });
+
+      const destSummary = plan.destinations
+        .map((d) => `${d.stationName} (${d.playerCount}P)`)
+        .join(', ');
+
+      setSuccessMessage(
+        result.summaryText ||
+          (plan.remainingPlayersOnSource > 0
+            ? `Moved ${plan.totalMovingPlayers}P to ${destSummary} · ${plan.remainingPlayersOnSource}P stay on ${session.stationName}.`
+            : `Transferred to ${destSummary}.`),
+      );
+
+      window.setTimeout(() => {
         onSuccess();
         onClose();
-      }, 700);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to transfer setup.');
+      }, 450);
+    } catch (err: unknown) {
+      if (err instanceof CloudOperationError && err.isConflict) {
+        setConflictPrompt(
+          err.message ||
+            'An upcoming booking exists on a selected setup. Override and transfer anyway?',
+        );
+        setIsSubmitting(false);
+        return;
+      }
+      const message = err instanceof Error ? err.message : 'Failed to transfer setup.';
+      setError(message);
       setIsSubmitting(false);
     }
   };
@@ -149,747 +439,752 @@ export function TransferModal({ session, booking, onClose, onSuccess }: Transfer
   if (!target) return null;
 
   const sourceStationName = target.stationName;
-  const sourcePlayerCount = target.playerCount || 1;
-  const sourceCustomerName = target.customerName || (isBooking ? 'Customer' : 'Walk-in');
-  const sourcePlatform = isBooking
-    ? (SETUP_CAPACITY_REGISTRY[booking!.stationId]?.platform || 'PC')
-    : session!.platform;
+  const sourcePlayerCount = Math.max(1, target.playerCount || 1);
+  const sourceCustomerName = target.customerName || (isBooking ? 'Customer' : 'Walk-in Guest');
+  const sourceSlots = session
+    ? getSessionPlayerSlots(session)
+    : Array.from({ length: sourcePlayerCount }, (_, i) => `P${i + 1}`);
 
-  let timeRemainingStr = '';
-  let slotDisplayStr = '';
-  let isFixed = true;
+  const sessionTiming = session ? getSessionTiming(session, effectiveNowMs) : null;
+  const segmentTiming = session ? getSegmentTimingSnapshot(session, effectiveNowMs) : null;
+
+  const durationMinutes = isBooking && booking
+    ? booking.durationMinutes
+    : sessionTiming && sessionTiming.totalProgressSeconds > 0
+    ? Math.max(1, Math.round(sessionTiming.totalProgressSeconds / 60))
+    : session?.durationMinutes || 60;
+
+  // Actual RD Game Zone session mode pill (never displays unrelated modes)
+  let actualModeLabel = `Fixed Time · ${formatDurationHumanFriendly(durationMinutes)}`;
+  let actualModeVariant: 'is-fixed' | 'is-open' | 'is-advance' = 'is-fixed';
 
   if (isBooking && booking) {
-    slotDisplayStr = `${formatClockTime12(booking.scheduledStartTime)} → ${formatClockTime12(booking.scheduledEndTime)}`;
-    timeRemainingStr = `${slotDisplayStr} (${formatDurationHumanFriendly(booking.durationMinutes)})`;
-  } else if (session) {
-    isFixed = session.mode === 'FIXED';
-    const nowMs = Date.now();
-    if (isFixed && session.currentEndTime) {
-      const endMs = new Date(session.currentEndTime).getTime();
-      const remainingMins = Math.max(0, Math.round((endMs - nowMs) / 60000));
-      timeRemainingStr = `${remainingMins} min remaining`;
+    actualModeLabel = `Advance Booking · ${formatDurationHumanFriendly(booking.durationMinutes)}`;
+    actualModeVariant = 'is-advance';
+  } else if (session?.bookingId) {
+    actualModeLabel = `Advance Booking · ${formatDurationHumanFriendly(durationMinutes)}`;
+    actualModeVariant = 'is-advance';
+  } else if (sessionTiming?.isOpenTimer) {
+    actualModeLabel = 'Open Timer';
+    actualModeVariant = 'is-open';
+  }
+
+  let badgeLabel = 'Remaining Time';
+  let badgeClass = '';
+  let xlTimerValue = '00:00:00';
+  let barLeftLabel = '';
+  let barCenterLabel = '';
+  let barRightLabel = '';
+  let barFillPercent = 0;
+
+  if (isBooking && booking) {
+    badgeLabel = 'Booked Duration';
+    xlTimerValue = formatDurationHumanFriendly(booking.durationMinutes);
+    barLeftLabel = formatClockTime12(booking.scheduledStartTime);
+    barCenterLabel = `${booking.playerCount}P Reserved`;
+    barRightLabel = formatClockTime12(booking.scheduledEndTime);
+    barFillPercent = 100;
+  } else if (session && sessionTiming) {
+    const startClock = formatClockTime12(session.actualStartTime || session.startTime);
+    const endClock = formatClockTime12(
+      sessionTiming.endMs
+        ? new Date(sessionTiming.endMs).toISOString()
+        : session.currentEndTime || session.endTime || session.startTime,
+    );
+    const playedPct =
+      sessionTiming.totalProgressSeconds > 0
+        ? Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(
+                (sessionTiming.progressElapsedSeconds / sessionTiming.totalProgressSeconds) * 100,
+              ),
+            ),
+          )
+        : 0;
+
+    if (sessionTiming.isOpenTimer) {
+      badgeLabel = sessionTiming.isPaused ? 'Paused' : 'Elapsed Time';
+      badgeClass = sessionTiming.isPaused ? 'is-paused' : 'is-open';
+      xlTimerValue = formatHHMMSS(sessionTiming.elapsedSeconds);
+      barLeftLabel = `Started ${startClock}`;
+      barCenterLabel = sessionTiming.isPaused ? 'Paused' : 'Running';
+      barRightLabel = 'No End Cap';
+      barFillPercent = Math.min(92, Math.max(12, Math.round((sessionTiming.elapsedSeconds / 7200) * 100)));
+    } else if (sessionTiming.isOverdue) {
+      badgeLabel = 'Overtime';
+      badgeClass = 'is-overdue';
+      xlTimerValue = `+${formatMMSS(sessionTiming.visibleOverdueSeconds)}`;
+      barLeftLabel = `Started ${startClock}`;
+      barCenterLabel = '100% Played';
+      barRightLabel = `Ended ${endClock}`;
+      barFillPercent = 100;
     } else {
-      const startMs = new Date(session.actualStartTime || session.startTime).getTime();
-      const elapsedSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
-      timeRemainingStr = `Running: ${formatDurationHumanFriendly(Math.floor(elapsedSec / 60))}`;
+      badgeLabel = sessionTiming.isPaused ? 'Paused' : 'Remaining Time';
+      badgeClass = sessionTiming.isPaused ? 'is-paused' : '';
+      xlTimerValue = formatHHMMSS(Math.max(0, sessionTiming.remainingSeconds ?? 0));
+      barLeftLabel = `Started ${startClock}`;
+      barCenterLabel = `${playedPct}% Played`;
+      barRightLabel = `Ends ${endClock}`;
+      barFillPercent = Math.min(100, Math.max(4, playedPct));
     }
   }
 
-  const getStatusBadgeStyle = (status: SetupTransferOption['status']) => {
-    switch (status) {
-      case 'AVAILABLE':
-        return {
-          bg: 'rgba(74, 222, 128, 0.14)',
-          color: '#4ade80',
-          border: '1px solid rgba(74, 222, 128, 0.35)',
-        };
-      case 'CURRENT':
-      case 'CURRENT_SETUP':
-        return {
-          bg: 'rgba(148, 163, 184, 0.12)',
-          color: 'var(--text-muted)',
-          border: '1px solid rgba(148, 163, 184, 0.25)',
-        };
-      case 'ACTIVE':
-        return {
-          bg: 'rgba(56, 189, 248, 0.14)',
-          color: '#38bdf8',
-          border: '1px solid rgba(56, 189, 248, 0.35)',
-        };
-      case 'TIME_OVER':
-        return {
-          bg: 'rgba(239, 68, 68, 0.14)',
-          color: '#f87171',
-          border: '1px solid rgba(239, 68, 68, 0.35)',
-        };
-      case 'OPEN_TIMER':
-        return {
-          bg: 'rgba(192, 132, 252, 0.14)',
-          color: '#c084fc',
-          border: '1px solid rgba(192, 132, 252, 0.35)',
-        };
-      case 'BOOKED':
-        return {
-          bg: 'rgba(251, 146, 60, 0.14)',
-          color: '#fb923c',
-          border: '1px solid rgba(251, 146, 60, 0.35)',
-        };
-      case 'CAPACITY_EXCEEDED':
-        return {
-          bg: 'rgba(244, 63, 94, 0.12)',
-          color: '#f43f5e',
-          border: '1px solid rgba(244, 63, 94, 0.3)',
-        };
-      case 'UNAVAILABLE':
-      case 'OUT_OF_SERVICE':
-      default:
-        return {
-          bg: 'rgba(239, 68, 68, 0.12)',
-          color: '#ef4444',
-          border: '1px solid rgba(239, 68, 68, 0.3)',
-        };
-    }
-  };
+  const totalMovingPlayers = plan?.totalMovingPlayers ?? 0;
+  const remainingPlayersOnSource = plan?.remainingPlayersOnSource ?? sourcePlayerCount;
+  const unassignedCount = Math.max(0, sourcePlayerCount - totalMovingPlayers);
 
-  const getPlatformIcon = (platform: 'PS4' | 'PS5' | 'PC') => {
-    if (platform === 'PC') return <Monitor size={14} />;
-    return <Gamepad2 size={14} />;
-  };
+  const visibleGroups = TRANSFER_CATEGORY_GROUPS.filter(
+    (grp) => activeCategory === 'ALL' || grp.key === activeCategory,
+  );
+
+  let primaryCtaLabel = 'Select Target Setup';
+  let isPrimaryDisabled = true;
+
+  if (isBooking) {
+    if (selectedBookingTarget) {
+      primaryCtaLabel = `Transfer → ${selectedBookingTarget.stationName}`;
+      isPrimaryDisabled = isSubmitting;
+    } else {
+      primaryCtaLabel = 'Select Setup to Transfer';
+      isPrimaryDisabled = true;
+    }
+  } else if (plan) {
+    if (plan.destinations.length === 0) {
+      primaryCtaLabel = 'Select Setup to Transfer';
+      isPrimaryDisabled = true;
+    } else if (!plan.valid) {
+      primaryCtaLabel = 'Fix Selection to Continue';
+      isPrimaryDisabled = true;
+    } else {
+      isPrimaryDisabled = isSubmitting;
+      if (plan.scenario === 'SOLO_TRANSFER' || plan.scenario === 'COMPLETE_GROUP_TRANSFER') {
+        primaryCtaLabel = `Move All ${plan.totalMovingPlayers}P → ${plan.destinations[0].stationName}`;
+      } else if (plan.scenario === 'PARTIAL_GROUP_TRANSFER') {
+        primaryCtaLabel = `Move ${plan.totalMovingPlayers}P · Keep ${plan.remainingPlayersOnSource}P Here`;
+      } else {
+        primaryCtaLabel = `Transfer ${plan.totalMovingPlayers}P (${plan.destinations.length} Setups)`;
+      }
+    }
+  }
+
+  const showSlotReassignment = Boolean(
+    session &&
+      plan &&
+      plan.destinations.length > 0 &&
+      sourcePlayerCount > 1 &&
+      (plan.destinations.length > 1 || plan.remainingPlayersOnSource > 0),
+  );
+
+  const sourceGroupKey: TransferSetupGroupKey =
+    setupOptions.find(
+      (opt) => opt.stationId === target.stationId || opt.stationName === target.stationName,
+    )?.groupKey ?? '65_ps5';
+
+  const isMatched = isBooking
+    ? Boolean(selectedBookingTarget)
+    : totalMovingPlayers === sourcePlayerCount;
 
   return createPortal(
-    <div className="apple-sheet-backdrop" onClick={onClose}>
-      <div
-        className="apple-sheet transfer-setup-sheet"
-        style={{
-          maxWidth: '840px',
-          width: '95vw',
-          maxHeight: '90vh',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-          borderRadius: '16px',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div
-          className="apple-sheet-header"
-          style={{
-            padding: '1rem 1.25rem',
-            borderBottom: '1px solid var(--border-subtle)',
-            background: 'var(--bg-secondary)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-            <div
-              style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '8px',
-                background: 'rgba(56, 189, 248, 0.14)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: 'var(--accent-cyan)',
-              }}
+    <div
+      className="rd-tx-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="rd-tx-title"
+      onClick={() => {
+        if (!isSubmitting) onClose();
+      }}
+    >
+      <div className="rd-tx-page" onClick={(e) => e.stopPropagation()}>
+        {/* Top Bar */}
+        <header className="rd-tx-topbar">
+          <div className="rd-tx-topbar-left">
+            <button
+              type="button"
+              className="rd-tx-header-pill rd-tx-back-btn"
+              onClick={onClose}
+              disabled={isSubmitting}
+              aria-label="Go back"
             >
-              <ArrowRightLeft size={19} />
-            </div>
-            <div>
-              <div style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--accent-cyan)', letterSpacing: '0.08em' }}>
-                {isBooking ? 'ADVANCED BOOKING CONTROL' : 'ACTIVE SESSION CONTROL'}
-              </div>
-              <h2 className="apple-sheet-title" style={{ fontSize: '1.25rem', margin: 0, fontWeight: 800 }}>
-                {isBooking ? 'Transfer Booking Setup' : 'Transfer Setup'}
-              </h2>
+              <ArrowLeft size={17} />
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <span className="rd-tx-eyebrow">RD GAME ZONE</span>
+              <h1 id="rd-tx-title" className="rd-tx-title">
+                Transfer Setup
+              </h1>
             </div>
           </div>
 
-          <button type="button" className="apple-close-btn" onClick={onClose} aria-label="Close transfer modal">
-            <X size={18} />
-          </button>
-        </div>
+          {target.tokenDisplay && (
+            <span className="rd-tx-header-pill rd-tx-token-pill">{target.tokenDisplay}</span>
+          )}
+        </header>
 
-        {/* Current Session / Booking Summary Bar */}
-        <div
-          style={{
-            padding: '0.75rem 1.25rem',
-            background: 'rgba(15, 23, 42, 0.75)',
-            borderBottom: '1px solid var(--border-subtle)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '0.75rem',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>CURRENT SETUP:</span>
-              <span
-                style={{
-                  background: 'rgba(255, 255, 255, 0.08)',
-                  border: '1px solid rgba(255, 255, 255, 0.15)',
-                  borderRadius: '6px',
-                  padding: '0.2rem 0.55rem',
-                  fontWeight: 800,
-                  fontSize: '0.82rem',
-                  color: '#fff',
-                }}
+        <div className="rd-tx-main">
+          {/* 1. Actual Session Mode Pill + Glossy Light-Blue/Orange Wave Timer Card */}
+          <section aria-label="Session Mode and Timer" className="rd-tx-timer-section">
+            <div className={`rd-tx-actual-mode-pill ${actualModeVariant}`}>
+              {actualModeLabel}
+            </div>
+
+            <div className="rd-tx-wave-card">
+              <svg
+                viewBox="0 0 360 96"
+                className="rd-tx-wave-svg"
+                aria-hidden="true"
+                preserveAspectRatio="none"
               >
-                {sourceStationName}
-              </span>
+                <defs>
+                  <linearGradient id="rdTxWaveGrad1" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.9" />
+                    <stop offset="52%" stopColor="#0EA5E9" stopOpacity="0.95" />
+                    <stop offset="100%" stopColor="#F16B36" stopOpacity="0.92" />
+                  </linearGradient>
+                  <linearGradient id="rdTxWaveFill1" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" stopColor="#BAE6FD" stopOpacity="0.4" />
+                    <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+                <path
+                  d="M0,52 C65,12 125,84 190,42 C255,4 308,74 360,34 L360,96 L0,96 Z"
+                  fill="url(#rdTxWaveFill1)"
+                />
+                <path
+                  d="M0,52 C65,12 125,84 190,42 C255,4 308,74 360,34"
+                  fill="none"
+                  stroke="url(#rdTxWaveGrad1)"
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M0,64 C75,28 135,72 200,50 C262,28 312,64 360,46"
+                  fill="none"
+                  stroke="#7DD3FC"
+                  strokeWidth="1.75"
+                  strokeOpacity="0.7"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M0,38 C58,66 132,16 198,34 C264,54 314,20 360,28"
+                  fill="none"
+                  stroke="#FFAA65"
+                  strokeWidth="1.75"
+                  strokeOpacity="0.7"
+                  strokeLinecap="round"
+                />
+              </svg>
+
+              <div className="rd-tx-timer-center">
+                <div className={`rd-tx-mode-badge ${badgeClass}`}>{badgeLabel}</div>
+                <span className="rd-tx-timer-xl">{xlTimerValue}</span>
+                {segmentTiming?.hasPriorTransferSegment && (
+                  <span className="rd-tx-segment-note">
+                    This Setup {formatHHMMSS(segmentTiming.segmentElapsedSeconds)}
+                  </span>
+                )}
+              </div>
+
+              <div className="rd-tx-progress-wrap">
+                <div className="rd-tx-progress-labels">
+                  <span className="rd-tx-progress-meta">{barLeftLabel}</span>
+                  <span className="rd-tx-progress-pct">{barCenterLabel}</span>
+                  <span className="rd-tx-progress-meta">{barRightLabel}</span>
+                </div>
+                <div className="rd-tx-progress-track">
+                  <div
+                    className="rd-tx-progress-fill"
+                    style={{ width: `${Math.max(4, Math.min(100, barFillPercent))}%` }}
+                  >
+                    <span className="rd-tx-progress-thumb" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Glossy Stacked Light-Blue Source -> Swap Circle -> Black Target */}
+          <section aria-label="Source to Target Station Bridge" className="rd-tx-bridge-stack">
+            <div className="rd-tx-mint-card">
+              <div className="rd-tx-mint-left">
+                <div className="rd-tx-mint-icon">{getCategoryIcon(sourceGroupKey, 20)}</div>
+                <div style={{ minWidth: 0 }}>
+                  <span className="rd-tx-card-eyebrow">From Source</span>
+                  <span className="rd-tx-mint-title">
+                    {sourceStationName} · {sourceCustomerName}
+                  </span>
+                  <span className="rd-tx-mint-sub">
+                    {sessionTiming
+                      ? `Elapsed ${formatHHMMSS(sessionTiming.elapsedSeconds)}`
+                      : barLeftLabel}
+                    {' · '}
+                    {formatCompactSlots(sourceSlots)}
+                  </span>
+                </div>
+              </div>
+              <div className="rd-tx-bridge-metric">
+                <span className="rd-tx-bridge-count">{sourcePlayerCount}P</span>
+                <span className="rd-tx-bridge-sub">
+                  {!isBooking && totalMovingPlayers > 0 && remainingPlayersOnSource > 0
+                    ? `${remainingPlayersOnSource}P Stay`
+                    : 'Players'}
+                </span>
+              </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-              <Users size={13} color="var(--accent-cyan)" />
-              <strong style={{ fontSize: '0.82rem', color: 'var(--text-primary)' }}>
-                {sourcePlayerCount} Player{sourcePlayerCount > 1 ? 's' : ''}
-              </strong>
+            <div className="rd-tx-swap-bridge-row" aria-hidden="true">
+              <div className="rd-tx-swap-circle">
+                <ArrowUpDown size={18} />
+              </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Customer:</span>
-              <strong style={{ fontSize: '0.82rem', color: 'var(--text-primary)' }}>
-                {sourceCustomerName}
-              </strong>
+            <div className="rd-tx-obsidian-card">
+              <div className="rd-tx-obsidian-left">
+                <div className="rd-tx-obsidian-head">
+                  <span className="rd-tx-obsidian-label">To Target</span>
+                  <span className="rd-tx-obsidian-summary">
+                    {isBooking
+                      ? selectedBookingTarget
+                        ? '· 1 Selected'
+                        : '· None Selected'
+                      : plan && plan.destinations.length > 0
+                      ? `· ${plan.destinations.length} Selected`
+                      : '· Select below'}
+                  </span>
+                </div>
+
+                {isBooking ? (
+                  <div className="rd-tx-target-chips">
+                    {selectedBookingTarget ? (
+                      <span className="rd-tx-target-chip">
+                        <span>
+                          {selectedBookingTarget.stationName} · {sourcePlayerCount}P
+                        </span>
+                        <button
+                          type="button"
+                          className="rd-tx-target-chip-remove"
+                          onClick={() => setSelectedBookingTarget(null)}
+                          aria-label={`Remove ${selectedBookingTarget.stationName}`}
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="rd-tx-target-chip">Tap an OPEN setup below</span>
+                    )}
+                  </div>
+                ) : plan && plan.destinations.length > 0 ? (
+                  <div className="rd-tx-target-chips">
+                    {plan.destinations.map((dest) => (
+                      <span key={dest.stationId} className="rd-tx-target-chip">
+                        <span>
+                          {dest.stationName} · {dest.playerCount}P
+                        </span>
+                        {showSlotReassignment && (
+                          <span className="rd-tx-target-chip-slots">
+                            [{dest.playerSlots.join(',')}]
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="rd-tx-target-chip-remove"
+                          onClick={() => handleClearStation(dest.stationId)}
+                          aria-label={`Remove ${dest.stationName}`}
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rd-tx-target-chips">
+                    <span className="rd-tx-target-chip">
+                      {sourcePlayerCount > 1
+                        ? `Tap 1P–${sourcePlayerCount}P on open setups`
+                        : 'Tap 1P on an open setup'}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="rd-tx-bridge-metric">
+                <span className="rd-tx-obsidian-count">
+                  {isBooking
+                    ? selectedBookingTarget
+                      ? '1/1'
+                      : '0/1'
+                    : `${totalMovingPlayers}/${sourcePlayerCount}`}
+                </span>
+                <span className={`rd-tx-obsidian-sub ${isMatched ? 'is-matched' : ''}`}>
+                  {isMatched ? 'Matched' : 'Assigned'}
+                </span>
+              </div>
             </div>
+          </section>
 
-            {target?.tokenDisplay && (
-              <span style={{
-                fontSize: '0.7rem',
-                fontWeight: 700,
-                color: '#38bdf8',
-                background: 'rgba(56, 189, 248, 0.12)',
-                border: '1px solid rgba(56, 189, 248, 0.25)',
-                padding: '1px 6px',
-                borderRadius: '4px',
-                letterSpacing: '0.03em',
-              }}>
-                {target.tokenDisplay}
-              </span>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-            <span
-              className={`badge ${isBooking ? 'badge-info' : isFixed ? 'badge-neutral' : 'badge-purple'}`}
-              style={{ fontSize: '0.7rem', fontWeight: 800 }}
-            >
-              {isBooking ? 'SCHEDULED' : isFixed ? 'FIXED TIMER' : 'OPEN TIMER'}
-            </span>
-            <div
-              style={{
-                background: 'rgba(56, 189, 248, 0.1)',
-                color: 'var(--accent-cyan)',
-                borderRadius: '6px',
-                padding: '0.2rem 0.6rem',
-                fontFamily: 'monospace',
-                fontWeight: 800,
-                fontSize: '0.8rem',
-              }}
-            >
-              {timeRemainingStr}
-            </div>
-          </div>
-        </div>
-
-        {/* Modal Body */}
-        <div
-          className="apple-sheet-body"
-          style={{
-            padding: '1rem 1.25rem',
-            overflowY: 'auto',
-            flex: '1 1 auto',
-          }}
-        >
+          {/* Inline Alerts */}
           {error && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.5rem',
-                background: 'rgba(239, 68, 68, 0.15)',
-                border: '1px solid rgba(239, 68, 68, 0.35)',
-                borderRadius: '8px',
-                padding: '0.65rem 0.9rem',
-                color: '#ef4444',
-                fontSize: '0.82rem',
-                fontWeight: 700,
-                marginBottom: '1rem',
-              }}
-            >
-              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+            <div className="rd-tx-alert is-error" role="alert">
+              <AlertTriangle size={16} />
               <span>{error}</span>
             </div>
           )}
 
+          {conflictPrompt && (
+            <div className="rd-tx-alert is-warning" role="alert">
+              <AlertTriangle size={16} />
+              <div>
+                <div>{conflictPrompt}</div>
+                <button
+                  type="button"
+                  className="rd-tx-override-btn"
+                  onClick={() => handleSubmit(true)}
+                  disabled={isSubmitting}
+                >
+                  Override Conflict &amp; Transfer Anyway
+                </button>
+              </div>
+            </div>
+          )}
+
+          {plan && plan.warnings.length > 0 && !error && !conflictPrompt && (
+            <div className="rd-tx-alert is-warning" role="status">
+              <ShieldCheck size={16} />
+              <span>{plan.warnings[0]}</span>
+            </div>
+          )}
+
           {successMessage && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.5rem',
-                background: 'rgba(74, 222, 128, 0.15)',
-                border: '1px solid rgba(74, 222, 128, 0.35)',
-                borderRadius: '8px',
-                padding: '0.65rem 0.9rem',
-                color: '#4ade80',
-                fontSize: '0.85rem',
-                fontWeight: 700,
-                marginBottom: '1rem',
-              }}
-            >
-              <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+            <div className="rd-tx-alert is-success" role="status">
+              <CheckCircle2 size={16} />
               <span>{successMessage}</span>
             </div>
           )}
 
-          {/* VIEW A: Confirmation Screen when target is selected */}
-          {selectedTarget ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', padding: '0.5rem 0' }}>
+          {/* 3. Category-Wise Setup Selections */}
+          <section aria-label="Select Target Setup" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div className="rd-tx-section-head">
+              <h2 className="rd-tx-section-title">Select Target Setup</h2>
+              <span className="rd-tx-badge-open-count">{totalOpenSetups} Open</span>
+            </div>
+
+            <div className="rd-tx-cat-bar" role="tablist" aria-label="Filter setups by category">
               <button
                 type="button"
-                className="btn btn-secondary compact"
-                onClick={() => { setSelectedTarget(null); setError(null); }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.35rem',
-                  alignSelf: 'flex-start',
-                  fontSize: '0.78rem',
-                }}
+                role="tab"
+                aria-selected={activeCategory === 'ALL'}
+                className={`rd-tx-cat-pill ${activeCategory === 'ALL' ? 'is-active' : 'is-idle'}`}
+                onClick={() => setActiveCategory('ALL')}
               >
-                <ArrowLeft size={14} />
-                <span>Choose a different setup</span>
+                All ({setupOptions.length || 16})
               </button>
 
-              {/* Transfer Path Card */}
-              <div
-                style={{
-                  background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.7) 0%, rgba(15, 23, 42, 0.9) 100%)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: '12px',
-                  padding: '1.25rem',
-                }}
-              >
-                <div style={{ fontSize: '0.75rem', fontWeight: 800, color: 'var(--text-muted)', letterSpacing: '0.05em', marginBottom: '0.75rem' }}>
-                  CONFIRM SETUP TRANSFER
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '1.25rem', flexWrap: 'wrap', padding: '0.5rem 0' }}>
-                  <div
-                    style={{
-                      background: 'rgba(255, 255, 255, 0.05)',
-                      border: '1px solid rgba(255, 255, 255, 0.12)',
-                      borderRadius: '10px',
-                      padding: '0.85rem 1.25rem',
-                      textAlign: 'center',
-                      minWidth: '150px',
-                    }}
-                  >
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 700 }}>CURRENT SETUP</div>
-                    <div style={{ fontSize: '1.1rem', fontWeight: 900, color: '#fff', margin: '0.2rem 0' }}>
-                      {sourceStationName}
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--accent-cyan)' }}>
-                      {sourcePlatform} • {sourcePlayerCount}P
-                    </div>
-                  </div>
-
-                  <div
-                    style={{
-                      width: '42px',
-                      height: '42px',
-                      borderRadius: '50%',
-                      background: 'rgba(56, 189, 248, 0.15)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: 'var(--accent-cyan)',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <ArrowRightLeft size={20} />
-                  </div>
-
-                  <div
-                    style={{
-                      background: 'rgba(74, 222, 128, 0.1)',
-                      border: '1px solid rgba(74, 222, 128, 0.35)',
-                      borderRadius: '10px',
-                      padding: '0.85rem 1.25rem',
-                      textAlign: 'center',
-                      minWidth: '150px',
-                    }}
-                  >
-                    <div style={{ fontSize: '0.7rem', color: '#4ade80', fontWeight: 700 }}>TARGET SETUP</div>
-                    <div style={{ fontSize: '1.1rem', fontWeight: 900, color: '#4ade80', margin: '0.2rem 0' }}>
-                      {selectedTarget.stationName}
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                      {selectedTarget.platform} • Max {selectedTarget.maxPlayers}P
-                    </div>
-                  </div>
-                </div>
-
-                {/* Important Continuity Guarantee Note */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.5rem',
-                    background: 'rgba(56, 189, 248, 0.08)',
-                    border: '1px solid rgba(56, 189, 248, 0.2)',
-                    borderRadius: '8px',
-                    padding: '0.65rem 0.85rem',
-                    marginTop: '1rem',
-                    fontSize: '0.78rem',
-                    color: 'var(--text-secondary)',
-                  }}
+              {TRANSFER_CATEGORY_GROUPS.map((grp) => (
+                <button
+                  key={grp.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeCategory === grp.key}
+                  className={`rd-tx-cat-pill ${activeCategory === grp.key ? 'is-active' : 'is-idle'}`}
+                  onClick={() => setActiveCategory(grp.key)}
                 >
-                  <Clock size={15} style={{ flexShrink: 0, color: 'var(--accent-cyan)' }} />
-                  <span>
-                    {isBooking ? (
-                      <>The reservation moves to <strong style={{ color: '#fff' }}>{selectedTarget.stationName}</strong> for the full scheduled duration: <strong style={{ color: '#fff' }}>{slotDisplayStr}</strong>.</>
-                    ) : (
-                      <>The session timer is <strong style={{ color: '#fff' }}>never reset</strong>. {timeRemainingStr} continues uninterrupted on the new station.</>
-                    )}
-                  </span>
-                </div>
+                  {grp.filterLabel}
+                </button>
+              ))}
+            </div>
+
+            <div className="rd-tx-groups">
+              {visibleGroups.map((grp) => {
+                const items = setupOptions.filter((opt) => opt.groupKey === grp.key);
+                if (items.length === 0) return null;
+                const openInGroup = items.filter((opt) => opt.isEligible).length;
+
+                return (
+                  <section key={grp.key} aria-label={grp.title} className="rd-tx-group">
+                    <div className="rd-tx-group-divider">
+                      <div>
+                        <h3 className="rd-tx-group-title">{grp.title}</h3>
+                        <span className="rd-tx-group-sub">Max {items[0].maxPlayers}P</span>
+                      </div>
+                      <span className="rd-tx-badge-open">{openInGroup} Open</span>
+                    </div>
+
+                    <div className="rd-tx-grid">
+                      {items.map((setup) => {
+                        const allocatedHere = allocations[setup.stationId] ?? 0;
+                        const isBookingSelected =
+                          isBooking && selectedBookingTarget?.stationId === setup.stationId;
+                        const isSelected = allocatedHere > 0 || isBookingSelected;
+                        const maxSelectable = Math.min(setup.maxPlayers, sourcePlayerCount);
+                        const seatOptions = Array.from(
+                          { length: maxSelectable },
+                          (_, idx) => idx + 1,
+                        );
+
+                        const cardStateClass = isSelected
+                          ? 'is-selected'
+                          : setup.isEligible
+                          ? 'is-open'
+                          : 'is-locked';
+
+                        const iconStateClass = isSelected
+                          ? 'is-selected'
+                          : setup.isEligible
+                          ? 'is-open'
+                          : 'is-locked';
+
+                        const isSourceCard =
+                          setup.status === 'CURRENT' || setup.status === 'CURRENT_SETUP';
+                        const badgeClassName = isSelected
+                          ? 'is-selected'
+                          : setup.isEligible
+                          ? 'is-open'
+                          : isSourceCard
+                          ? 'is-source'
+                          : 'is-busy';
+
+                        const badgeText = isSelected
+                          ? isBooking
+                            ? 'SELECTED'
+                            : `${allocatedHere}P SET`
+                          : setup.statusLabel;
+
+                        const compactNote = formatCompactTimingNote(setup);
+
+                        return (
+                          <div
+                            key={setup.stationId}
+                            data-testid={`transfer-setup-card-${setup.stationId}`}
+                            className={`rd-tx-card ${cardStateClass}`}
+                            onClick={() => {
+                              if (!setup.isEligible) return;
+                              if (isBooking) {
+                                setSelectedBookingTarget((prev) =>
+                                  prev?.stationId === setup.stationId ? null : setup,
+                                );
+                                setError(null);
+                                return;
+                              }
+                              if (
+                                seatOptions.length === 1 &&
+                                (allocatedHere > 0 || unassignedCount >= 1)
+                              ) {
+                                handleSetStationAllocation(setup.stationId, 1);
+                              }
+                            }}
+                            style={
+                              setup.isEligible && (isBooking || seatOptions.length === 1)
+                                ? { cursor: 'pointer' }
+                                : undefined
+                            }
+                          >
+                            <div>
+                              <div className="rd-tx-card-top">
+                                <div className={`rd-tx-icon-box ${iconStateClass}`}>
+                                  {getCategoryIcon(setup.groupKey, 17)}
+                                </div>
+                                <span className={`rd-tx-status-pill ${badgeClassName}`}>
+                                  {badgeText}
+                                </span>
+                              </div>
+
+                              <div style={{ marginTop: '8px' }}>
+                                <span className="rd-tx-station-name">{setup.stationName}</span>
+                                {compactNote && (
+                                  <span className="rd-tx-station-note">{compactNote}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            {!isBooking && setup.isEligible && (
+                              <div
+                                className="rd-tx-count-tray"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {seatOptions.map((count) => {
+                                  const maxBudgetForCard = unassignedCount + allocatedHere;
+                                  const isActiveCount = allocatedHere === count;
+                                  const disabledCount =
+                                    !isActiveCount && count > maxBudgetForCard;
+
+                                  return (
+                                    <button
+                                      key={count}
+                                      type="button"
+                                      data-testid={`alloc-${setup.stationId}-${count}p`}
+                                      className={`rd-tx-alloc-btn ${
+                                        isActiveCount ? 'is-active' : 'is-idle'
+                                      }`}
+                                      disabled={disabledCount || isSubmitting}
+                                      title={
+                                        disabledCount
+                                          ? `Only ${maxBudgetForCard} player slot(s) remaining`
+                                          : isActiveCount
+                                          ? `Clear ${setup.stationName}`
+                                          : `Assign ${count}P to ${setup.stationName}`
+                                      }
+                                      onClick={() =>
+                                        handleSetStationAllocation(setup.stationId, count)
+                                      }
+                                    >
+                                      {count}P
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Expandable Player Slot Assignment Strip (Splits / Partial Transfers only) */}
+          {showSlotReassignment && plan && (
+            <section className="rd-tx-panel-card" aria-label="Player slot assignment">
+              <div className="rd-tx-panel-head">
+                <span className="rd-tx-panel-label">Player Slots</span>
+                <span className="rd-tx-panel-hint">Tap slot to swap</span>
               </div>
 
-              {/* Transfer Form Controls */}
+              <div className="rd-tx-slot-rows">
+                {plan.destinations.map((dest) => (
+                  <div key={dest.stationId} className="rd-tx-slot-row">
+                    <span className="rd-tx-slot-station">
+                      {dest.stationName} ({dest.playerCount}P)
+                    </span>
+                    <div className="rd-tx-slot-pills">
+                      {sourceSlots.map((slot) => {
+                        const assignedHere = dest.playerSlots.includes(slot);
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            className={`rd-tx-slot-pill ${assignedHere ? 'is-assigned' : ''}`}
+                            onClick={() => handleAssignSlotToDestination(dest.stationId, slot)}
+                            disabled={assignedHere || isSubmitting}
+                            title={
+                              assignedHere
+                                ? `${slot} on ${dest.stationName}`
+                                : `Swap ${slot} to ${dest.stationName}`
+                            }
+                          >
+                            {slot}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                {plan.remainingPlayersOnSource > 0 && (
+                  <div className="rd-tx-slot-row">
+                    <span className="rd-tx-slot-station">
+                      Staying · {sourceStationName} ({plan.remainingPlayersOnSource}P)
+                    </span>
+                    <div className="rd-tx-slot-pills">
+                      {plan.remainingSourceSlots.map((slot) => (
+                        <span key={slot} className="rd-tx-slot-pill is-staying">
+                          {slot}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* 4. Concise Reason & Maintenance Switch */}
+          {!isBooking && (
+            <section className="rd-tx-panel-card" aria-label="Transfer Reason">
+              <div className="rd-tx-panel-head">
+                <span className="rd-tx-panel-label">Transfer Reason</span>
+              </div>
+
+              <div className="rd-tx-reason-pills">
+                {TRANSFER_REASONS.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`rd-tx-reason-chip ${reason === item ? 'is-active' : 'is-idle'}`}
+                    onClick={() => handleReasonChange(item)}
+                    disabled={isSubmitting}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+
               <div
-                style={{
-                  background: 'var(--bg-secondary)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: '12px',
-                  padding: '1.25rem',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '1rem',
-                }}
+                className={`rd-tx-oos-row ${
+                  plan && plan.remainingPlayersOnSource > 0 ? 'is-disabled' : ''
+                }`}
               >
                 <div>
-                  <label
-                    htmlFor="transfer-reason-select"
-                    style={{
-                      display: 'block',
-                      fontSize: '0.75rem',
-                      fontWeight: 800,
-                      color: 'var(--text-muted)',
-                      letterSpacing: '0.06em',
-                      marginBottom: '0.45rem',
-                    }}
-                  >
-                    REASON FOR TRANSFER
-                  </label>
-                  <select
-                    id="transfer-reason-select"
-                    className="select-input"
-                    value={reason}
-                    onChange={(e) => handleReasonChange(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '0.65rem 0.85rem',
-                      background: 'rgba(15, 23, 42, 0.8)',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: '8px',
-                      color: 'var(--text-primary)',
-                      fontSize: '0.88rem',
-                      fontWeight: 600,
-                    }}
-                  >
-                    {TRANSFER_REASONS.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Maintenance Checkbox */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: '0.65rem',
-                    background: markOutOfService ? 'rgba(239, 68, 68, 0.12)' : 'rgba(255, 255, 255, 0.03)',
-                    border: markOutOfService ? '1px solid rgba(239, 68, 68, 0.3)' : '1px solid var(--border-subtle)',
-                    borderRadius: '8px',
-                    padding: '0.75rem 0.85rem',
-                    transition: 'all 0.2s ease',
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    id="mark-source-oos"
-                    checked={markOutOfService}
-                    onChange={(e) => setMarkOutOfService(e.target.checked)}
-                    style={{
-                      marginTop: '0.15rem',
-                      width: '16px',
-                      height: '16px',
-                      accentColor: '#ef4444',
-                      cursor: 'pointer',
-                    }}
-                  />
-                  <label
-                    htmlFor="mark-source-oos"
-                    style={{ fontSize: '0.82rem', color: 'var(--text-primary)', cursor: 'pointer', lineHeight: 1.4 }}
-                  >
-                    <strong style={{ color: markOutOfService ? '#ef4444' : 'var(--text-primary)', display: 'block' }}>
-                      Mark {sourceStationName} Out of Service (Maintenance)
-                    </strong>
-                    <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                      Prevents any new bookings or sessions on {sourceStationName} until staff marks it available again.
+                  <span className="rd-tx-oos-label">Mark {sourceStationName} Out of Service</span>
+                  {plan && plan.remainingPlayersOnSource > 0 && (
+                    <span className="rd-tx-oos-hint">
+                      Disabled while {plan.remainingPlayersOnSource}P remain on setup.
                     </span>
-                  </label>
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => { setSelectedTarget(null); setError(null); }}
-                  disabled={isSubmitting}
-                  style={{ flex: '1 1 35%', minHeight: '44px' }}
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  className="btn btn-action-primary"
-                  onClick={handleConfirmTransfer}
-                  disabled={isSubmitting}
-                  style={{
-                    flex: '1 1 65%',
-                    minHeight: '44px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '0.45rem',
-                  }}
-                >
-                  {isSubmitting ? (
-                    <>
-                      <Loader2 size={16} className="spin" />
-                      <span>Transferring...</span>
-                    </>
-                  ) : (
-                    <>
-                      <ArrowRightLeft size={16} />
-                      <span>Confirm Transfer → {selectedTarget.stationName}</span>
-                    </>
                   )}
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={markOutOfService}
+                  aria-label={`Mark ${sourceStationName} out of service`}
+                  className={`rd-tx-switch ${markOutOfService ? 'is-on' : ''}`}
+                  disabled={Boolean(plan && plan.remainingPlayersOnSource > 0) || isSubmitting}
+                  onClick={() => setMarkOutOfService((prev) => !prev)}
+                >
+                  <span className="rd-tx-switch-thumb" />
                 </button>
               </div>
-            </div>
-          ) : (
-            /* VIEW B: 16 Setup Cards Grid */
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-              <div style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
-                Select an eligible target setup from all 16 physical stations below. Only setups with sufficient player capacity and zero schedule collision can be selected.
-              </div>
-
-              {/* Zone 1: 32" PS4 */}
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.6rem' }}>
-                  <Tv size={15} color="var(--accent-cyan)" />
-                  <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--text-muted)', letterSpacing: '0.06em' }}>
-                    32" PS4 CONSOLES (MAX 1 PLAYER)
-                  </span>
-                </div>
-                <div className="transfer-setup-grid">
-                  {groupedSetups.ps4_32.map((setup) => renderSetupCard(setup))}
-                </div>
-              </div>
-
-              {/* Zone 2: 50" PS5 */}
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.6rem' }}>
-                  <Gamepad2 size={15} color="#38bdf8" />
-                  <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--text-muted)', letterSpacing: '0.06em' }}>
-                    50" PS5 COUCH CONSOLES (MAX 2 PLAYERS)
-                  </span>
-                </div>
-                <div className="transfer-setup-grid">
-                  {groupedSetups.ps5_50.map((setup) => renderSetupCard(setup))}
-                </div>
-              </div>
-
-              {/* Zone 3: 65" PS5 */}
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.6rem' }}>
-                  <Gamepad2 size={15} color="#c084fc" />
-                  <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--text-muted)', letterSpacing: '0.06em' }}>
-                    65" PS5 SQUAD ARENA (MAX 4 PLAYERS)
-                  </span>
-                </div>
-                <div className="transfer-setup-grid">
-                  {groupedSetups.ps5_65.map((setup) => renderSetupCard(setup))}
-                </div>
-              </div>
-
-              {/* Zone 4: PC Arena */}
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.6rem' }}>
-                  <Monitor size={15} color="#fb923c" />
-                  <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--text-muted)', letterSpacing: '0.06em' }}>
-                    PC GAMING ARENA (MAX 1 PLAYER)
-                  </span>
-                </div>
-                <div className="transfer-setup-grid">
-                  {groupedSetups.pc.map((setup) => renderSetupCard(setup))}
-                </div>
-              </div>
-            </div>
+            </section>
           )}
         </div>
+
+        {/* Floating Glossy Black Bottom Dock */}
+        <footer className="rd-tx-dock-wrap">
+          <div className="rd-tx-dock-bar">
+            <button
+              type="button"
+              className="rd-tx-dock-cancel"
+              onClick={onClose}
+              disabled={isSubmitting}
+            >
+              Cancel
+            </button>
+
+            <button
+              type="button"
+              data-testid="confirm-transfer-submit-btn"
+              className="rd-tx-dock-primary"
+              disabled={isPrimaryDisabled}
+              onClick={() => handleSubmit(false)}
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 size={16} className="spin" />
+                  <span>Transferring...</span>
+                </>
+              ) : (
+                <>
+                  <span>{primaryCtaLabel}</span>
+                  <ChevronsRight size={17} />
+                </>
+              )}
+            </button>
+          </div>
+        </footer>
       </div>
     </div>,
-    document.body
+    document.body,
   );
-
-  function renderSetupCard(setup: SetupTransferOption) {
-    const badgeStyle = getStatusBadgeStyle(setup.status);
-    const isCurrent = setup.status === 'CURRENT' || setup.status === 'CURRENT_SETUP';
-    const isAvailable = setup.status === 'AVAILABLE';
-
-    return (
-      <div
-        key={setup.stationId}
-        className={`transfer-setup-card ${isAvailable ? 'is-available' : 'is-disabled'}`}
-        onClick={() => {
-          if (isAvailable) {
-            setSelectedTarget(setup);
-            setError(null);
-          }
-        }}
-        style={{
-          background: isAvailable
-            ? 'rgba(30, 41, 59, 0.75)'
-            : isCurrent
-            ? 'rgba(15, 23, 42, 0.55)'
-            : 'rgba(15, 23, 42, 0.4)',
-          border: isAvailable
-            ? '1px solid rgba(74, 222, 128, 0.4)'
-            : isCurrent
-            ? '1px solid rgba(255, 255, 255, 0.12)'
-            : '1px solid rgba(255, 255, 255, 0.08)',
-          borderRadius: '10px',
-          padding: '0.75rem 0.85rem',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'space-between',
-          cursor: isAvailable ? 'pointer' : 'not-allowed',
-          opacity: isAvailable ? 1 : isCurrent ? 0.8 : 0.65,
-          transition: 'all 0.15s ease',
-          minHeight: '130px',
-          boxShadow: isAvailable ? '0 2px 10px rgba(0,0,0,0.25)' : 'none',
-          boxSizing: 'border-box',
-          gap: '0.45rem',
-        }}
-      >
-        <div>
-          {/* 1. Card Top: Platform and Max Capacity */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.3rem',
-                fontSize: '0.7rem',
-                fontWeight: 700,
-                color: 'var(--text-muted)',
-              }}
-            >
-              {getPlatformIcon(setup.platform)}
-              {setup.platform}
-            </span>
-
-            <span
-              style={{
-                fontSize: '0.66rem',
-                fontWeight: 800,
-                color: 'var(--text-secondary)',
-                background: 'rgba(255, 255, 255, 0.08)',
-                borderRadius: '4px',
-                padding: '0.12rem 0.4rem',
-              }}
-            >
-              Max {setup.maxPlayers}P
-            </span>
-          </div>
-
-          {/* 2. Setup Name */}
-          <div
-            style={{
-              fontSize: '0.95rem',
-              fontWeight: 800,
-              color: isAvailable ? '#fff' : isCurrent ? 'var(--text-muted)' : 'var(--text-secondary)',
-              lineHeight: 1.25,
-            }}
-          >
-            {setup.stationName}
-          </div>
-        </div>
-
-        {/* 3. Status Badge & Action Indicator */}
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <span
-              style={{
-                fontSize: '0.72rem',
-                fontWeight: 800,
-                letterSpacing: '0.04em',
-                padding: '0.22rem 0.55rem',
-                borderRadius: '4px',
-                background: badgeStyle.bg,
-                color: badgeStyle.color,
-                border: badgeStyle.border,
-                display: 'inline-block',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {setup.statusLabel}
-            </span>
-
-            {isAvailable && (
-              <span
-                style={{
-                  fontSize: '0.75rem',
-                  fontWeight: 800,
-                  color: '#4ade80',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.15rem',
-                }}
-              >
-                Transfer <ChevronRight size={13} />
-              </span>
-            )}
-          </div>
-
-          {/* 4. Structured Timing Information */}
-          {setup.timingInfo && (
-            <div
-              style={{
-                fontSize: '0.78rem',
-                fontWeight: 700,
-                color: isAvailable ? '#38bdf8' : 'var(--text-secondary)',
-                marginTop: '0.4rem',
-                lineHeight: 1.35,
-                wordBreak: 'normal',
-                overflowWrap: 'break-word',
-              }}
-            >
-              {setup.timingInfo}
-            </div>
-          )}
-
-          {/* 5. Additional helper reason if distinct from timingInfo */}
-          {setup.reason && setup.reason !== setup.timingInfo && (
-            <div
-              style={{
-                fontSize: '0.72rem',
-                color: 'var(--text-muted)',
-                marginTop: '0.2rem',
-                lineHeight: 1.3,
-                wordBreak: 'normal',
-                overflowWrap: 'break-word',
-              }}
-            >
-              {setup.reason}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
 }

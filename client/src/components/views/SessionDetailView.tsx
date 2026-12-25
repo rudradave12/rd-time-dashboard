@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   X,
   Pause,
   Play,
+  AlarmClockPlus,
   Clock,
   Users,
-  Pencil,
+  PencilLine,
   ArrowRightLeft,
   Utensils,
   Square,
@@ -23,7 +25,6 @@ import {
 import {
   BookingRecord,
   GameSession,
-  SessionBill,
   getPublicSetupName,
   SOCKET_EVENTS,
 } from '@rd-dashboard/shared';
@@ -37,6 +38,7 @@ import { getSocket } from '../../services/socket.ts';
 import { getSessionTiming } from '../../utils/sessionTiming.ts';
 import {
   RD_PHYSICAL_SETUPS,
+  partitionSessionOrders,
   resolveSetupOrSessionDetail,
 } from '../../utils/sessionDetailModel.ts';
 import {
@@ -48,10 +50,18 @@ import {
 import { PrecisionSessionDial } from '../session/PrecisionSessionDial.tsx';
 import { ExtendModal } from '../session/ExtendModal.tsx';
 import { PlayerChangeModal } from '../session/PlayerChangeModal.tsx';
-import { EndConfirmModal } from '../session/EndConfirmModal.tsx';
+import { EndConfirmModal, type FinalizedBillOutcome } from '../session/EndConfirmModal.tsx';
 import { EditStartTimeModal } from '../session/EditStartTimeModal.tsx';
 import { TransferModal } from '../session/TransferModal.tsx';
-import { SessionBillReceiptModal } from '../session/SessionBillReceiptModal.tsx';
+import { SessionCompletionToast } from '../session/SessionCompletionToast.tsx';
+import {
+  buildSessionCompletionToast,
+  type SessionCompletionToastPayload,
+} from '../../utils/sessionCompletionToast.ts';
+import {
+  getSegmentTimingSnapshot,
+  getSessionPlayerSlots,
+} from '../../utils/transferSplitEngine.ts';
 
 export interface SessionDetailViewProps {
   /** Accepts either a live GameSession ID OR any physical setup stationId (e.g. "32-ps4-a") */
@@ -60,6 +70,7 @@ export interface SessionDetailViewProps {
   onOpenFoodItems?: (session: GameSession) => void;
   onStartSessionForStation?: (stationId: string) => void;
   onBookStation?: (stationId: string) => void;
+  onSessionBillFinalized?: (outcome: FinalizedBillOutcome) => void;
   /** Optional overrides for workspace preview mode */
   previewSession?: GameSession | null;
   previewSessions?: GameSession[];
@@ -79,6 +90,7 @@ export function SessionDetailView({
   onOpenFoodItems,
   onStartSessionForStation,
   onBookStation,
+  onSessionBillFinalized,
   previewSession,
   previewSessions,
   previewNow,
@@ -100,10 +112,18 @@ export function SessionDetailView({
   const [isEndConfirmOpen, setIsEndConfirmOpen] = useState(false);
   const [isEditStartOpen, setIsEditStartOpen] = useState(false);
   const [isTransferOpen, setIsTransferOpen] = useState(false);
-  const [finalizedBillOutcome, setFinalizedBillOutcome] = useState<{
-    bill: SessionBill;
-    errorMessage?: string | null;
-  } | null>(null);
+  const [completionToast, setCompletionToast] = useState<SessionCompletionToastPayload | null>(null);
+  const [navTrailingSlot, setNavTrailingSlot] = useState<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const syncSlot = () => {
+      const el = document.getElementById('rd-mobile-nav-trailing-slot');
+      setNavTrailingSlot((prev) => (prev === el ? prev : el));
+    };
+    syncSlot();
+    const raf = window.requestAnimationFrame(syncSlot);
+    return () => window.cancelAnimationFrame(raf);
+  }, [sessionId]);
 
   const loadBookings = useCallback(async () => {
     if (isPreview) return;
@@ -401,17 +421,9 @@ export function SessionDetailView({
           </div>
         </div>
 
-        <SessionBillReceiptModal
-          bill={finalizedBillOutcome?.bill ?? null}
-          mode="POST_CLOSE"
-          initialNotice={finalizedBillOutcome?.errorMessage ?? null}
-          onClose={() => {
-            setFinalizedBillOutcome(null);
-            onBack();
-          }}
-          onBillUpdated={(updated) =>
-            setFinalizedBillOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
-          }
+        <SessionCompletionToast
+          toast={completionToast}
+          onDismiss={() => setCompletionToast(null)}
         />
       </div>
     );
@@ -452,6 +464,12 @@ export function SessionDetailView({
     : session.actualStartTime || session.startTime;
   const endIso = session.currentEndTime || session.endTime;
   const foodCount = resolved.billing.foodItemCount;
+  const segmentTiming = getSegmentTimingSnapshot(session, now);
+  const playerSlots = getSessionPlayerSlots(session);
+  const latestTransfer =
+    Array.isArray(session.transfers) && session.transfers.length > 0
+      ? session.transfers[session.transfers.length - 1]
+      : null;
 
   return (
     <div
@@ -541,45 +559,50 @@ export function SessionDetailView({
             </div>
           </div>
 
-          {/* Signature 3-Circle Frosted Control Triad (strictly wired to real supported actions!) */}
-          <div className="rd-sd-triad-controls" aria-label="Primary session actions">
+          {/* Compact 6-Action Icon Rail (Balanced 3×2 Frosted Controls) */}
+          <div className="rd-sd-action-rail" role="toolbar" aria-label="Session controls">
             <button
               type="button"
-              className="rd-sd-triad-btn"
+              className="rd-sd-triad-btn rd-sd-rail-btn"
               disabled={isOpenTimer}
               onClick={() => {
                 if (isPreview && onPreviewAction) {
                   onPreviewAction('extend', session);
-                  setPreviewNotice('Extend duration modal ready in live counter mode.');
                 } else {
                   setIsExtendOpen(true);
                 }
               }}
               aria-label={isOpenTimer ? 'Open timer cannot be extended' : 'Extend session time'}
-              title={isOpenTimer ? 'Open mode runs until ended' : 'Extend Time'}
+              title={
+                isOpenTimer
+                  ? 'Open mode runs until ended'
+                  : upcomingBooking
+                    ? 'Upcoming booking queued'
+                    : 'Extend Time (5m – 3h)'
+              }
             >
-              <Clock size={19} />
+              <AlarmClockPlus size={18} />
               <span>Extend</span>
             </button>
 
             <button
               type="button"
-              className="rd-sd-triad-btn is-hero"
+              className="rd-sd-triad-btn rd-sd-rail-btn is-hero"
               disabled={isActionLoading}
               onClick={handleTogglePause}
               aria-label={session.status === 'paused' ? 'Resume session timer' : 'Pause session timer'}
             >
               {session.status === 'paused' ? (
-                <Play size={22} strokeWidth={2.5} />
+                <Play size={20} strokeWidth={2.5} />
               ) : (
-                <Pause size={22} strokeWidth={2.5} />
+                <Pause size={20} strokeWidth={2.5} />
               )}
               <span>{session.status === 'paused' ? 'Resume' : 'Pause'}</span>
             </button>
 
             <button
               type="button"
-              className="rd-sd-triad-btn"
+              className="rd-sd-triad-btn rd-sd-rail-btn"
               onClick={() => {
                 if (onOpenFoodItems) {
                   onOpenFoodItems(session);
@@ -589,9 +612,67 @@ export function SessionDetailView({
                 }
               }}
               aria-label="Manage food orders and session bill"
+              title="Food Orders & Bill"
             >
-              <Utensils size={19} />
-              <span>Food{foodCount > 0 ? ` (${foodCount})` : ''}</span>
+              <Utensils size={18} />
+              <span>Food</span>
+              {foodCount > 0 && (
+                <span className="rd-sd-rail-badge tabular-nums" aria-hidden="true">
+                  {foodCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="rd-sd-triad-btn rd-sd-rail-btn"
+              onClick={() => {
+                if (isPreview && onPreviewAction) {
+                  onPreviewAction('players', session);
+                  setPreviewNotice('Player count editor opened.');
+                } else {
+                  setIsPlayerChangeOpen(true);
+                }
+              }}
+              aria-label={`Change players (currently ${session.playerCount})`}
+              title={`Change Players (${session.playerCount}P)`}
+            >
+              <Users size={18} />
+              <span>Players</span>
+            </button>
+
+            <button
+              type="button"
+              className="rd-sd-triad-btn rd-sd-rail-btn"
+              onClick={() => {
+                if (isPreview && onPreviewAction) {
+                  onPreviewAction('transfer', session);
+                } else {
+                  setIsTransferOpen(true);
+                }
+              }}
+              aria-label="Transfer setup to another station"
+              title="Transfer Setup"
+            >
+              <ArrowRightLeft size={18} />
+              <span>Transfer</span>
+            </button>
+
+            <button
+              type="button"
+              className="rd-sd-triad-btn rd-sd-rail-btn"
+              onClick={() => {
+                if (isPreview && onPreviewAction) {
+                  onPreviewAction('edit-time', session);
+                } else {
+                  setIsEditStartOpen(true);
+                }
+              }}
+              aria-label="Edit start time"
+              title="Edit Start Time"
+            >
+              <PencilLine size={18} />
+              <span>Edit Time</span>
             </button>
           </div>
         </section>
@@ -648,6 +729,9 @@ export function SessionDetailView({
                 </dt>
                 <dd className="tabular-nums">
                   {session.playerCount} {session.playerCount === 1 ? 'Player' : 'Players'}
+                  {Array.isArray(session.assignedPlayerSlots) && session.assignedPlayerSlots.length > 0
+                    ? ` (${playerSlots.join(', ')})`
+                    : ''}
                 </dd>
               </div>
               <div>
@@ -668,6 +752,22 @@ export function SessionDetailView({
                 <dt>Elapsed</dt>
                 <dd className="tabular-nums">{elapsedStr}</dd>
               </div>
+              {segmentTiming.hasPriorTransferSegment && (
+                <div>
+                  <dt>
+                    <ArrowRightLeft size={13} aria-hidden="true" /> Setup Segment
+                  </dt>
+                  <dd className="tabular-nums">
+                    {formatHHMMSS(segmentTiming.segmentElapsedSeconds)} on {resolved.stationDisplayName}
+                  </dd>
+                </div>
+              )}
+              {latestTransfer && (
+                <div>
+                  <dt>Transferred From</dt>
+                  <dd>{latestTransfer.fromStationName}</dd>
+                </div>
+              )}
               <div>
                 <dt>{timing.isOverdue ? 'Overdue' : 'Remaining'}</dt>
                 <dd className={`tabular-nums ${timing.isOverdue ? 'rd-sd-val-danger' : ''}`}>
@@ -680,6 +780,18 @@ export function SessionDetailView({
                     <Phone size={13} aria-hidden="true" /> Phone
                   </dt>
                   <dd className="tabular-nums">{session.customerPhone}</dd>
+                </div>
+              )}
+              {session.memberCode && (
+                <div>
+                  <dt>
+                    <User size={13} aria-hidden="true" /> Digital Wallet
+                  </dt>
+                  <dd>
+                    <span className="rd-record-member-badge" data-testid="session-detail-member-code">
+                      {session.memberCode}
+                    </span>
+                  </dd>
                 </div>
               )}
               <div>
@@ -734,135 +846,114 @@ export function SessionDetailView({
               </button>
             </div>
 
-            {Array.isArray(session.foodOrders) && session.foodOrders.length > 0 && (
-              <ul className="rd-sd-food-list">
-                {session.foodOrders.map((item) => (
-                  <li key={item.id}>
-                    <span>{item.foodName}</span>
-                    <strong className="tabular-nums">×{item.quantity}</strong>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+            {(() => {
+              const { preOrders, foodOrders } = partitionSessionOrders(session);
+              if (preOrders.length === 0 && foodOrders.length === 0) return null;
 
-          {/* Supported Operational Controls Deck */}
-          <section className="rd-sd-glass-card">
-            <div className="rd-sd-card-head">
-              <h2>Station Controls</h2>
-              <span>Supported actions</span>
-            </div>
+              const renderOrderGroup = (
+                title: string,
+                rows: readonly (typeof preOrders)[number][],
+                testId: string,
+              ) => {
+                if (rows.length === 0) return null;
+                return (
+                  <div className="rd-sd-order-group" data-testid={testId}>
+                    <div className="rd-sd-order-group-head">
+                      <h3>{title}</h3>
+                      <span className="tabular-nums">{rows.length}</span>
+                    </div>
+                    <ul className="rd-sd-food-list">
+                      {rows.map((row) => {
+                        const statusText =
+                          row.paymentStatus === 'PAID'
+                            ? 'PAID'
+                            : row.paymentStatus === 'PARTIALLY_PAID'
+                              ? 'PARTIALLY PAID'
+                              : 'UNPAID';
+                        const statusClass =
+                          row.paymentStatus === 'PAID'
+                            ? 'is-paid'
+                            : row.paymentStatus === 'PARTIALLY_PAID'
+                              ? 'is-partial'
+                              : 'is-unpaid';
+                        const timeLabel = row.createdAt ? formatClockTime12(row.createdAt) : null;
+                        return (
+                          <li key={row.id} className="rd-sd-order-row">
+                            <div className="rd-sd-order-main">
+                              <div className="rd-sd-order-title-row">
+                                <span>{row.foodName}</span>
+                                <span className="rd-sd-order-qty tabular-nums">×{row.quantity}</span>
+                                <span className="rd-sd-order-source">{row.sourceTag}</span>
+                              </div>
+                              <div className="rd-sd-order-meta">
+                                {timeLabel && <span className="tabular-nums">{timeLabel}</span>}
+                                <span className={`rd-sd-order-pay ${statusClass}`}>{statusText}</span>
+                                {row.amountDueInr !== null && row.paymentStatus !== 'PAID' && (
+                                  <span className="tabular-nums">Due ₹{row.amountDueInr}</span>
+                                )}
+                              </div>
+                            </div>
+                            <strong className="tabular-nums rd-sd-order-amt">
+                              {row.amountInr !== null ? formatInr(row.amountInr) : '—'}
+                            </strong>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                );
+              };
 
-            <div className="rd-sd-controls-grid">
-              <button
-                type="button"
-                className="rd-sd-control-tile"
-                disabled={isOpenTimer}
-                onClick={() => {
-                  if (isPreview && onPreviewAction) {
-                    onPreviewAction('extend', session);
-                    setPreviewNotice('Extend duration modal ready in live counter mode.');
-                  } else {
-                    setIsExtendOpen(true);
-                  }
-                }}
-              >
-                <Clock size={17} />
-                <span>
-                  <strong>
-                    {isOpenTimer
-                      ? 'Open Mode'
-                      : upcomingBooking
-                        ? 'Extend Blocked'
-                        : 'Extend Session'}
-                  </strong>
-                  <small>
-                    {isOpenTimer
-                      ? 'No fixed end'
-                      : upcomingBooking
-                        ? 'Booking queued'
-                        : 'Add 15 / 30 / 60m'}
-                  </small>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="rd-sd-control-tile"
-                onClick={() => {
-                  if (isPreview && onPreviewAction) {
-                    onPreviewAction('players', session);
-                    setPreviewNotice('Player count editor opened.');
-                  } else {
-                    setIsPlayerChangeOpen(true);
-                  }
-                }}
-              >
-                <Users size={17} />
-                <span>
-                  <strong>Change Players</strong>
-                  <small>Currently {session.playerCount}P</small>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="rd-sd-control-tile"
-                onClick={() => {
-                  if (isPreview && onPreviewAction) {
-                    onPreviewAction('transfer', session);
-                    setPreviewNotice('Setup transfer sheet ready in live counter mode.');
-                  } else {
-                    setIsTransferOpen(true);
-                  }
-                }}
-              >
-                <ArrowRightLeft size={17} />
-                <span>
-                  <strong>Transfer Setup</strong>
-                  <small>Move to free station</small>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="rd-sd-control-tile"
-                onClick={() => {
-                  if (isPreview && onPreviewAction) {
-                    onPreviewAction('edit-time', session);
-                    setPreviewNotice('Start time editor ready in live counter mode.');
-                  } else {
-                    setIsEditStartOpen(true);
-                  }
-                }}
-              >
-                <Pencil size={17} />
-                <span>
-                  <strong>Edit Start Time</strong>
-                  <small>Adjust clock anchor</small>
-                </span>
-              </button>
-            </div>
-
-            {/* Clearly Distinguished Destructive Action with Confirmation */}
-            <button
-              type="button"
-              className="btn btn-action-danger rd-sd-end-btn"
-              onClick={() => {
-                if (isPreview && onPreviewAction) {
-                  onPreviewAction('end', session);
-                  setPreviewNotice('End session confirmation triggered.');
-                } else {
-                  setIsEndConfirmOpen(true);
-                }
-              }}
-            >
-              <Square size={15} />
-              <span>End Session &amp; Finalize Bill</span>
-            </button>
+              return (
+                <div className="rd-sd-order-sections" data-testid="session-detail-order-sections">
+                  {renderOrderGroup('Pre-orders', preOrders, 'session-detail-preorders')}
+                  {renderOrderGroup('Food Orders', foodOrders, 'session-detail-foodorders')}
+                </div>
+              );
+            })()}
           </section>
         </div>
       </div>
+
+      {/* Detached Red Circular End Session Button (Mobile: beside bottom nav pill) */}
+      {navTrailingSlot &&
+        createPortal(
+          <button
+            type="button"
+            className="rd-sd-end-nav-fab"
+            onClick={() => {
+              if (isPreview && onPreviewAction) {
+                onPreviewAction('end', session);
+              } else {
+                setIsEndConfirmOpen(true);
+              }
+            }}
+            aria-label="End Session"
+            title="End Session & Finalize Bill"
+            data-testid="session-detail-end-fab-mobile"
+          >
+            <Square size={18} fill="currentColor" strokeWidth={2.2} />
+          </button>,
+          navTrailingSlot,
+        )}
+
+      {/* Detached Red Circular End Session Button (Desktop: floating bottom-right) */}
+      <button
+        type="button"
+        className="rd-sd-end-desktop-fab"
+        onClick={() => {
+          if (isPreview && onPreviewAction) {
+            onPreviewAction('end', session);
+          } else {
+            setIsEndConfirmOpen(true);
+          }
+        }}
+        aria-label="End Session"
+        title="End Session & Finalize Bill"
+        data-testid="session-detail-end-fab-desktop"
+      >
+        <Square size={20} fill="currentColor" strokeWidth={2.2} />
+      </button>
 
       {/* Production Action Modals (Preserving 100% of existing business logic) */}
       {!isPreview && (
@@ -898,7 +989,20 @@ export function SessionDetailView({
                 live.refreshSessions();
                 setIsEndConfirmOpen(false);
               }}
-              onFinalizedBill={(outcome) => setFinalizedBillOutcome(outcome)}
+              onFinalizedBill={(outcome) => {
+                if (onSessionBillFinalized) {
+                  onSessionBillFinalized(outcome);
+                  return;
+                }
+                setCompletionToast(
+                  buildSessionCompletionToast({
+                    bill: outcome.bill,
+                    printStatus: outcome.printStatus,
+                    errorMessage: outcome.errorMessage,
+                  }),
+                );
+                onBack();
+              }}
               onOpenFoodItems={onOpenFoodItems}
             />
           )}
@@ -917,6 +1021,12 @@ export function SessionDetailView({
           {isEditStartOpen && (
             <EditStartTimeModal
               session={session}
+              previewNow={now}
+              upcomingBookings={
+                isPreview
+                  ? (previewBookings ?? (previewUpcomingBooking ? [previewUpcomingBooking] : []))
+                  : upcomingBookings
+              }
               onClose={() => setIsEditStartOpen(false)}
               onSuccess={() => {
                 live.refreshSessions();
@@ -925,17 +1035,9 @@ export function SessionDetailView({
             />
           )}
 
-          <SessionBillReceiptModal
-            bill={finalizedBillOutcome?.bill ?? null}
-            mode="POST_CLOSE"
-            initialNotice={finalizedBillOutcome?.errorMessage ?? null}
-            onClose={() => {
-              setFinalizedBillOutcome(null);
-              onBack();
-            }}
-            onBillUpdated={(updated) =>
-              setFinalizedBillOutcome((prev) => (prev ? { ...prev, bill: updated } : null))
-            }
+          <SessionCompletionToast
+            toast={completionToast}
+            onDismiss={() => setCompletionToast(null)}
           />
         </>
       )}

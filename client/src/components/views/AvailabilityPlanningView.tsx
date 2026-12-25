@@ -15,6 +15,13 @@ export const AvailabilityPlanningView: React.FC<AvailabilityPlanningViewProps> =
   onSelectSetupForBooking,
 }) => {
   const handleNavigate = (view: string, prefill?: any) => {
+    if (
+      (view === 'new-session' || view === 'session-detail' || view === 'booking-detail') &&
+      onNavigate
+    ) {
+      onNavigate(view, prefill);
+      return;
+    }
     if (prefill?.selectedSetups && onNavigate) {
       onNavigate(view, prefill);
       return;

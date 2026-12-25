@@ -5750,14 +5750,14 @@
 }
 
 .rd-pos-v3-pay-summary-hero {
-  background: linear-gradient(145deg, #0B0B0D 0%, #151515 55%, #201F24 100%);
-  border: 1px solid rgba(255, 170, 101, 0.3);
-  border-radius: 18px;
-  padding: 0.88rem 1.05rem;
+  background: #17161C;
+  border: 1px solid #2E2D35;
+  border-radius: 16px;
+  padding: 0.95rem 1.1rem;
   color: #FFFFFF;
   display: flex;
   flex-direction: column;
-  gap: 0.58rem;
+  gap: 0.5rem;
 }
 
 .rd-pos-v3-pay-hero-top {
@@ -5822,9 +5822,11 @@
 .rd-pos-v3-pay-setup-line {
   display: inline-flex;
   align-items: center;
-  gap: 0.42rem;
-  font-size: 0.76rem;
+  gap: 0.45rem;
+  font-size: 0.78rem;
   font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
   color: #FFD5B6;
   padding-top: 0.55rem;
   border-top: 1px dashed rgba(255, 170, 101, 0.24);
@@ -6692,52 +6694,9 @@
     font-size: 1rem;
   }
 
-  /* Ensure FoodProductCard inside narrow mobile right pane stacks cleanly with zero overflow */
-  .rd-pos-v3-food-grid .rd-food-card {
-    flex-direction: column;
-    gap: 0.65rem;
-    padding: 0.72rem;
-  }
-
-  .rd-pos-v3-food-grid .rd-food-card-media {
-    width: 100%;
-    height: 112px;
-  }
-
-  .rd-pos-v3-food-grid .rd-food-card-footer {
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-
-  .rd-pos-v3-footer {
-    padding: 0.55rem 0.72rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
-  }
-
-  .rd-pos-v3-footer-inner {
-    gap: 0.55rem;
-  }
-
-  .rd-pos-v3-footer-subtotals {
-    font-size: 0.66rem;
-  }
-
-  .rd-pos-v3-footer-chip {
-    font-size: 0.66rem;
-    padding: 0.16rem 0.44rem;
-  }
-
-  .rd-pos-v3-footer-total-val {
-    font-size: 1.2rem;
-  }
-
-  .rd-pos-v3-next-btn {
-    min-height: 44px;
-    padding: 0.52rem 0.88rem;
-    font-size: 0.78rem;
-  }
-
-  .rd-pos-pay-mode-grid {
-    grid-template-columns: minmax(0, 1fr);
+  /* Keep compact horizontal layout on POS food cards with zero blank vertical space */
+  .rd-pos-v3-food-grid .rd-food-card.is-compact-horizontal {
+    flex-direction: row !important;
   }
 
   .rd-pos-pay-breakdown-grid {
@@ -6813,6 +6772,3841 @@
   }
 }
 
+/* ==========================================================================
+   V4 FULL-VIEWPORT FIXED BLACK POS THEME (#0B0B0D)
+   Applied ONLY on focused POS routes via MainLayout (.is-pos-dark-shell)
+   Unrelated Dashboard / Sessions / Bookings / History / Analytics / Settings untouched
+   ========================================================================== */
 
+html.rd-pos-dark-html,
+body.rd-pos-dark-body {
+  background: #0B0B0D !important;
+  background-image: none !important;
+  color: #FFFFFF;
+}
 
+.layout-root.is-pos-dark-shell {
+  position: relative;
+  min-height: 100dvh;
+  background: #0B0B0D !important;
+  background-image: none !important;
+  color: #FFFFFF;
+}
 
+.layout-root.is-pos-dark-shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: #0B0B0D;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.layout-root.is-pos-dark-shell .layout-main,
+.layout-root.is-pos-dark-shell .content-container {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+/* Dark-Integrated Shared RD TopBar ONLY on POS routes */
+.layout-root.is-pos-dark-shell .topbar {
+  background: rgba(11, 11, 13, 0.94) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: none !important;
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .topbar-page-title,
+.layout-root.is-pos-dark-shell .topbar-brand-name,
+.layout-root.is-pos-dark-shell .topbar-profile-text strong {
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .topbar-date,
+.layout-root.is-pos-dark-shell .topbar-brand-sub,
+.layout-root.is-pos-dark-shell .topbar-profile-text span {
+  color: rgba(255, 213, 182, 0.72) !important;
+}
+
+.layout-root.is-pos-dark-shell .topbar-profile {
+  background: #18181D !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+/* Dark-Integrated Desktop Sidebar ONLY on POS routes */
+.layout-root.is-pos-dark-shell .sidebar {
+  background: #111114 !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+.layout-root.is-pos-dark-shell .sidebar .brand-title {
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .sidebar .brand-subtitle,
+.layout-root.is-pos-dark-shell .sidebar-nav-section-title {
+  color: rgba(255, 213, 182, 0.56) !important;
+}
+
+.layout-root.is-pos-dark-shell .sidebar-nav-item {
+  color: rgba(255, 246, 238, 0.82) !important;
+}
+
+.layout-root.is-pos-dark-shell .sidebar-nav-item:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .sidebar-nav-item.active {
+  background: linear-gradient(135deg, #F16B36 0%, #D95522 100%) !important;
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .sidebar-status-box {
+  background: #18181D !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Dark-Integrated Bottom Mobile Pill ONLY on POS Home / History / Collection */
+.layout-root.is-pos-dark-shell .mobile-nav-pill {
+  background: rgba(21, 21, 24, 0.96) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 18px 38px -12px rgba(0, 0, 0, 0.85) !important;
+}
+
+.layout-root.is-pos-dark-shell .mobile-nav-btn {
+  color: rgba(255, 246, 238, 0.68) !important;
+}
+
+.layout-root.is-pos-dark-shell .mobile-nav-btn.active {
+  background: rgba(241, 107, 54, 0.2) !important;
+  color: #FFAA65 !important;
+}
+
+/* Dark Adaptation for POS Home & Today's Bills on #0B0B0D */
+.layout-root.is-pos-dark-shell .rd-pos-home-quick-card {
+  background: #151519;
+  border-color: rgba(255, 170, 101, 0.26);
+  box-shadow: 0 14px 32px -20px rgba(0, 0, 0, 0.85);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-home-quick-card:hover {
+  background: #1C1B22;
+  border-color: #F16B36;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-home-quick-copy strong {
+  color: #FFFFFF;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-home-quick-copy span {
+  color: rgba(255, 213, 182, 0.74);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-home-quick-arrow {
+  color: #FFAA65;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-todays-title-group h2 {
+  color: #FFFFFF;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-todays-date {
+  color: rgba(255, 213, 182, 0.68);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-todays-ico {
+  background: #201F24;
+  border: 1px solid rgba(255, 170, 101, 0.28);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-todays-count-pill {
+  background: #201F24;
+  border: 1px solid rgba(255, 170, 101, 0.3);
+  color: #FFAA65;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-todays-empty {
+  background: #151519;
+  border-color: rgba(255, 170, 101, 0.28);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-todays-empty strong {
+  color: #FFFFFF;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-todays-empty span {
+  color: rgba(255, 246, 238, 0.72);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-todays-empty-ico {
+  background: rgba(241, 107, 54, 0.16);
+  color: #FFAA65;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-card {
+  background: #151519;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 18px 36px -24px rgba(0, 0, 0, 0.9);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-card-customer {
+  color: #FFFFFF;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-card-line {
+  color: rgba(255, 246, 238, 0.78);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-card-total-box {
+  background: #201F24;
+  border-color: rgba(255, 170, 101, 0.28);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-card-total-lbl,
+.layout-root.is-pos-dark-shell .rd-pos-bill-card-split-note {
+  color: rgba(255, 213, 182, 0.72);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-card-total-val {
+  color: #FFFFFF;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-card-actions {
+  background: #111115;
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-action-view {
+  background: #201F24;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-action-view:hover {
+  background: #2A2932;
+  border-color: rgba(255, 170, 101, 0.48);
+  color: #FFD5B6;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-action-print {
+  background: rgba(241, 107, 54, 0.16);
+  border-color: rgba(241, 107, 54, 0.56);
+  color: #FFAA65;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-bill-action-print:hover:not(:disabled) {
+  background: #F16B36;
+  color: #FFFFFF;
+}
+
+/* Dark POS New Sale Topbar on #0B0B0D */
+.layout-root.is-pos-dark-shell .rd-pos-newsale-topbar {
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 14px 32px -24px rgba(0, 0, 0, 0.85);
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-newsale-title-group h1 {
+  color: #FFFFFF;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-newsale-back-btn {
+  background: #201F24;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-newsale-back-btn:hover {
+  border-color: #F16B36;
+  color: #FFAA65;
+}
+
+.layout-root.is-pos-dark-shell .rd-pos-newsale-clear-btn {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.36);
+  color: #FCA5A5;
+}
+
+/* Dark Header Bar for POS All Bills & POS Financials */
+.layout-root.is-pos-dark-shell .pos-header-bar {
+  background: linear-gradient(135deg, #171413 0%, #27150D 56%, #141418 100%) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(255, 170, 101, 0.34) !important;
+  border-radius: 22px !important;
+  padding: 1.05rem 1.2rem;
+  box-shadow:
+    0 20px 42px -18px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 170, 101, 0.16) !important;
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-header-bar .pos-title {
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-header-bar .pos-subtitle {
+  color: rgba(255, 232, 214, 0.84) !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-kicker {
+  color: #FFAA65 !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-header-bar .btn-secondary {
+  background: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  color: #161312;
+  box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.55);
+}
+
+.layout-root.is-pos-dark-shell .pos-header-bar .btn-secondary:hover {
+  background: #FFF3EA;
+  border-color: #FFAA65;
+  color: #161312;
+}
+
+.layout-root.is-pos-dark-shell .pos-header-bar .btn-primary {
+  background: linear-gradient(135deg, #F16B36 0%, #EA580C 100%);
+  border: 1px solid rgba(255, 170, 101, 0.5);
+  color: #FFFFFF;
+  box-shadow: 0 10px 22px -10px rgba(241, 107, 54, 0.7);
+}
+
+.layout-root.is-pos-dark-shell .pos-header-bar .topbar-status-pill {
+  background: rgba(20, 20, 24, 0.92) !important;
+  border: 1px solid rgba(255, 170, 101, 0.34) !important;
+  color: #FFEAD9 !important;
+}
+
+/* ==========================================================================
+   DEDICATED TODAY'S COLLECTION PAGE (/pos/collection) — DARK POS DESIGN
+   ========================================================================== */
+
+.rd-pos-collection-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding-bottom: 2.5rem;
+  color: #FFFFFF;
+}
+
+.rd-pos-collection-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  padding: 0.9rem 1.05rem;
+  border-radius: 22px;
+  background: #151519;
+  border: 1px solid rgba(255, 170, 101, 0.22);
+}
+
+.rd-pos-collection-page-head-left {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rd-pos-collection-page-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.rd-pos-collection-page-title {
+  margin: 0;
+  font-family: var(--rd-font-display, inherit);
+  font-size: clamp(1.25rem, 2.8vw, 1.65rem);
+  font-weight: 900;
+  color: #FFFFFF;
+  line-height: 1.15;
+}
+
+.rd-pos-collection-page-date {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(255, 213, 182, 0.74);
+}
+
+/* A. Financial Overview Hero */
+.rd-pos-col-hero {
+  background: linear-gradient(145deg, #16161B 0%, #201E25 56%, #291B15 100%);
+  border: 1px solid rgba(241, 107, 54, 0.36);
+  border-radius: 26px;
+  padding: 1.35rem 1.45rem;
+  box-shadow: 0 24px 48px -28px rgba(0, 0, 0, 0.9);
+}
+
+.rd-pos-col-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.15rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-col-hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.rd-pos-col-kicker {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #FFAA65;
+}
+
+.rd-pos-col-hero-amount {
+  font-family: var(--rd-font-display, inherit);
+  font-size: clamp(2.1rem, 5vw, 2.95rem);
+  font-weight: 900;
+  line-height: 1;
+  color: #FFFFFF;
+}
+
+.rd-pos-col-hero-pills {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.25rem;
+}
+
+.rd-pos-col-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34rem;
+  padding: 0.28rem 0.68rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #FFF6EE;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.rd-pos-col-pill.is-settled {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.34);
+  color: #86EFAC;
+}
+
+.rd-pos-col-pill.is-warn {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: #FCD34D;
+}
+
+.rd-pos-col-hero-received-box {
+  min-width: 210px;
+  padding: 0.95rem 1.15rem;
+  border-radius: 20px;
+  background: rgba(11, 11, 13, 0.72);
+  border: 1px solid rgba(255, 170, 101, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.rd-pos-col-received-lbl {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: rgba(255, 213, 182, 0.78);
+}
+
+.rd-pos-col-received-val {
+  font-family: var(--rd-font-display, inherit);
+  font-size: 1.75rem;
+  font-weight: 900;
+  color: #4ADE80;
+  line-height: 1.1;
+}
+
+.rd-pos-col-settled-note {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: rgba(134, 239, 172, 0.85);
+}
+
+.rd-pos-col-outstanding-note {
+  font-size: 0.75rem;
+  font-weight: 800;
+  color: #FCA5A5;
+}
+
+/* B. Payment Method Breakdown (3 Distinct Cards) */
+.rd-pos-col-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.rd-pos-col-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-col-section-head h2 {
+  margin: 0;
+  font-family: var(--rd-font-display, inherit);
+  font-size: 0.96rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #FFFFFF;
+}
+
+.rd-pos-col-section-sub {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(255, 213, 182, 0.66);
+}
+
+.rd-pos-col-method-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.95rem;
+}
+
+.rd-pos-col-method-card {
+  background: #151519;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 22px;
+  padding: 1.1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.rd-pos-col-method-card.is-cash {
+  border-color: rgba(34, 197, 94, 0.34);
+}
+
+.rd-pos-col-method-card.is-upi {
+  border-color: rgba(241, 107, 54, 0.38);
+}
+
+.rd-pos-col-method-card.is-split {
+  background: linear-gradient(155deg, #1E191B 0%, #16161C 100%);
+  border: 1.5px solid rgba(255, 170, 101, 0.52);
+  box-shadow: 0 18px 36px -24px rgba(241, 107, 54, 0.45);
+}
+
+.rd-pos-col-method-head {
+  display: flex;
+  align-items: center;
+  gap: 0.68rem;
+}
+
+.rd-pos-col-method-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rd-pos-col-method-ico.is-cash {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ADE80;
+}
+
+.rd-pos-col-method-ico.is-upi {
+  background: rgba(241, 107, 54, 0.18);
+  color: #FFAA65;
+}
+
+.rd-pos-col-method-ico.is-split {
+  background: linear-gradient(135deg, #F16B36 0%, #FFAA65 100%);
+  color: #0B0B0D;
+}
+
+.rd-pos-col-method-head h3 {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.rd-pos-col-method-count {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: rgba(255, 246, 238, 0.66);
+}
+
+.rd-pos-col-method-share {
+  margin-left: auto;
+  padding: 0.22rem 0.58rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFF6EE;
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.rd-pos-col-method-share.is-split {
+  background: rgba(241, 107, 54, 0.24);
+  color: #FFD5B6;
+}
+
+.rd-pos-col-method-amount {
+  font-family: var(--rd-font-display, inherit);
+  font-size: 1.7rem;
+  font-weight: 900;
+  color: #FFFFFF;
+  line-height: 1.08;
+}
+
+.rd-pos-col-method-foot {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: rgba(255, 246, 238, 0.58);
+  margin-top: auto;
+}
+
+.rd-pos-col-split-totals {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.rd-pos-col-split-lbl {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(255, 213, 182, 0.72);
+  margin-bottom: 0.14rem;
+}
+
+.rd-pos-col-split-billed {
+  text-align: right;
+}
+
+.rd-pos-col-split-billed strong {
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: #FFD5B6;
+}
+
+.rd-pos-col-split-breakdown {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.rd-pos-col-split-chip {
+  padding: 0.52rem 0.65rem;
+  border-radius: 13px;
+  background: rgba(11, 11, 13, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.rd-pos-col-split-chip span {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: rgba(255, 246, 238, 0.66);
+}
+
+.rd-pos-col-split-chip.is-cash strong {
+  font-size: 0.94rem;
+  font-weight: 900;
+  color: #4ADE80;
+}
+
+.rd-pos-col-split-chip.is-upi strong {
+  font-size: 0.94rem;
+  font-weight: 900;
+  color: #FFAA65;
+}
+
+/* C. Collection Overview + Distribution Chart */
+.rd-pos-col-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.95rem;
+}
+
+.rd-pos-col-panel {
+  background: #151519;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 22px;
+  padding: 1.15rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.rd-pos-col-panel-head h3 {
+  margin: 0.15rem 0 0;
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.rd-pos-col-summary-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.rd-pos-col-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.58rem 0.72rem;
+  border-radius: 13px;
+  background: #1E1E24;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.rd-pos-col-summary-row.is-emphasis {
+  background: rgba(241, 107, 54, 0.14);
+  border-color: rgba(241, 107, 54, 0.36);
+}
+
+.rd-pos-col-summary-row.is-warn {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.36);
+}
+
+.rd-pos-col-row-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.rd-pos-col-row-dot.is-cash {
+  background: #22C55E;
+}
+
+.rd-pos-col-row-dot.is-upi {
+  background: #F16B36;
+}
+
+.rd-pos-col-row-lbl {
+  flex: 1;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: rgba(255, 246, 238, 0.84);
+}
+
+.rd-pos-col-row-val {
+  font-size: 1rem;
+  font-weight: 900;
+  color: #FFFFFF;
+}
+
+.rd-pos-col-row-val.is-cash {
+  color: #4ADE80;
+}
+
+.rd-pos-col-row-val.is-upi {
+  color: #FFAA65;
+}
+
+.rd-pos-col-donut-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-col-donut-svg {
+  width: 136px;
+  height: 136px;
+  flex-shrink: 0;
+}
+
+.rd-pos-col-donut-lbl {
+  fill: rgba(255, 213, 182, 0.76);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.rd-pos-col-donut-val {
+  fill: #FFFFFF;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.rd-pos-col-chart-legend {
+  flex: 1;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+}
+
+.rd-pos-col-legend-item {
+  padding: 0.62rem 0.78rem;
+  border-radius: 14px;
+  background: #1E1E24;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+}
+
+.rd-pos-col-legend-top {
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: rgba(255, 246, 238, 0.82);
+}
+
+.rd-pos-col-legend-top strong {
+  margin-left: auto;
+  color: #FFFFFF;
+  font-weight: 900;
+}
+
+.rd-pos-col-legend-amount {
+  font-size: 1.05rem;
+  font-weight: 900;
+  color: #FFFFFF;
+  padding-left: 0.95rem;
+}
+
+.rd-pos-col-bar-track {
+  height: 11px;
+  width: 100%;
+  border-radius: 999px;
+  background: #26252C;
+  overflow: hidden;
+  display: flex;
+}
+
+.rd-pos-col-bar-cash {
+  background: #22C55E;
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.rd-pos-col-bar-upi {
+  background: #F16B36;
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+/* D. Recent Collection Activity */
+.rd-pos-col-empty {
+  padding: 2rem 1.25rem;
+  border-radius: 22px;
+  background: #151519;
+  border: 1px dashed rgba(255, 170, 101, 0.3);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.45rem;
+}
+
+.rd-pos-col-empty strong {
+  font-size: 1rem;
+  color: #FFFFFF;
+}
+
+.rd-pos-col-empty span {
+  font-size: 0.82rem;
+  color: rgba(255, 246, 238, 0.66);
+  max-width: 380px;
+}
+
+.rd-pos-col-activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.rd-pos-col-activity-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.88rem 1rem;
+  border-radius: 18px;
+  background: #151519;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #FFFFFF;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.14s ease;
+}
+
+.rd-pos-col-activity-row:hover {
+  background: #1C1C22;
+  border-color: rgba(241, 107, 54, 0.54);
+  transform: translateY(-1px);
+}
+
+.rd-pos-col-activity-left {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  min-width: 0;
+}
+
+.rd-pos-col-activity-top {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-col-activity-id {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  font-weight: 900;
+  color: #FFFFFF;
+}
+
+.rd-pos-col-activity-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: rgba(255, 213, 182, 0.74);
+}
+
+.rd-pos-col-mode-badge {
+  padding: 0.16rem 0.54rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
+.rd-pos-col-mode-badge.is-cash {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86EFAC;
+}
+
+.rd-pos-col-mode-badge.is-upi {
+  background: rgba(241, 107, 54, 0.2);
+  color: #FFAA65;
+}
+
+.rd-pos-col-mode-badge.is-split {
+  background: rgba(255, 170, 101, 0.24);
+  border: 1px solid rgba(255, 170, 101, 0.45);
+  color: #FFD5B6;
+}
+
+.rd-pos-col-activity-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(255, 246, 238, 0.68);
+}
+
+.rd-pos-col-activity-cust {
+  color: #FFF6EE;
+  font-weight: 700;
+}
+
+.rd-pos-col-activity-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-shrink: 0;
+}
+
+.rd-pos-col-activity-amt-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.1rem;
+}
+
+.rd-pos-col-activity-amt-col strong {
+  font-size: 1.08rem;
+  font-weight: 900;
+  color: #FFFFFF;
+}
+
+.rd-pos-col-status-text {
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
+.rd-pos-col-status-text.is-paid {
+  color: #4ADE80;
+}
+
+.rd-pos-col-status-text.is-pending {
+  color: #FCD34D;
+}
+
+.rd-pos-col-row-arrow {
+  color: rgba(255, 170, 101, 0.7);
+}
+
+/* ==========================================================================
+   ALL CATEGORY GROUPED SECTIONS (GAMING SETUPS / FOOD ITEMS / BEVERAGES)
+   ========================================================================== */
+
+.rd-pos-v3-all-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  min-width: 0;
+}
+
+.rd-pos-all-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+}
+
+.rd-pos-all-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid rgba(241, 107, 54, 0.28);
+}
+
+.rd-pos-all-section-head h3 {
+  margin: 0;
+  font-family: var(--rd-font-display, inherit);
+  font-size: 0.86rem;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #FFAA65;
+}
+
+.rd-pos-all-section-head span {
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  background: #201F24;
+  border: 1px solid rgba(255, 170, 101, 0.28);
+  color: #FFD5B6;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.rd-pos-all-gaming-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.rd-pos-all-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.rd-pos-all-subgroup-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #FFF6EE;
+}
+
+.rd-pos-all-subgroup-head small {
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 213, 182, 0.78);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+/* ==========================================================================
+   V4 LARGER, CLEARER FIXED BOTTOM DOCKS (STEP 1 SELECTION & STEP 2 PAYMENT)
+   ========================================================================== */
+
+.rd-pos-v3-root.has-sticky-footer {
+  padding-bottom: 138px;
+}
+
+.rd-pos-v3-footer,
+.rd-pos-v3-pay-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 930;
+  display: flex !important;
+  justify-content: center;
+  padding: 0.9rem 1.2rem calc(0.95rem + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(180deg, rgba(17, 17, 21, 0.97) 0%, #0B0B0D 100%);
+  backdrop-filter: blur(14px);
+  border-top: 1.5px solid rgba(241, 107, 54, 0.5);
+  border-radius: 22px 22px 0 0;
+  box-shadow: 0 -22px 46px -14px rgba(0, 0, 0, 0.88);
+  box-sizing: border-box;
+}
+
+.rd-pos-v3-footer-inner,
+.rd-pos-v3-pay-footer-inner {
+  width: 100%;
+  max-width: 1180px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.rd-pos-v3-footer-chip {
+  padding: 0.34rem 0.74rem;
+  font-size: 0.88rem;
+  font-weight: 800;
+  border-color: rgba(255, 170, 101, 0.24);
+}
+
+.rd-pos-v3-footer-subtotals {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: rgba(255, 213, 182, 0.88);
+}
+
+.rd-pos-v3-footer-total-lbl {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #FFAA65;
+}
+
+.rd-pos-v3-footer-total-val {
+  font-size: clamp(1.55rem, 3vw, 1.85rem);
+  font-weight: 900;
+  color: #FFFFFF;
+  line-height: 1.05;
+}
+
+.rd-pos-v3-next-btn {
+  min-height: 54px;
+  padding: 0.78rem 1.65rem;
+  border-radius: 16px;
+  font-size: 0.98rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+}
+
+.rd-pos-v3-pay-footer-total {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  flex-shrink: 0;
+}
+
+.rd-pos-v3-pay-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.rd-pos-v3-pay-footer .rd-pos-v3-confirm-btn {
+  flex: 0 1 360px;
+  min-height: 54px;
+  font-size: 0.96rem;
+  border-radius: 16px;
+}
+
+/* ==========================================================================
+   V4 DARK REDESIGNED STEP 2 PAYMENT PAGE (ZERO WHITE BOXES, ZERO PEACH)
+   ========================================================================== */
+
+.rd-pos-v3-payment-card.is-dark,
+.rd-pos-v3-confirmed-card.is-dark {
+  background: #17161C;
+  border: 1px solid #2E2D35;
+  box-shadow: 0 18px 36px -24px rgba(0, 0, 0, 0.72);
+  padding: 1.2rem;
+  gap: 0.95rem;
+  color: #FFFFFF;
+}
+
+.rd-pos-v3-pay-cust-preview {
+  display: inline-block;
+  margin-top: 0.22rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: rgba(255, 213, 182, 0.78);
+}
+
+.rd-pos-v3-customer-box.is-dark {
+  background: #1B1B21;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 18px;
+  padding: 0.95rem 1.05rem;
+  gap: 0.65rem;
+}
+
+.rd-pos-v3-customer-box.is-dark .rd-pos-v3-customer-head h3 {
+  color: #FFFFFF;
+  font-size: 0.92rem;
+}
+
+.rd-pos-v3-customer-box.is-dark .rd-pos-v3-customer-head span {
+  color: rgba(255, 213, 182, 0.66);
+}
+
+.rd-pos-v3-customer-box.is-dark .rd-pos-field label {
+  color: rgba(255, 246, 238, 0.84);
+}
+
+/* High-specificity dark inputs beating global rd-theme.css light input !important */
+.rd-pos-dark-surface input.rd-pos-dark-input[type='text'],
+.rd-pos-dark-surface input.rd-pos-dark-input[type='tel'],
+.rd-pos-dark-surface input.rd-pos-dark-input[type='number'],
+.rd-pos-dark-surface input.rd-pos-dark-input[type='search'] {
+  background: #23222A !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  color: #FFFFFF !important;
+  border-radius: 14px !important;
+  min-height: 46px;
+  font-size: 0.94rem;
+  font-weight: 700;
+}
+
+.rd-pos-dark-surface input.rd-pos-dark-input::placeholder {
+  color: rgba(255, 246, 238, 0.48) !important;
+}
+
+.rd-pos-dark-surface input.rd-pos-dark-input:focus {
+  border-color: #F16B36 !important;
+  background: #2A2832 !important;
+  box-shadow: 0 0 0 3px rgba(241, 107, 54, 0.24) !important;
+}
+
+/* Dark Payment Method Panel — beat global rd-theme.css .pos-payment-panel !important */
+.pos-payment-panel.rd-pos-pay-panel-v2.is-dark,
+.rd-pos-dark-surface .pos-payment-panel.rd-pos-pay-panel-v2.is-dark {
+  background: #1B1B21 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: none !important;
+  border-radius: 20px;
+  padding: 1.05rem 1.1rem;
+  gap: 0.9rem;
+  color: #FFFFFF;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-panel-kicker {
+  color: #FFAA65;
+  font-size: 0.74rem;
+  letter-spacing: 0.1em;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-panel-total {
+  color: #FFFFFF;
+  font-size: 0.94rem;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-mode-btn {
+  min-height: 68px;
+  padding: 0.75rem 0.85rem;
+  border-radius: 16px;
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  background: #23222A;
+  color: #FFFFFF;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 0.65rem;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-mode-btn:hover:not(.is-active):not(:disabled) {
+  border-color: rgba(241, 107, 54, 0.65);
+  background: #2A2832;
+  color: #FFFFFF;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-mode-btn.is-active {
+  background: #F16B36;
+  border-color: #F16B36;
+  color: #FFFFFF;
+  box-shadow: none;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-mode-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rd-pos-pay-mode-ico {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFAA65;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rd-pos-pay-mode-btn.is-active .rd-pos-pay-mode-ico {
+  background: rgba(11, 11, 13, 0.24);
+  color: #FFFFFF;
+}
+
+.rd-pos-pay-mode-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+  min-width: 0;
+}
+
+.rd-pos-pay-mode-copy strong {
+  font-size: 0.94rem;
+  font-weight: 900;
+  color: inherit;
+  line-height: 1.15;
+}
+
+.rd-pos-pay-mode-copy small {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: rgba(255, 246, 238, 0.66);
+}
+
+.rd-pos-pay-mode-btn.is-active .rd-pos-pay-mode-copy small {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.rd-pos-pay-panel-v2.is-dark .booking-field-label {
+  color: rgba(255, 246, 238, 0.84) !important;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric {
+  background: #23222A;
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric span {
+  color: rgba(255, 213, 182, 0.72);
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric strong {
+  color: #FFFFFF;
+  font-size: 1.06rem;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric.is-cash strong,
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric.is-settled strong {
+  color: #4ADE80;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric.is-upi strong {
+  color: #FFAA65;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric.is-outstanding {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric.is-outstanding strong {
+  color: #FCA5A5;
+}
+
+.rd-pos-dark-error {
+  background: rgba(239, 68, 68, 0.16) !important;
+  border: 1px solid rgba(239, 68, 68, 0.44) !important;
+  color: #FECACA !important;
+}
+
+/* Dark Secondary & Back Buttons */
+.rd-pos-v3-back-btn.is-dark,
+.rd-pos-v3-sec-btn.is-dark {
+  background: #23222A;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
+  min-height: 50px;
+}
+
+.rd-pos-v3-back-btn.is-dark:hover:not(:disabled),
+.rd-pos-v3-sec-btn.is-dark:hover:not(:disabled) {
+  background: #2D2C36;
+  border-color: #FFAA65;
+  color: #FFD5B6;
+}
+
+/* Dark Confirmed Bill Card */
+.rd-pos-v3-confirmed-card.is-dark .rd-pos-v3-confirmed-head {
+  background: #1C1C22;
+  border: 1px solid rgba(34, 197, 94, 0.34);
+}
+
+.rd-pos-v3-confirmed-card.is-dark .rd-pos-v3-confirmed-meta-strip {
+  color: rgba(255, 213, 182, 0.82);
+}
+
+.rd-pos-v3-confirmed-card.is-dark .rd-pos-v3-print-banner.is-ok {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.36);
+  color: #86EFAC;
+}
+
+.rd-pos-v3-confirmed-card.is-dark .rd-pos-v3-print-banner.is-warn {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: #FCD34D;
+}
+
+/* ==========================================================================
+   V4 RESPONSIVE BREAKPOINTS (MOBILE 360-430px & TABLET)
+   ========================================================================== */
+
+@media (max-width: 960px) {
+  .rd-pos-col-method-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rd-pos-col-overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .rd-pos-v3-root.has-sticky-footer {
+    padding-bottom: 168px;
+  }
+
+  /* Two-row balanced fixed bottom selection dock on narrow mobile so nothing cramps */
+  .rd-pos-v3-footer {
+    padding: 0.78rem 0.9rem calc(0.85rem + env(safe-area-inset-bottom, 0px));
+    border-radius: 20px 20px 0 0;
+  }
+
+  .rd-pos-v3-footer-inner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.62rem;
+  }
+
+  .rd-pos-v3-footer-metrics {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .rd-pos-v3-footer-chip {
+    padding: 0.26rem 0.58rem;
+    font-size: 0.8rem;
+  }
+
+  .rd-pos-v3-footer-subtotals {
+    font-size: 0.8rem;
+  }
+
+  .rd-pos-v3-footer-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .rd-pos-v3-footer-total-wrap {
+    align-items: flex-start;
+  }
+
+  .rd-pos-v3-footer-total-val {
+    font-size: 1.6rem;
+  }
+
+  .rd-pos-v3-next-btn {
+    flex: 1;
+    min-height: 50px;
+    padding: 0.68rem 1.15rem;
+    font-size: 0.94rem;
+  }
+
+  /* Step 2 Fixed Dark Payment Footer on Mobile */
+  .rd-pos-v3-pay-footer {
+    padding: 0.78rem 0.9rem calc(0.85rem + env(safe-area-inset-bottom, 0px));
+    border-radius: 20px 20px 0 0;
+  }
+
+  .rd-pos-v3-pay-footer-inner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.6rem;
+  }
+
+  .rd-pos-v3-pay-footer-total {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+
+  .rd-pos-v3-pay-footer-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.55rem;
+  }
+
+  .rd-pos-v3-pay-footer .rd-pos-v3-back-btn.is-dark {
+    padding: 0.55rem 0.78rem;
+    font-size: 0.82rem;
+    min-height: 50px;
+  }
+
+  .rd-pos-v3-pay-footer .rd-pos-v3-confirm-btn {
+    min-height: 50px;
+    font-size: 0.88rem;
+    padding: 0.62rem 0.9rem;
+  }
+
+  .rd-pos-pay-panel-v2.is-dark .rd-pos-pay-mode-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rd-pos-col-hero {
+    padding: 1.1rem;
+    border-radius: 22px;
+  }
+
+  .rd-pos-col-hero-received-box {
+    width: 100%;
+    box-sizing: border-box;
+  }
+}
+
+@media (max-width: 390px) {
+  .rd-pos-v3-split {
+    grid-template-columns: 92px minmax(0, 1fr);
+  }
+
+  .rd-pos-v3-pay-footer-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rd-pos-v3-pay-footer .rd-pos-v3-back-btn.is-dark {
+    order: 2;
+    min-height: 44px;
+  }
+}
+
+/* ==========================================================================
+   V4 DARK SHELL INTEGRATION FOR POS BILL DETAILS & TOAST BANNERS
+   ========================================================================== */
+
+.layout-root.is-pos-dark-shell .pos-bd-back-btn {
+  background: #1C1C22 !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-back-btn:hover {
+  border-color: #FFAA65 !important;
+  color: #FFD5B6 !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-card {
+  background: #151519 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: 0 18px 36px -26px rgba(0, 0, 0, 0.9) !important;
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-card-head {
+  color: #FFAA65;
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-card-head h2 {
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-kv-row {
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-kv-row dt {
+  color: rgba(255, 246, 238, 0.66) !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-kv-row dd {
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-kv-row dd.is-ok {
+  color: #4ADE80 !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-cash {
+  background: rgba(34, 197, 94, 0.14) !important;
+  border: 1px solid rgba(34, 197, 94, 0.34) !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-cash span,
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-cash strong {
+  color: #4ADE80 !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-upi {
+  background: rgba(241, 107, 54, 0.16) !important;
+  border: 1px solid rgba(241, 107, 54, 0.38) !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-upi span,
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-upi strong {
+  color: #FFAA65 !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-sublabel,
+.layout-root.is-pos-dark-shell .pos-bd-items-group-label {
+  color: rgba(255, 213, 182, 0.72) !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-ledger-row,
+.layout-root.is-pos-dark-shell .pos-bd-item-row {
+  background: #1D1D24 !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-item-title,
+.layout-root.is-pos-dark-shell .pos-bd-item-total,
+.layout-root.is-pos-dark-shell .pos-bd-ledger-row strong {
+  color: #FFFFFF !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-item-cat,
+.layout-root.is-pos-dark-shell .pos-bd-item-breakdown,
+.layout-root.is-pos-dark-shell .pos-bd-ledger-row span {
+  color: rgba(255, 246, 238, 0.7) !important;
+}
+
+.layout-root.is-pos-dark-shell .pos-ab-toast.is-success,
+.layout-root.is-pos-dark-shell .pos-feedback-banner.is-success,
+.layout-root.is-pos-dark-shell .status-banner.is-success,
+.layout-root.is-pos-dark-shell .proto-status-banner {
+  background: rgba(34, 197, 94, 0.16) !important;
+  border: 1px solid rgba(34, 197, 94, 0.38) !important;
+  color: #86EFAC !important;
+}
+
+/* ==========================================================================
+   POS Bill Permanent Deletion Confirmation Modal (.pos-del-*)
+   Charcoal Permanent-Action Header · Cream Summary Surface · Single Ack Gate
+   ========================================================================== */
+
+.pos-del-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(11, 11, 13, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0;
+}
+
+@media (min-width: 640px) {
+  .pos-del-backdrop {
+    align-items: center;
+    padding: 1.25rem;
+  }
+}
+
+.pos-del-sheet {
+  width: 100%;
+  max-width: 520px;
+  max-height: 92dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 26px 26px 0 0;
+  background: #FFF6EE;
+  color: #24232B;
+  border: 1px solid rgba(241, 107, 54, 0.28);
+  box-shadow: 0 -22px 48px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 640px) {
+  .pos-del-sheet {
+    border-radius: 24px;
+    box-shadow: 0 32px 68px rgba(0, 0, 0, 0.58);
+  }
+}
+
+.pos-del-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1.1rem 1.2rem 1rem;
+  background:
+    radial-gradient(95% 120% at 0% 0%, rgba(220, 38, 38, 0.24) 0%, rgba(21, 21, 21, 0) 62%),
+    #151515;
+  color: #FFFFFF;
+  border-bottom: 1px solid rgba(255, 170, 101, 0.22);
+}
+
+.pos-del-header-left {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.pos-del-eyebrow-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.pos-del-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.2);
+  border: 1px solid rgba(248, 113, 113, 0.42);
+  color: #FCA5A5;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.pos-del-id-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(241, 107, 54, 0.2);
+  border: 1px solid rgba(255, 170, 101, 0.4);
+  color: #FFAA65;
+  font-family: 'Source Code Pro', monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.pos-del-title {
+  margin: 0;
+  font-family: 'Mulish', system-ui, sans-serif;
+  font-size: clamp(1.12rem, 3.6vw, 1.32rem);
+  font-weight: 900;
+  line-height: 1.2;
+  color: #FFFFFF;
+}
+
+.pos-del-close-btn {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.pos-del-close-btn:hover:not(:disabled) {
+  background: rgba(241, 107, 54, 0.22);
+  border-color: #F16B36;
+}
+
+.pos-del-close-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pos-del-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 1.05rem 1.2rem calc(1.15rem + env(safe-area-inset-bottom, 0px));
+}
+
+.pos-del-summary-card {
+  background: #FFFFFF;
+  border: 1px solid rgba(224, 192, 181, 0.85);
+  border-radius: 18px;
+  padding: 0.95rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  box-shadow: 0 8px 22px -18px rgba(21, 21, 21, 0.35);
+}
+
+.pos-del-summary-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.72rem;
+  border-bottom: 1px solid rgba(224, 192, 181, 0.55);
+}
+
+.pos-del-summary-kicker {
+  display: block;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #7B675E;
+}
+
+.pos-del-summary-total {
+  display: block;
+  font-family: 'Mulish', system-ui, sans-serif;
+  font-size: clamp(1.45rem, 5vw, 1.85rem);
+  font-weight: 900;
+  color: #151515;
+  line-height: 1.12;
+  margin-top: 0.12rem;
+}
+
+.pos-del-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.28rem 0.62rem;
+  border-radius: 10px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.pos-del-status-pill.is-settled {
+  background: #ECFDF3;
+  border: 1px solid rgba(21, 128, 61, 0.25);
+  color: #14532D;
+}
+
+.pos-del-status-pill.is-unpaid {
+  background: #FFF3E8;
+  border: 1px solid rgba(241, 107, 54, 0.38);
+  color: #A93800;
+}
+
+.pos-del-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem 0.85rem;
+}
+
+.pos-del-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.pos-del-cell span {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #7B675E;
+}
+
+.pos-del-cell strong {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: #24232B;
+  word-break: break-word;
+}
+
+.pos-del-warning-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.78rem 0.9rem;
+  border-radius: 14px;
+  background: #FFF1EE;
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  color: #7F1D1D;
+  font-size: 0.8rem;
+  line-height: 1.44;
+}
+
+.pos-del-warning-ico {
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+  color: #DC2626;
+}
+
+.pos-del-warning-box p {
+  margin: 0;
+}
+
+.pos-del-ack-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 1.5px solid rgba(224, 192, 181, 0.95);
+  color: #24232B;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.44;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pos-del-ack-box:hover {
+  border-color: #F16B36;
+}
+
+.pos-del-ack-box.is-checked {
+  background: #FEF2F2;
+  border-color: #DC2626;
+  color: #450A0A;
+}
+
+.pos-del-ack-box input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  color-scheme: light;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  margin: 0.08rem 0 0;
+  border-radius: 6px;
+  border: 2px solid #9B867D;
+  background-color: #FFFFFF;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 13px 13px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.pos-del-ack-box:hover input[type='checkbox']:not(:checked) {
+  border-color: #DC2626;
+}
+
+.pos-del-ack-box input[type='checkbox']:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.24);
+}
+
+.pos-del-ack-box input[type='checkbox']:checked {
+  border-color: #DC2626;
+  background-color: #DC2626;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23FFFFFF' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.2 8.4 6.4 11.6 12.8 4.8'/%3E%3C/svg%3E");
+}
+
+.pos-del-error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 12px;
+  background: #FEE2E2;
+  border: 1px solid rgba(185, 28, 28, 0.35);
+  color: #991B1B;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.pos-del-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
+  gap: 0.65rem;
+  padding-top: 0.15rem;
+}
+
+.pos-del-btn-cancel {
+  min-height: 48px;
+  padding: 0.65rem 1rem;
+  border-radius: 14px;
+  border: 1.5px solid rgba(224, 192, 181, 0.95);
+  background: #FFFFFF;
+  color: #24232B;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pos-del-btn-cancel:hover:not(:disabled) {
+  border-color: #151515;
+  background: #FFF9F4;
+}
+
+.pos-del-btn-cancel:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pos-del-btn-confirm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 48px;
+  padding: 0.65rem 1rem;
+  border-radius: 14px;
+  border: none;
+  background: #DC2626;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 12px 24px -14px rgba(220, 38, 38, 0.8);
+  transition: background-color 140ms ease, opacity 140ms ease, box-shadow 140ms ease;
+}
+
+.pos-del-btn-confirm:hover:not(:disabled) {
+  background: #B91C1C;
+}
+
+.pos-del-btn-confirm:disabled {
+  background: #D6C7C2;
+  color: #6B5850;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+@media (max-width: 400px) {
+  .pos-del-header {
+    padding: 0.95rem 1rem 0.85rem;
+  }
+
+  .pos-del-body {
+    padding: 0.9rem 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
+    gap: 0.75rem;
+  }
+
+  .pos-del-footer {
+    grid-template-columns: 1fr;
+  }
+
+  .pos-del-btn-cancel {
+    order: 2;
+  }
+
+  .pos-del-btn-confirm {
+    order: 1;
+  }
+}
+
+@media (max-height: 540px) {
+  .pos-del-sheet {
+    max-height: 94dvh;
+  }
+
+  .pos-del-body {
+    gap: 0.65rem;
+    padding-top: 0.75rem;
+  }
+
+  .pos-del-summary-card {
+    padding: 0.72rem 0.85rem;
+    gap: 0.55rem;
+  }
+}
+
+/* ==========================================================================
+   SINGLE-COLUMN HORIZONTAL GAMING PRODUCT ROWS (MATCHES FOOD ITEMS LAYOUT)
+   ========================================================================== */
+
+.rd-pos-v3-gaming-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.rd-pos-player-sections {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1.15rem;
+  min-width: 0;
+  width: 100%;
+}
+
+.rd-pos-player-section {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.62rem;
+  min-width: 0;
+  width: 100%;
+}
+
+.rd-pos-player-section-head {
+  display: flex;
+  align-items: center;
+  gap: 0.68rem;
+  width: 100%;
+  padding: 0.1rem 0.05rem;
+}
+
+.rd-pos-player-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  font-family: var(--rd-font-display, inherit);
+  font-size: 0.84rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #FFF6EE;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rd-pos-player-section-title svg {
+  color: #FFAA65;
+  flex-shrink: 0;
+}
+
+.rd-pos-player-section-line {
+  flex: 1;
+  min-width: 24px;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 170, 101, 0.36) 0%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+}
+
+.rd-pos-gaming-prod-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+  min-width: 0;
+  width: 100%;
+}
+
+.rd-pos-gaming-row-card {
+  width: 100%;
+}
+
+.rd-pos-gaming-row-card .rd-food-card-body {
+  justify-content: center;
+  gap: 0.44rem;
+}
+
+.rd-pos-gaming-row-card.is-disabled {
+  opacity: 0.58;
+}
+
+.rd-gaming-prod-thumb {
+  background: #241A16;
+  border: 1px solid rgba(255, 170, 101, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  overflow: hidden;
+}
+
+.rd-gaming-prod-thumb svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+@media (max-width: 720px) {
+  .rd-pos-player-sections {
+    gap: 1rem;
+  }
+
+  .rd-pos-player-section {
+    gap: 0.52rem;
+  }
+
+  .rd-pos-player-section-title {
+    font-size: 0.8rem;
+  }
+
+  .rd-pos-gaming-prod-list {
+    gap: 0.62rem;
+  }
+}
+
+/* ==========================================================================
+   MODEL VARIANT TABS & ALL-VIEW MODEL SUB-HEADINGS (65 A/B, 50 A/B, 50 C)
+   ========================================================================== */
+
+.rd-pos-model-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.52rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-model-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0.48rem 0.95rem;
+  border-radius: 13px;
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  background: #17171B;
+  color: rgba(255, 246, 238, 0.8);
+  font-family: var(--rd-font-display, inherit);
+  font-size: 0.84rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.rd-pos-model-tab:hover:not(.is-active) {
+  border-color: rgba(241, 107, 54, 0.55);
+  color: #FFFFFF;
+}
+
+.rd-pos-model-tab.is-active {
+  background: #F16B36;
+  border-color: #F16B36;
+  color: #FFFFFF;
+  box-shadow: 0 10px 22px -12px rgba(241, 107, 54, 0.85);
+}
+
+.rd-pos-model-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 0.36rem;
+  border-radius: 999px;
+  background: rgba(241, 107, 54, 0.25);
+  color: #FFAA65;
+  font-size: 0.7rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.rd-pos-model-tab.is-active .rd-pos-model-tab-badge {
+  background: #151518;
+  color: #FFFFFF;
+}
+
+.rd-pos-all-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.82rem;
+}
+
+.rd-pos-all-model-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+  padding-left: 0.65rem;
+  border-left: 2px solid rgba(241, 107, 54, 0.38);
+}
+
+.rd-pos-all-model-head {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #FFAA65;
+}
+
+.rd-pos-all-model-head small {
+  padding: 0.06rem 0.38rem;
+  border-radius: 999px;
+  background: rgba(241, 107, 54, 0.14);
+  color: #FFD5B6;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
+/* ==========================================================================
+   POS DIGITAL WALLET DESK & WALLET SETTLEMENT SURFACES
+   ========================================================================== */
+
+.rd-pos-wallet-desk {
+  background: #151519;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 22px;
+  padding: 1.05rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.rd-pos-wallet-desk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-wallet-desk-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.68rem;
+  min-width: 0;
+}
+
+.rd-pos-wallet-desk-ico {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: rgba(168, 85, 247, 0.18);
+  border: 1px solid rgba(168, 85, 247, 0.34);
+  color: #D8B4FE;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.rd-pos-wallet-desk-title-group h2 {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #FFFFFF;
+}
+
+.rd-pos-wallet-desk-title-group p {
+  margin: 0.12rem 0 0;
+  font-size: 0.74rem;
+  color: rgba(255, 246, 238, 0.66);
+}
+
+.rd-pos-wallet-desk-count {
+  padding: 0.24rem 0.62rem;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.16);
+  border: 1px solid rgba(168, 85, 247, 0.32);
+  color: #E9D5FF;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.rd-pos-wallet-desk-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.rd-pos-wallet-desk-search-ico {
+  position: absolute;
+  left: 0.85rem;
+  z-index: 1;
+  color: rgba(255, 246, 238, 0.62);
+  pointer-events: none;
+}
+
+.rd-pos-wallet-desk-search input.rd-pos-wallet-desk-input[type='search'] {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.55rem 2.4rem 0.55rem 2.4rem;
+  border-radius: 14px;
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  background: #1D1D23 !important;
+  color: #FFFFFF !important;
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.rd-pos-wallet-desk-search input.rd-pos-wallet-desk-input[type='search']::placeholder {
+  color: rgba(255, 246, 238, 0.45);
+}
+
+.rd-pos-wallet-desk-search input.rd-pos-wallet-desk-input[type='search']:focus {
+  border-color: #FFAA65 !important;
+  background: #23222A !important;
+}
+
+.rd-pos-wallet-desk-clear {
+  position: absolute;
+  right: 0.55rem;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.rd-pos-wallet-desk-empty {
+  padding: 0.85rem 1rem;
+  border-radius: 14px;
+  background: #1C1C22;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  font-size: 0.8rem;
+  color: rgba(255, 246, 238, 0.72);
+}
+
+.rd-pos-wallet-desk-results {
+  display: flex;
+  gap: 0.52rem;
+  overflow-x: auto;
+  padding-bottom: 0.2rem;
+  scrollbar-width: thin;
+}
+
+.rd-pos-wallet-desk-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.52rem;
+  padding: 0.42rem 0.72rem;
+  border-radius: 14px;
+  border: 1.5px solid rgba(255, 255, 255, 0.1);
+  background: #1D1D23;
+  color: #FFFFFF;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.rd-pos-wallet-desk-pill:hover:not(.is-selected) {
+  border-color: rgba(255, 170, 101, 0.5);
+  background: #24232C;
+}
+
+.rd-pos-wallet-desk-pill.is-selected {
+  border-color: #FFAA65;
+  background: #2B2220;
+}
+
+.rd-pos-wallet-desk-pill-copy {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.rd-pos-wallet-desk-pill-copy strong {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #FFFFFF;
+  white-space: nowrap;
+}
+
+.rd-pos-wallet-desk-pill-copy small {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #FFAA65;
+  white-space: nowrap;
+}
+
+.rd-pos-wallet-desk-card {
+  background: #1C1C22;
+  border: 1px solid rgba(255, 170, 101, 0.28);
+  border-radius: 18px;
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.rd-pos-wallet-desk-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-wallet-desk-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-width: 0;
+  flex: 1 1 230px;
+}
+
+.rd-pos-wallet-desk-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+}
+
+.rd-pos-wallet-desk-name-row {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-wallet-desk-name-row strong {
+  font-size: 0.95rem;
+  font-weight: 900;
+  color: #FFFFFF;
+}
+
+.rd-pos-wallet-desk-sub {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: rgba(255, 246, 238, 0.68);
+}
+
+.rd-pos-wallet-desk-bal-box {
+  padding: 0.5rem 0.78rem;
+  border-radius: 14px;
+  background: #151519;
+  border: 1px solid rgba(168, 85, 247, 0.34);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.08rem;
+}
+
+.rd-pos-wallet-desk-bal-box span {
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #D8B4FE;
+}
+
+.rd-pos-wallet-desk-bal-box strong {
+  font-size: 1.18rem;
+  font-weight: 900;
+  color: #FFFFFF;
+}
+
+.rd-pos-wallet-desk-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-wallet-action-btn {
+  min-height: 42px;
+  padding: 0.5rem 0.88rem;
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  border: 1.5px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.rd-pos-wallet-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rd-pos-wallet-action-btn.is-numpad {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(168, 85, 247, 0.38);
+  color: #F3E8FF;
+}
+
+.rd-pos-wallet-action-btn.is-numpad:hover:not(:disabled) {
+  background: rgba(168, 85, 247, 0.26);
+}
+
+.rd-pos-wallet-action-btn.is-ghost {
+  background: #23222A;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #FFF6EE;
+}
+
+.rd-pos-wallet-action-btn.is-ghost:hover:not(:disabled) {
+  border-color: rgba(255, 170, 101, 0.55);
+}
+
+.rd-pos-wallet-action-btn.is-primary {
+  margin-left: auto;
+  background: linear-gradient(135deg, #F16B36 0%, #D95522 100%);
+  color: #FFFFFF;
+}
+
+/* POS Checkout Wallet Modes & Numpad Top-Up Strip */
+.rd-pos-pay-mode-grid.has-wallet {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-mode-grid.has-wallet .rd-pos-pay-mode-btn {
+  padding: 0.62rem 0.6rem;
+  gap: 0.45rem;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-mode-grid.has-wallet .rd-pos-pay-mode-copy strong {
+  font-size: 0.78rem;
+  line-height: 1.15;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-mode-grid.has-wallet .rd-pos-pay-mode-copy small {
+  font-size: 0.68rem;
+  line-height: 1.2;
+}
+
+.rd-pos-pay-split-inputs.is-3col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.rd-pos-pay-breakdown-grid.has-wallet {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.rd-pos-pay-metric.is-wallet strong {
+  color: #A855F7;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-pay-metric.is-wallet strong {
+  color: #E5E3EA;
+}
+
+.rd-pos-wallet-member-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.8rem;
+  border-radius: 14px;
+  background: #F4F2F8;
+  border: 1px solid #DDD6E8;
+  color: #1C1B22;
+}
+
+.rd-pos-pay-panel-v2.is-dark .rd-pos-wallet-member-strip {
+  background: #201F24;
+  border-color: #2E2D35;
+  color: #F5F4F7;
+}
+
+.rd-pos-wallet-member-info {
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+  font-size: 0.78rem;
+  color: inherit;
+}
+
+.rd-pos-wallet-member-info strong {
+  color: inherit;
+}
+
+.rd-pos-wallet-member-info svg {
+  color: #F16B36;
+  flex-shrink: 0;
+}
+
+.rd-pos-wallet-topup-chip {
+  min-height: 36px;
+  padding: 0.38rem 0.74rem;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 170, 101, 0.48);
+  background: #A93800;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  cursor: pointer;
+}
+
+.rd-pos-wallet-topup-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Wallet Semantic Accents Across POS Summary, Collection & Detail */
+.pos-ab-split-bar-wallet {
+  height: 100%;
+  background: linear-gradient(90deg, #9333EA, #C084FC);
+  transition: width 260ms ease;
+}
+
+.pos-ab-mode-badge.is-wallet,
+.rd-pos-status-pill.is-wallet {
+  background: #F5F3FF;
+  color: #6D28D9;
+  border: 1px solid rgba(139, 92, 246, 0.28);
+}
+
+.pos-ab-bill-icon.is-wallet,
+.pos-ab-wallet-icon.is-wallet,
+.rd-pos-col-method-ico.is-wallet {
+  background: rgba(168, 85, 247, 0.18);
+  color: #C084FC;
+}
+
+.rd-pos-col-method-card.is-wallet {
+  border-color: rgba(168, 85, 247, 0.36);
+}
+
+.rd-pos-col-split-chip.is-wallet strong,
+.rd-pos-col-row-val.is-wallet {
+  color: #D8B4FE;
+}
+
+.rd-pos-col-row-dot.is-wallet,
+.rd-pos-col-bar-wallet {
+  background: #A855F7;
+  height: 100%;
+}
+
+.pos-bd-pay-tile.is-wallet {
+  background: #F5F3FF;
+  color: #6D28D9;
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-wallet {
+  background: rgba(168, 85, 247, 0.16);
+  border: 1px solid rgba(168, 85, 247, 0.36);
+}
+
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-wallet span,
+.layout-root.is-pos-dark-shell .pos-bd-pay-tile.is-wallet strong {
+  color: #E9D5FF;
+}
+
+.rd-pos-col-mode-badge.is-wallet {
+  background: rgba(168, 85, 247, 0.18);
+  color: #E9D5FF;
+  border: 1px solid rgba(168, 85, 247, 0.34);
+}
+
+@media (max-width: 720px) {
+  .rd-pos-pay-split-inputs.is-3col {
+    grid-template-columns: 1fr;
+  }
+
+  .rd-pos-pay-breakdown-grid.has-wallet {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .rd-pos-wallet-action-btn.is-primary {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+@media (max-width: 1020px) {
+  .rd-pos-col-method-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .rd-pos-col-method-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   POS STEP 2 INLINE MEMBER SEARCH, WALLET SUMMARY, TRANSACTIONS & ACTION BAR
+   Established RD charcoal palette (#17161C / #201F24 / #2E2D35 / #F16B36)
+   ========================================================================== */
+
+.rd-pos-inline-member-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.rd-pos-inline-member-input-wrap {
+  margin: 0 !important;
+}
+
+.rd-pos-inline-clear-btn {
+  position: absolute;
+  right: 0.55rem;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: #E5E3EA;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.rd-pos-inline-member-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 25;
+  max-height: 280px;
+  overflow-y: auto;
+  background: #17161C;
+  border: 1px solid #2E2D35;
+  border-radius: 14px;
+  padding: 0.35rem;
+  box-shadow: 0 18px 34px -16px rgba(0, 0, 0, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.rd-pos-inline-member-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #FFFFFF;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rd-pos-inline-member-row:hover,
+.rd-pos-inline-member-row.is-selected {
+  background: #201F24;
+  border-color: #2E2D35;
+}
+
+.rd-pos-inline-member-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.rd-pos-inline-member-row-copy strong {
+  font-size: 0.84rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rd-pos-inline-member-row-copy small {
+  font-size: 0.72rem;
+  color: #A6A3B0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rd-pos-inline-member-row-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.15rem;
+  flex-shrink: 0;
+}
+
+.rd-pos-inline-member-row-right strong {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.rd-pos-inline-member-state {
+  padding: 0.7rem 0.8rem;
+  font-size: 0.8rem;
+  color: #B4B1BE;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-inline-member-state.is-error {
+  color: #FECACA;
+  background: rgba(186, 26, 26, 0.14);
+  border: 1px solid rgba(186, 26, 26, 0.35);
+  border-radius: 10px;
+}
+
+.rd-pos-inline-member-err-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.rd-pos-inline-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 30px;
+  padding: 0 0.7rem;
+  border-radius: 8px;
+  border: 1px solid #3C3A45;
+  background: #201F24;
+  color: #FFFFFF;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rd-pos-inline-member-selected {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  padding: 0.38rem 0.6rem;
+  background: #201F24;
+  border: 1px solid #2E2D35;
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.rd-pos-inline-member-selected.is-restricted {
+  border-color: rgba(180, 83, 9, 0.55);
+}
+
+.rd-pos-inline-member-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 0.08rem;
+}
+
+.rd-pos-inline-member-title {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: #FFFFFF;
+}
+
+.rd-pos-inline-member-sub {
+  font-size: 0.72rem;
+  color: #B4B1BE;
+}
+
+.rd-pos-inline-member-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+}
+
+.rd-pos-inline-link-btn {
+  border: 1px solid #35333E;
+  background: #17161C;
+  color: #E5E3EA;
+  border-radius: 8px;
+  min-height: 30px;
+  padding: 0 0.55rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rd-pos-inline-icon-btn {
+  border: 1px solid #35333E;
+  background: #17161C;
+  color: #C9C6D3;
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* Fixed-Time Session Panel */
+.rd-pos-fixed-timer-panel {
+  background: #17161C;
+  border: 1px solid #2E2D35;
+  border-radius: 16px;
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.rd-pos-fixed-timer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-fixed-timer-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  color: #FFFFFF;
+}
+
+.rd-pos-fixed-timer-title svg {
+  color: #F16B36;
+}
+
+.rd-pos-fixed-timer-title h3 {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.rd-pos-fixed-timer-note {
+  font-size: 0.74rem;
+  color: #A6A3B0;
+}
+
+.rd-pos-fixed-dur-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-fixed-dur-btn {
+  min-height: 34px;
+  min-width: 44px;
+  padding: 0 0.65rem;
+  border-radius: 10px;
+  border: 1px solid #2E2D35;
+  background: #201F24;
+  color: #D8D5E0;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.rd-pos-fixed-dur-btn.is-active {
+  background: #F16B36;
+  border-color: #F16B36;
+  color: #FFFFFF;
+}
+
+.rd-pos-fixed-timer-warn {
+  padding: 0.5rem 0.75rem;
+  border-radius: 10px;
+  background: rgba(180, 83, 9, 0.16);
+  border: 1px solid rgba(180, 83, 9, 0.42);
+  color: #FDE68A;
+  font-size: 0.78rem;
+}
+
+.rd-pos-fixed-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.rd-pos-fixed-setup-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.62rem 0.72rem;
+  border-radius: 12px;
+  border: 1px solid #2E2D35;
+  background: #201F24;
+  color: #FFFFFF;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rd-pos-fixed-setup-btn:hover:not(:disabled):not(.is-selected) {
+  border-color: #4A4756;
+}
+
+.rd-pos-fixed-setup-btn.is-selected {
+  border-color: #F16B36;
+  background: #241E1D;
+}
+
+.rd-pos-fixed-setup-btn.is-unavailable {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.rd-pos-fixed-setup-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+}
+
+.rd-pos-fixed-check {
+  font-size: 0.66rem;
+  font-weight: 800;
+  color: #F16B36;
+  text-transform: uppercase;
+}
+
+.rd-pos-fixed-busy {
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: #FCA5A5;
+}
+
+.rd-pos-fixed-setup-sub {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  color: #A6A3B0;
+}
+
+.rd-pos-fixed-rate {
+  margin-left: auto;
+  color: #E5E3EA;
+  font-weight: 700;
+}
+
+.rd-pos-fixed-selected-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  border-top: 1px solid #2E2D35;
+  padding-top: 0.65rem;
+}
+
+.rd-pos-fixed-selected-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: 10px;
+  background: #201F24;
+  border: 1px solid #2E2D35;
+  flex-wrap: wrap;
+}
+
+.rd-pos-fixed-selected-info {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-fixed-selected-info strong {
+  font-size: 0.84rem;
+  color: #FFFFFF;
+}
+
+.rd-pos-fixed-selected-info span {
+  font-size: 0.75rem;
+  color: #B4B1BE;
+}
+
+.rd-pos-fixed-selected-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.rd-pos-fixed-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: #17161C;
+  border: 1px solid #2E2D35;
+  border-radius: 8px;
+  padding: 0.18rem;
+}
+
+.rd-pos-fixed-stepper button {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: #2A2832;
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.rd-pos-fixed-stepper button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.rd-pos-fixed-stepper span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #FFFFFF;
+  min-width: 34px;
+  justify-content: center;
+}
+
+.rd-pos-fixed-remove-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid #35333E;
+  background: #17161C;
+  color: #FCA5A5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* Refined Step 2 Summary & Session Review Sections */
+.rd-pos-pay-total-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.15rem;
+}
+
+.rd-pos-pay-total-sub {
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #A6A3B0;
+}
+
+.rd-pos-summary-section {
+  background: #201F24;
+  border: 1px solid #2E2D35;
+  border-radius: 16px;
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.rd-pos-summary-sec-title {
+  margin: 0;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #A6A3B0;
+}
+
+.rd-pos-breakdown-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.rd-pos-breakdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.86rem;
+  color: #D8D5E0;
+}
+
+.rd-pos-breakdown-row.is-total {
+  padding-top: 0.48rem;
+  border-top: 1px solid #2E2D35;
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.rd-pos-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.rd-pos-detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.42rem;
+  border-bottom: 1px solid #2E2D35;
+  font-size: 0.86rem;
+  color: #FFFFFF;
+}
+
+.rd-pos-detail-row:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.rd-pos-detail-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.rd-pos-detail-main strong {
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.rd-pos-detail-main span {
+  font-size: 0.74rem;
+  color: #A6A3B0;
+}
+
+.rd-pos-review-disclaimer {
+  margin: 0.25rem 0 0;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: #A6A3B0;
+}
+
+.rd-pos-summary-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-summary-sec-hint {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #A6A3B0;
+}
+
+.rd-pos-charge-totals {
+  padding-top: 0.55rem;
+  border-top: 1px solid #2E2D35;
+}
+
+/* Step 2 Member Wallet Summary Card */
+.rd-pos-wallet-summary-card {
+  background: #17161C;
+  border: 1px solid #2E2D35;
+  border-radius: 12px;
+  padding: 0.72rem 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.rd-pos-wallet-summary-card.is-restricted {
+  border-color: rgba(180, 83, 9, 0.55);
+}
+
+.rd-pos-wallet-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-wallet-summary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #E5E3EA;
+  letter-spacing: 0.02em;
+}
+
+.rd-pos-wallet-summary-title svg {
+  color: #F16B36;
+}
+
+.rd-pos-wallet-summary-tag {
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.14);
+  color: #86EFAC;
+}
+
+.rd-pos-wallet-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.rd-pos-wallet-metric {
+  background: #201F24;
+  border: 1px solid #2E2D35;
+  border-radius: 10px;
+  padding: 0.48rem 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.rd-pos-wallet-metric span {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #A6A3B0;
+}
+
+.rd-pos-wallet-metric strong {
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.rd-pos-wallet-metric.is-remaining strong {
+  color: #86EFAC;
+}
+
+.rd-pos-wallet-metric.is-shortfall strong {
+  color: #FCA5A5;
+}
+
+/* Step 2 Collapsible Member Wallet Transactions */
+.rd-pos-member-tx-wrap {
+  border: 1px solid #2E2D35;
+  border-radius: 12px;
+  background: #17161C;
+  overflow: hidden;
+}
+
+.rd-pos-member-tx-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-height: 40px;
+  padding: 0.45rem 0.78rem;
+  border: none;
+  background: transparent;
+  color: #E5E3EA;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.rd-pos-member-tx-toggle:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.rd-pos-member-tx-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  min-width: 0;
+}
+
+.rd-pos-member-tx-toggle-left svg {
+  color: #F16B36;
+  flex-shrink: 0;
+}
+
+.rd-pos-member-tx-cap {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #A6A3B0;
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  border: 1px solid #2E2D35;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rd-pos-member-tx-toggle-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  color: #A6A3B0;
+  flex-shrink: 0;
+}
+
+.rd-pos-member-tx-body {
+  border-top: 1px solid #2E2D35;
+  padding: 0.5rem 0.72rem;
+}
+
+.rd-pos-member-tx-state {
+  padding: 0.45rem 0.2rem;
+  font-size: 0.76rem;
+  color: #A6A3B0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.rd-pos-member-tx-state.is-error {
+  color: #FECACA;
+}
+
+.rd-pos-member-tx-err-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.rd-pos-member-tx-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.rd-pos-member-tx-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.48rem 0;
+  border-bottom: 1px solid #26252E;
+}
+
+.rd-pos-member-tx-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0.1rem;
+}
+
+.rd-pos-member-tx-ico {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: #201F24;
+  border: 1px solid #2E2D35;
+}
+
+.rd-pos-member-tx-ico.is-credit {
+  color: #86EFAC;
+}
+
+.rd-pos-member-tx-ico.is-debit {
+  color: #FCA5A5;
+}
+
+.rd-pos-member-tx-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.rd-pos-member-tx-copy strong {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #FFFFFF;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rd-pos-member-tx-copy small {
+  font-size: 0.68rem;
+  color: #A6A3B0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rd-pos-member-tx-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.06rem;
+  flex-shrink: 0;
+}
+
+.rd-pos-member-tx-right strong {
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
+.rd-pos-member-tx-right strong.is-credit {
+  color: #86EFAC;
+}
+
+.rd-pos-member-tx-right strong.is-debit {
+  color: #FFFFFF;
+}
+
+.rd-pos-member-tx-right small {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #A6A3B0;
+}
+
+/* Step 2 Payment Status Chip */
+.rd-pos-pay-status-chip {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.2rem 0.56rem;
+  border-radius: 999px;
+}
+
+.rd-pos-pay-status-chip.is-ready {
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #86EFAC;
+}
+
+.rd-pos-pay-status-chip.is-pending {
+  background: rgba(241, 107, 54, 0.14);
+  border: 1px solid rgba(241, 107, 54, 0.42);
+  color: #FDBA74;
+}
+
+.rd-pos-v3-confirmed-actions.is-compact {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+/* Step 2 Persistent 2-Action Bar: Compact Home Icon | Save & Print */
+.rd-pos-v3-pay-footer-inner.rd-pos-step2-dual-bar,
+.rd-pos-step2-dual-bar {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.rd-pos-home-icon-btn {
+  width: 50px;
+  min-width: 50px;
+  height: 48px;
+  border-radius: 12px;
+  border: 1px solid #35333E;
+  background: #201F24;
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.rd-pos-home-icon-btn:hover:not(:disabled) {
+  background: #2A2832;
+  border-color: #4A4756;
+}
+
+.rd-pos-home-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rd-pos-save-print-btn {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 1.25rem;
+  border-radius: 12px;
+  border: 1px solid #F16B36;
+  background: #F16B36;
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  font-size: 0.94rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.rd-pos-save-print-btn:hover:not(:disabled) {
+  background: #E05E2B;
+  border-color: #E05E2B;
+}
+
+.rd-pos-save-print-btn.is-reprint:not(:disabled) {
+  background: #24232B;
+  border-color: #F16B36;
+  color: #FFFFFF;
+}
+
+.rd-pos-save-print-btn.is-retry:not(:disabled) {
+  background: #B45309;
+  border-color: #D97706;
+  color: #FFFFFF;
+}
+
+.rd-pos-save-print-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rd-pos-v3-pay-footer-actions {
+  width: 100%;
+  justify-content: space-between;
+}
+
+@media (max-width: 900px) {
+  .rd-pos-fixed-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .rd-pos-pay-mode-grid.has-wallet {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .rd-pos-inline-member-selected {
+    align-items: flex-start;
+  }
+
+  .rd-pos-v3-pay-footer-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .rd-pos-v3-pay-footer-inner.rd-pos-step2-dual-bar,
+  .rd-pos-step2-dual-bar {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .rd-pos-home-icon-btn {
+    width: 46px;
+    min-width: 46px;
+    height: 46px;
+    min-height: 46px;
+  }
+
+  .rd-pos-save-print-btn {
+    flex: 1 1 0%;
+    height: 46px;
+    min-height: 46px;
+    font-size: 0.9rem;
+    padding: 0 0.9rem;
+  }
+
+  .rd-pos-wallet-summary-card {
+    padding: 0.62rem 0.62rem;
+  }
+
+  .rd-pos-wallet-metrics-grid {
+    gap: 0.34rem;
+  }
+
+  .rd-pos-wallet-metric {
+    padding: 0.42rem 0.38rem;
+  }
+
+  .rd-pos-wallet-metric span {
+    font-size: 0.56rem;
+    letter-spacing: 0.015em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rd-pos-wallet-metric strong {
+    font-size: 0.8rem;
+  }
+
+  .rd-pos-member-tx-toggle {
+    padding: 0.45rem 0.62rem;
+    font-size: 0.74rem;
+    gap: 0.4rem;
+  }
+
+  .rd-pos-member-tx-toggle-left {
+    gap: 0.32rem;
+    overflow: hidden;
+  }
+
+  .rd-pos-member-tx-toggle-left > span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .rd-pos-member-tx-body {
+    padding: 0.45rem 0.6rem;
+  }
+}

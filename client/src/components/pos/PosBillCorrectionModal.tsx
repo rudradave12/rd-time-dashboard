@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Edit3, Minus, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import {
+  POS_PRICING_RULES,
   POS_SETUPS,
   type PosBill,
   type PosBillCreateLineInput,
@@ -9,8 +10,17 @@ import {
   type PosPaymentMode,
   type PosPricingMatrixResponse,
   type PosPricingRule,
+  type PosSetupCategory,
 } from '@rd-dashboard/shared';
 import { calculatePosBillPricing } from '../../utils/posPricing.ts';
+import {
+  buildPosGamingProductCatalog,
+  buildPosGamingProductSkuId,
+  formatPosGamingDurationLabel,
+  formatPosGamingPlayerLabel,
+  isQuantitySkuBillItem,
+  resolvePosGamingVariantLabel,
+} from '../../utils/posGamingProducts.ts';
 import {
   correctPosBill,
   fetchPosBillDetails,
@@ -34,7 +44,12 @@ export interface PosBillCorrectionModalProps {
 }
 
 interface EditableLineDraft {
+  readonly lineKey: string;
   readonly setupId: string;
+  readonly category?: PosSetupCategory;
+  readonly productSku?: string | null;
+  readonly durationMinutes?: number;
+  readonly quantity?: number;
   readonly playerCount: number;
   readonly initialHours: number;
   readonly extensionCount: number;
@@ -65,6 +80,7 @@ export function PosBillCorrectionModal({
   const [lines, setLines] = useState<EditableLineDraft[]>([]);
   const [foodLines, setFoodLines] = useState<PosBillFoodLineInput[]>([]);
   const [addSetupId, setAddSetupId] = useState<string>('');
+  const [addSkuId, setAddSkuId] = useState<string>('');
   const [addFoodId, setAddFoodId] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<PosPaymentMode>('FULL_UPI');
   const [cashAmountStr, setCashAmountStr] = useState<string>('0');
@@ -85,12 +101,31 @@ export function PosBillCorrectionModal({
     setCustomerName(target.customerName === 'Walk-in Customer' ? '' : target.customerName);
     setCustomerPhone(target.customerPhone ?? '');
     setLines(
-      target.items.map((item) => ({
-        setupId: item.setupId,
-        playerCount: item.playerCount,
-        initialHours: item.initialHours,
-        extensionCount: item.extensionCount,
-      })),
+      target.items.map((item) => {
+        if (isQuantitySkuBillItem(item)) {
+          const durMins = item.durationMinutes ?? (item.initialHours > 0 ? item.initialHours * 60 : 60);
+          const sku = item.productSku || buildPosGamingProductSkuId(item.categorySnapshot, item.playerCount, durMins);
+          return {
+            lineKey: `sku:${sku}`,
+            setupId: item.setupId,
+            category: item.categorySnapshot,
+            productSku: sku,
+            durationMinutes: durMins,
+            quantity: Math.max(1, Math.trunc(item.quantity ?? 1)),
+            playerCount: item.playerCount,
+            initialHours: durMins === 30 ? 0 : Math.trunc(durMins / 60),
+            extensionCount: 0,
+          };
+        }
+        return {
+          lineKey: `setup:${item.setupId}`,
+          setupId: item.setupId,
+          productSku: null,
+          playerCount: item.playerCount,
+          initialHours: item.initialHours,
+          extensionCount: item.extensionCount,
+        };
+      }),
     );
     setFoodLines(
       (target.foodItems ?? []).map((food) => ({
@@ -127,16 +162,30 @@ export function PosBillCorrectionModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [bill, isSubmitting, onClose]);
 
-  const { setups, rulesBySetupAndPlayers, foodItems } = useMemo(
+  const { setups, rulesBySetupAndPlayers, rulesList, foodItems } = useMemo(
     () => buildAuthoritativePricingMaps(pricingMatrix),
     [pricingMatrix],
   );
   const catalog = setups.length > 0 ? setups : POS_SETUPS;
   const foodCatalog = foodItems;
+  const gamingProductCatalog = useMemo(
+    () => buildPosGamingProductCatalog(catalog, rulesList.length > 0 ? rulesList : POS_PRICING_RULES),
+    [catalog, rulesList],
+  );
+
+  const isLegacyBill = useMemo(
+    () => lines.some((l) => !l.productSku) && !sourceBill?.items.some(isQuantitySkuBillItem),
+    [lines, sourceBill],
+  );
 
   const availableToAdd = useMemo(
-    () => catalog.filter((s) => !lines.some((line) => line.setupId === s.id)),
+    () => catalog.filter((s) => !lines.some((line) => !line.productSku && line.setupId === s.id)),
     [catalog, lines],
+  );
+
+  const availableSkusToAdd = useMemo(
+    () => gamingProductCatalog.filter((p) => !lines.some((line) => line.productSku === p.sku)),
+    [gamingProductCatalog, lines],
   );
 
   const availableFoodToAdd = useMemo(
@@ -160,6 +209,14 @@ export function PosBillCorrectionModal({
   }, [availableToAdd, addSetupId]);
 
   useEffect(() => {
+    if (availableSkusToAdd.length > 0 && !availableSkusToAdd.some((p) => p.sku === addSkuId)) {
+      setAddSkuId(availableSkusToAdd[0].sku);
+    } else if (availableSkusToAdd.length === 0) {
+      setAddSkuId('');
+    }
+  }, [availableSkusToAdd, addSkuId]);
+
+  useEffect(() => {
     if (availableFoodToAdd.length > 0 && !availableFoodToAdd.some((f) => f.id === addFoodId)) {
       setAddFoodId(availableFoodToAdd[0].id);
     } else if (availableFoodToAdd.length === 0) {
@@ -169,7 +226,7 @@ export function PosBillCorrectionModal({
 
   const correctedCalculation = useMemo(() => {
     if (lines.length === 0 && foodLines.length === 0) {
-      return { error: 'At least one gaming setup or food item must remain on the bill.', result: null };
+      return { error: 'At least one gaming product or food item must remain on the bill.', result: null };
     }
     if (rulesBySetupAndPlayers.size === 0) {
       return { error: 'Authoritative POS pricing rules are not loaded. Reload pricing before correcting.', result: null };
@@ -184,15 +241,19 @@ export function PosBillCorrectionModal({
       if (!rule) {
         return { error: `No active pricing rule for ${line.setupId} (${line.playerCount}P).`, result: null };
       }
-      const key = `${rule.category}::${rule.playerCount}`;
+      const key = `${rule.setupId ?? rule.category}::${rule.playerCount}`;
       if (!seen.has(key)) {
         seen.add(key);
         rules.push(rule);
       }
       inputs.push({
         setupId: line.setupId,
+        category: line.category,
+        productSku: line.productSku ?? undefined,
         playerCount: line.playerCount,
         initialHours: line.initialHours,
+        durationMinutes: line.durationMinutes,
+        quantity: line.quantity,
         extensionCount: line.extensionCount,
       });
     }
@@ -228,29 +289,54 @@ export function PosBillCorrectionModal({
 
   if (!bill || !sourceBill) return null;
 
-  const updateLine = (setupId: string, patch: Partial<EditableLineDraft>) => {
+  const updateLine = (lineKey: string, patch: Partial<EditableLineDraft>) => {
     setSubmitError(null);
     mutationIdRef.current = makeCorrectionMutationId();
     setLines((prev) =>
-      prev.map((l) => (l.setupId === setupId ? { ...l, ...patch } : l)),
+      prev.map((l) => (l.lineKey === lineKey ? { ...l, ...patch } : l)),
     );
   };
 
-  const removeLine = (setupId: string) => {
+  const removeLine = (lineKey: string) => {
     if (lines.length + foodLines.length <= 1) return;
     setSubmitError(null);
     mutationIdRef.current = makeCorrectionMutationId();
-    setLines((prev) => prev.filter((l) => l.setupId !== setupId));
+    setLines((prev) => prev.filter((l) => l.lineKey !== lineKey));
   };
 
   const addSelectedSetup = () => {
     if (!addSetupId) return;
-    if (lines.some((l) => l.setupId === addSetupId)) return;
+    const key = `setup:${addSetupId}`;
+    if (lines.some((l) => l.lineKey === key)) return;
     setSubmitError(null);
     mutationIdRef.current = makeCorrectionMutationId();
     setLines((prev) => [
       ...prev,
-      { setupId: addSetupId, playerCount: 1, initialHours: 1, extensionCount: 0 },
+      { lineKey: key, setupId: addSetupId, productSku: null, playerCount: 1, initialHours: 1, extensionCount: 0 },
+    ]);
+  };
+
+  const addSelectedGamingSku = () => {
+    if (!addSkuId) return;
+    const prod = gamingProductCatalog.find((p) => p.sku === addSkuId);
+    if (!prod) return;
+    const key = `sku:${prod.sku}`;
+    if (lines.some((l) => l.lineKey === key)) return;
+    setSubmitError(null);
+    mutationIdRef.current = makeCorrectionMutationId();
+    setLines((prev) => [
+      ...prev,
+      {
+        lineKey: key,
+        setupId: prod.canonicalSetupId,
+        category: prod.category,
+        productSku: prod.sku,
+        durationMinutes: prod.durationMinutes,
+        quantity: 1,
+        playerCount: prod.playerCount,
+        initialHours: prod.durationMinutes === 30 ? 0 : Math.trunc(prod.durationMinutes / 60),
+        extensionCount: 0,
+      },
     ]);
   };
 
@@ -337,8 +423,12 @@ export function PosBillCorrectionModal({
         customerPhone: customerPhone.trim() || null,
         lines: lines.map((l) => ({
           setupId: l.setupId,
+          category: l.category,
+          productSku: l.productSku ?? undefined,
           playerCount: l.playerCount,
           initialHours: l.initialHours,
+          durationMinutes: l.durationMinutes,
+          quantity: l.quantity,
           extensionCount: l.extensionCount,
         })),
         foodLines: foodLines.map((f) => ({
@@ -469,27 +559,53 @@ export function PosBillCorrectionModal({
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <span className="booking-field-label">Setups &amp; Durations ({lines.length})</span>
-              {availableToAdd.length > 0 && (
-                <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <select
-                    className="filter-select"
-                    aria-label="Add setup to correction"
-                    value={addSetupId}
-                    onChange={(e) => setAddSetupId(e.target.value)}
-                    style={{ padding: '0.35rem 0.65rem', fontSize: '0.78rem' }}
-                  >
-                    {availableToAdd.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.code} ({s.categoryLabel}, max {s.maxPlayers}P)
-                      </option>
-                    ))}
-                  </select>
-                  <button type="button" className="btn btn-secondary compact" onClick={addSelectedSetup}>
-                    <Plus size={13} />
-                    <span>Add Setup</span>
-                  </button>
-                </div>
+              <span className="booking-field-label">
+                {isLegacyBill ? `Setups & Durations (${lines.length})` : `Gaming Products (${lines.length})`}
+              </span>
+              {isLegacyBill ? (
+                availableToAdd.length > 0 && (
+                  <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <select
+                      className="filter-select"
+                      aria-label="Add setup to correction"
+                      value={addSetupId}
+                      onChange={(e) => setAddSetupId(e.target.value)}
+                      style={{ padding: '0.35rem 0.65rem', fontSize: '0.78rem' }}
+                    >
+                      {availableToAdd.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.code} ({s.categoryLabel}, max {s.maxPlayers}P)
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" className="btn btn-secondary compact" onClick={addSelectedSetup}>
+                      <Plus size={13} />
+                      <span>Add Setup</span>
+                    </button>
+                  </div>
+                )
+              ) : (
+                availableSkusToAdd.length > 0 && (
+                  <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <select
+                      className="filter-select"
+                      aria-label="Add gaming product to correction"
+                      value={addSkuId}
+                      onChange={(e) => setAddSkuId(e.target.value)}
+                      style={{ padding: '0.35rem 0.65rem', fontSize: '0.78rem' }}
+                    >
+                      {availableSkusToAdd.map((p) => (
+                        <option key={p.sku} value={p.sku}>
+                          {p.modelLabel ?? p.categoryLabel} · {p.durationLabel} · {p.playerLabel} (₹{p.unitPriceInr})
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" className="btn btn-secondary compact" onClick={addSelectedGamingSku}>
+                      <Plus size={13} />
+                      <span>Add Gaming</span>
+                    </button>
+                  </div>
+                )
               )}
             </div>
 
@@ -497,12 +613,89 @@ export function PosBillCorrectionModal({
               const setupInfo = catalog.find((s) => s.id === line.setupId);
               if (!setupInfo) return null;
               const rule = rulesBySetupAndPlayers.get(`${line.setupId}::${line.playerCount}`);
+
+              if (line.productSku) {
+                const durMins = line.durationMinutes ?? 60;
+                const qty = Math.max(1, Math.trunc(line.quantity ?? 1));
+                const matchedDurationOpt = rule?.durationOptions?.find(
+                  (d) => d.durationMinutes === durMins && d.isActive !== false,
+                );
+                const twoHourPrice =
+                  rule && typeof rule.twoHourRateInr === 'number' && rule.twoHourRateInr >= 0
+                    ? rule.twoHourRateInr
+                    : rule
+                      ? rule.hourlyRateInr * 2
+                      : 0;
+                const unitPrice = matchedDurationOpt
+                  ? matchedDurationOpt.priceInr
+                  : rule
+                    ? durMins === 30
+                      ? rule.extensionRate30mInr
+                      : durMins === 120
+                        ? twoHourPrice
+                        : rule.hourlyRateInr * Math.trunc(durMins / 60)
+                    : 0;
+                const lineTotal = unitPrice * qty;
+                const displayCategory =
+                  resolvePosGamingVariantLabel(setupInfo.code, setupInfo.category)
+                  ?? resolvePosGamingVariantLabel(setupInfo.id, setupInfo.category)
+                  ?? setupInfo.categoryLabel;
+                const label = `${displayCategory} · ${formatPosGamingDurationLabel(durMins)} · ${formatPosGamingPlayerLabel(line.playerCount)}`;
+
+                return (
+                  <div key={line.lineKey} className="pos-breakdown-group">
+                    <div className="pos-breakdown-cat-row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <span>
+                        {label} (@ ₹{unitPrice})
+                      </span>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <div className="pos-stepper">
+                          <button
+                            type="button"
+                            className="pos-stepper-btn"
+                            disabled={qty <= 1}
+                            onClick={() => updateLine(line.lineKey, { quantity: Math.max(1, qty - 1) })}
+                          >
+                            <Minus size={12} />
+                          </button>
+                          <strong style={{ fontFamily: 'var(--font-mono)', minWidth: '24px', textAlign: 'center' }}>
+                            {qty}
+                          </strong>
+                          <button
+                            type="button"
+                            className="pos-stepper-btn"
+                            disabled={qty >= 100}
+                            onClick={() => updateLine(line.lineKey, { quantity: Math.min(100, qty + 1) })}
+                          >
+                            <Plus size={12} />
+                          </button>
+                        </div>
+                        <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
+                          ₹{lineTotal}
+                        </span>
+                        {lines.length + foodLines.length > 1 && (
+                          <button
+                            type="button"
+                            className="btn btn-danger compact"
+                            onClick={() => removeLine(line.lineKey)}
+                            aria-label={`Remove ${label} from correction`}
+                            style={{ padding: '0.2rem 0.45rem' }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
               const lineTotal = rule
                 ? rule.hourlyRateInr * line.initialHours + rule.extensionRate30mInr * line.extensionCount
                 : 0;
 
               return (
-                <div key={line.setupId} className="pos-breakdown-group">
+                <div key={line.lineKey} className="pos-breakdown-group">
                   <div className="pos-breakdown-cat-row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
                     <span>
                       {setupInfo.code} · {setupInfo.categoryLabel} ({formatDurationHumanFriendly(line.initialHours * 60 + line.extensionCount * 30)})
@@ -515,7 +708,7 @@ export function PosBillCorrectionModal({
                         <button
                           type="button"
                           className="btn btn-danger compact"
-                          onClick={() => removeLine(line.setupId)}
+                          onClick={() => removeLine(line.lineKey)}
                           aria-label={`Remove ${setupInfo.code} from correction`}
                           style={{ padding: '0.2rem 0.45rem' }}
                         >
@@ -534,7 +727,7 @@ export function PosBillCorrectionModal({
                             key={cnt}
                             type="button"
                             className={`pos-mini-pill ${line.playerCount === cnt ? 'active' : ''}`}
-                            onClick={() => updateLine(line.setupId, { playerCount: cnt })}
+                            onClick={() => updateLine(line.lineKey, { playerCount: cnt })}
                           >
                             {cnt}P
                           </button>
@@ -549,7 +742,7 @@ export function PosBillCorrectionModal({
                           type="button"
                           className="pos-stepper-btn"
                           disabled={line.initialHours <= 1}
-                          onClick={() => updateLine(line.setupId, { initialHours: Math.max(1, line.initialHours - 1) })}
+                          onClick={() => updateLine(line.lineKey, { initialHours: Math.max(1, line.initialHours - 1) })}
                         >
                           <Minus size={12} />
                         </button>
@@ -560,7 +753,7 @@ export function PosBillCorrectionModal({
                           type="button"
                           className="pos-stepper-btn"
                           disabled={line.initialHours >= 24}
-                          onClick={() => updateLine(line.setupId, { initialHours: Math.min(24, line.initialHours + 1) })}
+                          onClick={() => updateLine(line.lineKey, { initialHours: Math.min(24, line.initialHours + 1) })}
                         >
                           <Plus size={12} />
                         </button>
@@ -574,7 +767,7 @@ export function PosBillCorrectionModal({
                           type="button"
                           className="pos-stepper-btn"
                           disabled={line.extensionCount <= 0}
-                          onClick={() => updateLine(line.setupId, { extensionCount: Math.max(0, line.extensionCount - 1) })}
+                          onClick={() => updateLine(line.lineKey, { extensionCount: Math.max(0, line.extensionCount - 1) })}
                         >
                           <Minus size={12} />
                         </button>
@@ -585,7 +778,7 @@ export function PosBillCorrectionModal({
                           type="button"
                           className="pos-stepper-btn"
                           disabled={line.extensionCount >= 24}
-                          onClick={() => updateLine(line.setupId, { extensionCount: Math.min(24, line.extensionCount + 1) })}
+                          onClick={() => updateLine(line.lineKey, { extensionCount: Math.min(24, line.extensionCount + 1) })}
                         >
                           <Plus size={12} />
                         </button>

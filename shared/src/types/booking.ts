@@ -48,6 +48,8 @@ export interface BookingRecord {
   playerCount: number;
   customerName: string;
   customerPhone?: string;
+  memberId?: string | null;
+  memberCode?: string | null;
   scheduledDate: string;        // YYYY-MM-DD
   scheduledStartTime: string;   // ISO 8601
   scheduledEndTime: string;     // ISO 8601
@@ -75,6 +77,8 @@ export interface CreateBookingStationDTO {
 export interface CreateBookingGroupDTO {
   customerName: string;
   customerPhone?: string;
+  memberId?: string | null;
+  memberCode?: string | null;
   scheduledDate: string;        // YYYY-MM-DD
   scheduledStartTime: string;   // ISO 8601 or HH:mm
   durationMinutes: number;      // 60, 90, 120, 150, 180, 210, 240, 270, 300
@@ -91,6 +95,8 @@ export interface CreateBookingDTO {
   playerCount: number;
   customerName: string;
   customerPhone?: string;
+  memberId?: string | null;
+  memberCode?: string | null;
   scheduledStartTime: string;
   durationMinutes: number;
   groupId?: string;

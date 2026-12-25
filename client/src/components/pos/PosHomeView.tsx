@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
@@ -28,7 +27,11 @@ import {
   getIstDateIsoFromMs,
 } from '../../utils/posAllBillsModel.ts';
 import { filterTodayIstBills } from '../../utils/posCategoryModel.ts';
-import { computeTodayPosCollection } from '../../utils/posSelectionModel.ts';
+import {
+  formatPosGamingDurationCompact,
+  isQuantitySkuBillItem,
+  resolvePosBillItemDisplayLabel,
+} from '../../utils/posGamingProducts.ts';
 import {
   getAllPosPrintJobs,
   recordPosPrintAttempt,
@@ -45,6 +48,7 @@ export interface PosHomeViewProps {
   readonly pendingOfflineSyncCount?: number;
   readonly onSyncOfflineBills?: () => Promise<void> | void;
   readonly onAddSale: () => void;
+  readonly onOpenTodaysCollection: () => void;
   readonly onSelectBill: (bill: PosBill) => void;
   readonly onDirectPrintBill?: (bill: PosBill) => Promise<string | void> | string | void;
 }
@@ -105,26 +109,20 @@ function PosCounterHeroIllustration() {
 
 export function PosHomeView({
   bills,
-  todaySummary,
-  useServerTodaySummary = false,
   loading = false,
   pendingOfflineSyncCount = 0,
   onSyncOfflineBills,
   onAddSale,
+  onOpenTodaysCollection,
   onSelectBill,
   onDirectPrintBill,
 }: PosHomeViewProps) {
-  const [collectionOpen, setCollectionOpen] = useState(false);
   const [printingBillId, setPrintingBillId] = useState<string | null>(null);
   const [printFeedback, setPrintFeedback] = useState<string | null>(null);
   const [printJobsVersion, setPrintJobsVersion] = useState(0);
   const [syncingNow, setSyncingNow] = useState(false);
 
   const todayIso = useMemo(() => getIstDateIsoFromMs(), []);
-  const todayCollection = useMemo(
-    () => computeTodayPosCollection(bills, todaySummary, todayIso, useServerTodaySummary),
-    [bills, todaySummary, todayIso, useServerTodaySummary],
-  );
 
   const todaysBills = useMemo(
     () => filterTodayIstBills(bills, todayIso),
@@ -136,17 +134,6 @@ export function PosHomeView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [printJobsVersion, bills],
   );
-
-  useEffect(() => {
-    if (!collectionOpen || typeof window === 'undefined') return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setCollectionOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [collectionOpen]);
 
   const handleQuickPrint = async (bill: PosBill) => {
     if (printingBillId) return;
@@ -217,89 +204,6 @@ export function PosHomeView({
     }
   };
 
-  const collectionModal = collectionOpen ? (
-    <div
-      className="rd-pos-collection-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="rd-pos-collection-title"
-      data-testid="pos-todays-collection-modal"
-      onClick={() => setCollectionOpen(false)}
-    >
-      <div className="rd-pos-collection-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="rd-pos-collection-head">
-          <div>
-            <span className="rd-pos-collection-eyebrow">RD POS COUNTER · DAILY REGISTER</span>
-            <h2 id="rd-pos-collection-title">Today&apos;s Collection</h2>
-            <p className="rd-pos-collection-date">{formatFullIstDate(todayCollection.businessDateIso)}</p>
-          </div>
-          <button
-            type="button"
-            className="apple-close-btn"
-            onClick={() => setCollectionOpen(false)}
-            aria-label="Close Today's Collection"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="rd-pos-collection-hero-total">
-          <span>Total POS Sales Today</span>
-          <strong className="tabular-nums" data-testid="pos-collection-total">
-            {formatInr(todayCollection.totalSalesInr)}
-          </strong>
-          <small className="tabular-nums">
-            {todayCollection.billsToday} {todayCollection.billsToday === 1 ? 'bill' : 'bills'} settled today
-          </small>
-        </div>
-
-        <div className="rd-pos-collection-grid">
-          <div className="rd-pos-collection-metric is-cash">
-            <div className="rd-pos-collection-metric-head">
-              <Banknote size={15} />
-              <span>Cash Collected</span>
-            </div>
-            <strong className="tabular-nums">{formatInr(todayCollection.cashCollectedInr)}</strong>
-            <span className="rd-pos-collection-pct tabular-nums">{todayCollection.cashSharePct}% share</span>
-          </div>
-
-          <div className="rd-pos-collection-metric is-upi">
-            <div className="rd-pos-collection-metric-head">
-              <Smartphone size={15} />
-              <span>UPI Collected</span>
-            </div>
-            <strong className="tabular-nums">{formatInr(todayCollection.upiCollectedInr)}</strong>
-            <span className="rd-pos-collection-pct tabular-nums">{todayCollection.upiSharePct}% share</span>
-          </div>
-        </div>
-
-        <div
-          className="rd-pos-collection-split-bar"
-          aria-label={`Cash ${todayCollection.cashSharePct} percent, UPI ${todayCollection.upiSharePct} percent`}
-        >
-          <div
-            className="rd-pos-collection-split-cash"
-            style={{ width: `${todayCollection.cashSharePct}%` }}
-          />
-          <div
-            className="rd-pos-collection-split-upi"
-            style={{ width: `${todayCollection.upiSharePct}%` }}
-          />
-        </div>
-
-        <div className="rd-pos-collection-foot">
-          <button
-            type="button"
-            className="rd-pos-collection-close-btn"
-            onClick={() => setCollectionOpen(false)}
-          >
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
-
   return (
     <div className="rd-pos-home" data-testid="pos-home-view">
       {/* Main Counter Hero Card */}
@@ -329,12 +233,12 @@ export function PosHomeView({
         </div>
       </section>
 
-      {/* Secondary Quick Access — Today's Collection */}
+      {/* Secondary Quick Access — Dedicated Today's Collection Page */}
       <section className="rd-pos-home-secondary" aria-label="Counter quick access">
         <button
           type="button"
           className="rd-pos-home-quick-card"
-          onClick={() => setCollectionOpen(true)}
+          onClick={onOpenTodaysCollection}
           data-testid="pos-home-todays-collection-btn"
         >
           <span className="rd-pos-home-quick-ico" aria-hidden="true">
@@ -342,7 +246,7 @@ export function PosHomeView({
           </span>
           <span className="rd-pos-home-quick-copy">
             <strong>Today&apos;s Collection</strong>
-            <span>Tap to inspect today&apos;s Cash, UPI &amp; bill totals</span>
+            <span>Cash, UPI, Wallet &amp; Split daily breakdown</span>
           </span>
           <ChevronRight size={18} className="rd-pos-home-quick-arrow" aria-hidden="true" />
         </button>
@@ -432,9 +336,20 @@ export function PosHomeView({
             {todaysBills.map((bill) => {
               const mode = classifyPosBillPaymentMode(bill);
               const customer = formatPosBillCustomerDisplay(bill);
+              const walletAmt = bill.walletAmountInr ?? 0;
               const modeClass =
-                mode === 'FULL_CASH' ? 'is-cash' : mode === 'FULL_UPI' ? 'is-upi' : 'is-split';
-              const setupNames = (bill.items ?? []).map((i) => i.setupCodeSnapshot || i.setupNameSnapshot);
+                mode === 'FULL_CASH'
+                  ? 'is-cash'
+                  : mode === 'FULL_UPI'
+                    ? 'is-upi'
+                    : mode === 'FULL_WALLET'
+                      ? 'is-wallet'
+                      : 'is-split';
+              const setupNames = (bill.items ?? []).map((i) =>
+                isQuantitySkuBillItem(i)
+                  ? `${resolvePosBillItemDisplayLabel(i)} · ${formatPosGamingDurationCompact(i.durationMinutes ?? 60)} · ${i.playerCount}P ×${i.quantity ?? 1}`
+                  : (i.setupCodeSnapshot || i.setupNameSnapshot),
+              );
               const foodUnits = (bill.foodItems ?? []).reduce((sum, f) => sum + f.quantity, 0);
               const printJob = printJobsMap[bill.id];
               const isPrintPending =
@@ -484,7 +399,14 @@ export function PosHomeView({
                   {/* Middle Semantic Content Block: Customer + Setups/Food + Prominent Total */}
                   <div className="rd-pos-bill-card-body">
                     <div className="rd-pos-bill-card-info">
-                      <strong className="rd-pos-bill-card-customer">{customer}</strong>
+                      <strong className="rd-pos-bill-card-customer">
+                        {customer}
+                        {bill.memberCode && (
+                          <span className="rd-record-member-badge" style={{ marginLeft: '0.4rem' }}>
+                            {bill.memberCode}
+                          </span>
+                        )}
+                      </strong>
 
                       <div className="rd-pos-bill-card-contents">
                         {setupNames.length > 0 && (
@@ -517,6 +439,8 @@ export function PosHomeView({
                             <Banknote size={11} aria-hidden="true" />
                           ) : mode === 'FULL_UPI' ? (
                             <Smartphone size={11} aria-hidden="true" />
+                          ) : mode === 'FULL_WALLET' ? (
+                            <Wallet size={11} aria-hidden="true" />
                           ) : (
                             <Split size={11} aria-hidden="true" />
                           )}
@@ -530,8 +454,9 @@ export function PosHomeView({
                       <strong className="rd-pos-bill-card-total-val tabular-nums">
                         {formatInr(bill.totalAmountInr)}
                       </strong>
-                      {mode === 'PARTIAL_CASH_UPI' && (
+                      {(mode === 'PARTIAL_CASH_UPI' || mode === 'PARTIAL_WALLET') && (
                         <span className="rd-pos-bill-card-split-note tabular-nums">
+                          {walletAmt > 0 ? `W ₹${walletAmt} · ` : ''}
                           C ₹{bill.cashAmountInr} · U ₹{bill.upiAmountInr}
                         </span>
                       )}
@@ -577,10 +502,6 @@ export function PosHomeView({
           </div>
         )}
       </section>
-
-      {collectionModal && typeof document !== 'undefined' && document.body
-        ? createPortal(collectionModal, document.body)
-        : collectionModal}
     </div>
   );
 }

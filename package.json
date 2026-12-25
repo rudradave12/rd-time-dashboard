@@ -10,7 +10,7 @@
     "client"
   ],
   "scripts": {
-    "dev": "npm run dev:client",
+    "dev": "npm --workspace=@rd-dashboard/client run dev",
     "dev:legacy": "concurrently -k -n \"SERVER,CLIENT\" -c \"cyan.bold,magenta.bold\" \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "npm --workspace=@rd-dashboard/server run dev",
     "dev:client": "npm --workspace=@rd-dashboard/client run dev",
@@ -22,8 +22,9 @@
     "build:client": "npm --workspace=@rd-dashboard/client run build",
     "preview": "npm --workspace=@rd-dashboard/client run preview",
     "lint": "npm --workspace=@rd-dashboard/client run lint",
-    "test": "node scripts/test-production-readiness.mjs && node scripts/test-time-presentation.cjs && node scripts/test-midnight-and-operations-boundary.mjs && node scripts/test-session-availability-and-state.mjs && node scripts/run-ts-unit-tests.mjs && node scripts/test-pos-billing.mjs && node scripts/test-pos-exports.mjs && node scripts/test-pos-db-migrations.mjs && node scripts/test-booking-food-and-payment.mjs && node scripts/test-backend-integration-reconciliation.mjs && node scripts/test-history-integrity.mjs && node scripts/test-next-available-mode.mjs --unit-only && node scripts/test-upgrade-regressions.mjs && node scripts/security-audit-gate.mjs",
+    "test": "cross-env TZ=Asia/Kolkata sh -c 'node scripts/test-production-readiness.mjs && node scripts/test-time-presentation.cjs && node scripts/test-midnight-and-operations-boundary.mjs && node scripts/test-session-availability-and-state.mjs && node scripts/run-ts-unit-tests.mjs && node scripts/test-pos-billing.mjs && node scripts/test-pos-exports.mjs && node scripts/test-pos-db-migrations.mjs && node scripts/test-digital-wallet-migration.mjs && node scripts/test-booking-food-and-payment.mjs && node scripts/test-backend-integration-reconciliation.mjs && node scripts/test-history-integrity.mjs && node scripts/test-next-available-mode.mjs --unit-only && node scripts/test-upgrade-regressions.mjs && node scripts/security-audit-gate.mjs && npm --workspace=@rd-dashboard/server exec -- tsx --test src/services/deviceSessionService.test.ts src/services/firebaseAdminService.test.ts src/services/supabaseCapabilitiesProbe.test.ts src/middleware/roleAccess.test.ts'",
     "test:browser": "node scripts/test-mobile-responsive-hardening.mjs",
+    "test:postgres17": "node scripts/test-postgres17-validation.mjs",
     "start:legacy": "npm --workspace=@rd-dashboard/server run start"
   },
   "devDependencies": {

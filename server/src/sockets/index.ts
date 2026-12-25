@@ -3,7 +3,17 @@ import { Server as HttpServer } from 'http';
 import { Server as HttpsServer } from 'https';
 import { SOCKET_EVENTS, PingPayload, PongPayload, SystemStatusPayload } from '@rd-dashboard/shared';
 import { config } from '../config/index.js';
-import { hasDashboardAccess, isDashboardAccessRequired } from '../middleware/dashboardAccess.js';
+import {
+  isDashboardAccessRequired,
+  isFirebaseAuthenticationEnabled,
+  verifyAuthorizedFirebaseUser,
+  verifyDashboardAccessToken,
+} from '../middleware/dashboardAccess.js';
+import {
+  deviceSessionRegistry,
+  sanitizeSessionId,
+  SESSION_SUPERSEDED_MESSAGE,
+} from '../services/deviceSessionService.js';
 
 let ioInstance: SocketIOServer | null = null;
 
@@ -28,7 +38,41 @@ export function initSockets(httpServer: HttpServer | HttpsServer): SocketIOServe
   ioInstance = io;
 
   io.use(async (socket, next) => {
-    if (!isDashboardAccessRequired() || await hasDashboardAccess(socket.handshake.auth?.accessToken)) {
+    if (!isDashboardAccessRequired()) {
+      next();
+      return;
+    }
+
+    const token = socket.handshake.auth?.accessToken;
+    if (isFirebaseAuthenticationEnabled()) {
+      const identity = await verifyAuthorizedFirebaseUser(token);
+      if (!identity || !identity.role) {
+        next(new Error('Approved Firebase staff or admin account is required.'));
+        return;
+      }
+
+      const clientSessionId = sanitizeSessionId(socket.handshake.auth?.deviceSessionId);
+      if (clientSessionId || deviceSessionRegistry.getActiveSession(identity.uid)) {
+        const sessionCheck = await deviceSessionRegistry.verifyActiveRequestSession(
+          identity.uid,
+          clientSessionId,
+        );
+        if (!sessionCheck.valid) {
+          next(new Error(sessionCheck.message || SESSION_SUPERSEDED_MESSAGE));
+          return;
+        }
+      }
+
+      socket.data.firebaseUid = identity.uid;
+      socket.data.userRole = identity.role;
+      if (clientSessionId) {
+        socket.data.deviceSessionId = clientSessionId;
+      }
+      next();
+      return;
+    }
+
+    if (verifyDashboardAccessToken(token)) {
       next();
       return;
     }

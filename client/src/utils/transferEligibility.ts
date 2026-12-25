@@ -1,12 +1,13 @@
 /**
  * Transfer Setup Eligibility Engine
  *
- * Evaluates all 16 physical gaming setups for live session transfers:
- * - 32" PS4: 32 A PS4, 32 B PS4, 32 C PS4 (Max 1P)
- * - 50" PS5: 50 A PS5, 50 B PS5 (Max 2P)
- * - 50" PS4: 50 C PS4 (Max 2P)
+ * Evaluates all 16 physical gaming setups for live session transfers & splits:
  * - 65" PS5: 65 A PS5, 65 B PS5 (Max 4P)
- * - PC: PRO PC 01, PRO PC 02, PC 03 - PC 08 (Max 1P)
+ * - 50" PS5: 50 A PS5, 50 B PS5 (Max 2P)
+ * - 50" PS4: 50 C PS4 (32-ps4-d, Max 2P)
+ * - 32" PS4: 32 A PS4, 32 B PS4, 32 C PS4 (Max 1P)
+ * - Pro PC: PRO PC 01, PRO PC 02 (Max 1P)
+ * - Reg PC: PC 03 - PC 08 (Max 1P)
  *
  * Enforces capacity, active session collision, future booking overlap, and maintenance status.
  */
@@ -34,6 +35,14 @@ export type TransferCardStatus =
   | 'CAPACITY_EXCEEDED'
   | 'UNAVAILABLE';
 
+export type TransferSetupGroupKey =
+  | '65_ps5'
+  | '50_ps5'
+  | '50_ps4'
+  | '32_ps4'
+  | 'pro_pc'
+  | 'reg_pc';
+
 export interface StationSimple {
   id: string;
   name: string;
@@ -47,6 +56,8 @@ export interface SetupTransferOption {
   stationId: string;
   stationName: string;
   category: '32_ps4' | '50_ps5' | '50_ps4' | '65_ps5' | 'pc';
+  groupKey: TransferSetupGroupKey;
+  specLabel: string;
   platform: 'PS4' | 'PS5' | 'PC';
   maxPlayers: number;
   status: TransferCardStatus;
@@ -57,21 +68,50 @@ export interface SetupTransferOption {
   nextBookingTime?: string;
 }
 
+export interface EvaluateTransferOptionsConfig {
+  /**
+   * When true (default for live session multi-setup transfer/split), any free station
+   * with maxPlayers >= 1 is eligible to receive a subset of players even if
+   * sourcePlayerCount > station.maxPlayers.
+   * When false (single 1-to-1 booking or legacy full-group mode), stations smaller than
+   * sourcePlayerCount are marked UNAVAILABLE (CAPACITY_EXCEEDED).
+   */
+  allowSplitCapacity?: boolean;
+}
+
 /**
  * Canonical ordering of the 16 setups grouped logically for visual presentation
  */
 export const ORDERED_SETUP_IDS: string[] = [
-  // 32" PS4
-  '32-ps4-a', '32-ps4-b', '32-ps4-c',
+  // 65" PS5
+  '65-ps5-a', '65-ps5-b',
   // 50" PS5
   '50-ps5-a', '50-ps5-b',
   // 50" PS4
   '32-ps4-d',
-  // 65" PS5
-  '65-ps5-a', '65-ps5-b',
-  // PC Arena
-  'pc-01', 'pc-02', 'pc-03', 'pc-04', 'pc-05', 'pc-06', 'pc-07', 'pc-08',
+  // 32" PS4
+  '32-ps4-a', '32-ps4-b', '32-ps4-c',
+  // Pro PC
+  'pc-01', 'pc-02',
+  // Reg PC
+  'pc-03', 'pc-04', 'pc-05', 'pc-06', 'pc-07', 'pc-08',
 ];
+
+export function resolveTransferGroupKey(
+  stationId: string,
+  category: SetupCapacityRule['category'],
+): { groupKey: TransferSetupGroupKey; specLabel: string } {
+  if (category === '65_ps5') return { groupKey: '65_ps5', specLabel: '65" PS5' };
+  if (category === '50_ps5') return { groupKey: '50_ps5', specLabel: '50" PS5' };
+  if (category === '50_ps4' || stationId === '32-ps4-d') {
+    return { groupKey: '50_ps4', specLabel: '50" PS4' };
+  }
+  if (category === '32_ps4') return { groupKey: '32_ps4', specLabel: '32" PS4' };
+  if (stationId === 'pc-01' || stationId === 'pc-02') {
+    return { groupKey: 'pro_pc', specLabel: 'Pro PC' };
+  }
+  return { groupKey: 'reg_pc', specLabel: 'Reg PC' };
+}
 
 /**
  * Evaluate all 16 physical setups for transfer eligibility of the given session or scheduled booking
@@ -81,11 +121,13 @@ export function evaluateTransferEligibility(
   stations: StationSimple[] = [],
   activeSessions: GameSession[] = [],
   bookings: BookingRecord[] = [],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  config: EvaluateTransferOptionsConfig = {},
 ): SetupTransferOption[] {
   const stationMap = new Map(stations.map((s) => [s.id, s]));
 
   const isBooking = 'scheduledStartTime' in target && !('mode' in target);
+  const allowSplitCapacity = !isBooking && Boolean(config.allowSplitCapacity);
   const targetStationId = target.stationId;
   const targetPlayerCount = target.playerCount || 1;
 
@@ -110,7 +152,6 @@ export function evaluateTransferEligibility(
   }
   const remainingEndMs = endMs;
 
-
   return ORDERED_SETUP_IDS.map((setupId) => {
     const registryRule: SetupCapacityRule = SETUP_CAPACITY_REGISTRY[setupId] || {
       id: setupId,
@@ -121,7 +162,10 @@ export function evaluateTransferEligibility(
     };
 
     const station = stationMap.get(setupId);
-    const stationName = station?.name || registryRule.name;
+    const stationName = setupId === '32-ps4-d'
+      ? '50 C PS4'
+      : (station?.name || registryRule.name);
+    const { groupKey, specLabel } = resolveTransferGroupKey(setupId, registryRule.category);
 
     // 1. Current Setup
     if (targetStationId === setupId) {
@@ -129,10 +173,12 @@ export function evaluateTransferEligibility(
         stationId: setupId,
         stationName,
         category: registryRule.category,
+        groupKey,
+        specLabel,
         platform: registryRule.platform,
         maxPlayers: registryRule.maxPlayers,
         status: 'CURRENT',
-        statusLabel: 'CURRENT',
+        statusLabel: 'SOURCE',
         isEligible: false,
         timingInfo: 'Current setup',
         reason: isBooking ? 'Current scheduled setup' : 'Current active session setup',
@@ -146,22 +192,26 @@ export function evaluateTransferEligibility(
         stationId: setupId,
         stationName,
         category: registryRule.category,
+        groupKey,
+        specLabel,
         platform: registryRule.platform,
         maxPlayers: registryRule.maxPlayers,
-        status: 'UNAVAILABLE',
-        statusLabel: 'UNAVAILABLE',
+        status: 'OUT_OF_SERVICE',
+        statusLabel: 'MAINTENANCE',
         isEligible: false,
         timingInfo: 'Under maintenance',
         reason: 'Station is under maintenance',
       };
     }
 
-    // 3. Player Capacity Exceeded
-    if (targetPlayerCount > registryRule.maxPlayers) {
+    // 3. Player Capacity Exceeded (for single-destination / booking mode only)
+    if (!allowSplitCapacity && targetPlayerCount > registryRule.maxPlayers) {
       return {
         stationId: setupId,
         stationName,
         category: registryRule.category,
+        groupKey,
+        specLabel,
         platform: registryRule.platform,
         maxPlayers: registryRule.maxPlayers,
         status: 'UNAVAILABLE',
@@ -181,7 +231,7 @@ export function evaluateTransferEligibility(
         activeSessions,
         bookings,
         excludeBookingId,
-        targetPlayerCount
+        targetPlayerCount,
       );
 
       if (!slotCheck.available) {
@@ -207,6 +257,8 @@ export function evaluateTransferEligibility(
           stationId: setupId,
           stationName,
           category: registryRule.category,
+          groupKey,
+          specLabel,
           platform: registryRule.platform,
           maxPlayers: registryRule.maxPlayers,
           status,
@@ -217,13 +269,12 @@ export function evaluateTransferEligibility(
         };
       }
 
-      // No conflict in window: check subsequent bookings after endMs
       const upcomingBookings = bookings
         .filter((b) => b.stationId === setupId && ['SCHEDULED', 'READY'].includes(b.status) && b.id !== excludeBookingId)
         .sort((a, b) => new Date(a.scheduledStartTime).getTime() - new Date(b.scheduledStartTime).getTime());
 
       const nextBooking = upcomingBookings.find(
-        (b) => new Date(b.scheduledStartTime).getTime() >= endMs
+        (b) => new Date(b.scheduledStartTime).getTime() >= endMs,
       );
       const nextBookingStr = nextBooking
         ? `${formatClockTime12(nextBooking.scheduledStartTime)} → ${formatClockTime12(nextBooking.scheduledEndTime)}`
@@ -233,10 +284,12 @@ export function evaluateTransferEligibility(
         stationId: setupId,
         stationName,
         category: registryRule.category,
+        groupKey,
+        specLabel,
         platform: registryRule.platform,
         maxPlayers: registryRule.maxPlayers,
         status: 'AVAILABLE',
-        statusLabel: 'AVAILABLE NOW',
+        statusLabel: 'OPEN',
         isEligible: true,
         timingInfo: nextBookingStr ? `Next booking ${nextBookingStr}` : 'Free rest of day',
         reason: nextBookingStr ? `Reserved ${nextBookingStr}` : 'No further bookings today',
@@ -247,7 +300,7 @@ export function evaluateTransferEligibility(
     // 5. Active GameSession: Occupied by another active or paused session
     const session = target as GameSession;
     const occupyingSession = activeSessions.find(
-      (s) => s.stationId === setupId && s.id !== session.id && isSessionActiveInOperatingDay(s, nowMs)
+      (s) => s.stationId === setupId && s.id !== session.id && isSessionActiveInOperatingDay(s, nowMs),
     );
 
     if (occupyingSession) {
@@ -256,6 +309,8 @@ export function evaluateTransferEligibility(
           stationId: setupId,
           stationName,
           category: registryRule.category,
+          groupKey,
+          specLabel,
           platform: registryRule.platform,
           maxPlayers: registryRule.maxPlayers,
           status: 'OPEN_TIMER',
@@ -266,9 +321,9 @@ export function evaluateTransferEligibility(
         };
       }
 
-      const startMs = new Date(occupyingSession.actualStartTime || occupyingSession.startTime).getTime();
-      const effEndMs = sessionEffectiveEndMs(occupyingSession) || (startMs + (occupyingSession.durationMinutes || 60) * 60_000);
-      const { closeTime } = getOperatingDayLimits(startMs);
+      const sStartMs = new Date(occupyingSession.actualStartTime || occupyingSession.startTime).getTime();
+      const effEndMs = sessionEffectiveEndMs(occupyingSession) || (sStartMs + (occupyingSession.durationMinutes || 60) * 60_000);
+      const { closeTime } = getOperatingDayLimits(sStartMs);
       const autoEndMs = Math.min(effEndMs + AUTO_END_OVERTIME_SECONDS * 1000, closeTime.getTime());
       const nextAvailMs = autoEndMs + INTERNAL_SAFETY_BUFFER_MS;
       const isOverdue = nowMs > effEndMs;
@@ -278,12 +333,14 @@ export function evaluateTransferEligibility(
           stationId: setupId,
           stationName,
           category: registryRule.category,
+          groupKey,
+          specLabel,
           platform: registryRule.platform,
           maxPlayers: registryRule.maxPlayers,
           status: 'TIME_OVER',
           statusLabel: 'TIME OVER',
           isEligible: false,
-          timingInfo: `Automatic end ${formatClockTime12(autoEndMs)}`,
+          timingInfo: `Auto end ${formatClockTime12(autoEndMs)}`,
           reason: `Available after ${formatClockTime12(nextAvailMs)}`,
         };
       }
@@ -293,12 +350,14 @@ export function evaluateTransferEligibility(
         stationId: setupId,
         stationName,
         category: registryRule.category,
+        groupKey,
+        specLabel,
         platform: registryRule.platform,
         maxPlayers: registryRule.maxPlayers,
         status: 'ACTIVE',
         statusLabel: 'ACTIVE',
         isEligible: false,
-        timingInfo: `Ends ${formatClockTime12(effEndMs)} (${remMins} min remaining)`,
+        timingInfo: `Ends ${formatClockTime12(effEndMs)} (${remMins}m left)`,
         reason: `Available after ${formatClockTime12(nextAvailMs)}`,
       };
     }
@@ -322,6 +381,8 @@ export function evaluateTransferEligibility(
           stationId: setupId,
           stationName,
           category: registryRule.category,
+          groupKey,
+          specLabel,
           platform: registryRule.platform,
           maxPlayers: registryRule.maxPlayers,
           status: 'BOOKED',
@@ -345,20 +406,22 @@ export function evaluateTransferEligibility(
           stationId: setupId,
           stationName,
           category: registryRule.category,
+          groupKey,
+          specLabel,
           platform: registryRule.platform,
           maxPlayers: registryRule.maxPlayers,
           status: 'BOOKED',
           statusLabel: 'BOOKED',
           isEligible: false,
-          timingInfo: `Reservation at ${startStr} → ${endStr}`,
+          timingInfo: `Booking ${startStr} → ${endStr}`,
           reason: `Booking for ${soonBooking.customerName || 'Customer'} starts soon`,
         };
       }
     }
 
-    // 7. Available! Check if there is a later booking to show info
+    // 7. Available!
     const nextBooking = upcomingBookings.find(
-      (b) => new Date(b.scheduledStartTime).getTime() > (isFixed ? remainingEndMs : nowMs)
+      (b) => new Date(b.scheduledStartTime).getTime() > (isFixed ? remainingEndMs : nowMs),
     );
     const nextBookingStr = nextBooking
       ? `${formatClockTime12(nextBooking.scheduledStartTime)} → ${formatClockTime12(nextBooking.scheduledEndTime)}`
@@ -368,14 +431,28 @@ export function evaluateTransferEligibility(
       stationId: setupId,
       stationName,
       category: registryRule.category,
+      groupKey,
+      specLabel,
       platform: registryRule.platform,
       maxPlayers: registryRule.maxPlayers,
       status: 'AVAILABLE',
-      statusLabel: 'AVAILABLE NOW',
+      statusLabel: 'OPEN',
       isEligible: true,
       timingInfo: nextBookingStr ? `Next booking ${nextBookingStr}` : 'Free rest of day',
       reason: nextBookingStr ? `Reserved ${nextBookingStr}` : 'No upcoming bookings today',
       nextBookingTime: nextBooking ? formatClockTime12(nextBooking.scheduledStartTime) : undefined,
     };
+  });
+}
+
+export function evaluateMultiSetupTransferOptions(
+  session: GameSession,
+  stations: StationSimple[] = [],
+  activeSessions: GameSession[] = [],
+  bookings: BookingRecord[] = [],
+  nowMs: number = Date.now(),
+): SetupTransferOption[] {
+  return evaluateTransferEligibility(session, stations, activeSessions, bookings, nowMs, {
+    allowSplitCapacity: true,
   });
 }

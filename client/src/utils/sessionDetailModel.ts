@@ -428,3 +428,89 @@ export function resolveSetupOrSessionDetail(params: {
     billing: buildSessionBillingSummary(null),
   };
 }
+
+export interface SessionOrderDisplayRow {
+  readonly id: string;
+  readonly foodName: string;
+  readonly quantity: number;
+  readonly sourceTag: 'Pre-order' | 'Food Order' | 'POS';
+  readonly createdAt: string;
+  readonly amountInr: number | null;
+  readonly paymentStatus: 'PAID' | 'UNPAID' | 'PARTIALLY_PAID';
+  readonly amountDueInr: number | null;
+}
+
+export interface PartitionedSessionOrders {
+  readonly preOrders: readonly SessionOrderDisplayRow[];
+  readonly foodOrders: readonly SessionOrderDisplayRow[];
+}
+
+/**
+ * Separates attached session orders into Pre-orders (added before/at timer start)
+ * and Food Orders (added after timer start), computing real payment state and amount due.
+ */
+export function partitionSessionOrders(session: GameSession | null): PartitionedSessionOrders {
+  if (!session || !Array.isArray(session.foodOrders) || session.foodOrders.length === 0) {
+    return { preOrders: [], foodOrders: [] };
+  }
+
+  const startMs = Date.parse(session.actualStartTime || session.startTime || '');
+  const hasFinalBill = Boolean(session.sessionBill);
+  const preOrders: SessionOrderDisplayRow[] = [];
+  const foodOrders: SessionOrderDisplayRow[] = [];
+
+  for (const order of session.foodOrders) {
+    const qty = Math.max(0, Number(order.quantity) || 0);
+    const createdMs = Date.parse(order.createdAt || '');
+    const explicitKind = order.orderKind;
+
+    const isPreOrder =
+      explicitKind === 'PRE_ORDER'
+      || (!explicitKind && Number.isFinite(startMs) && Number.isFinite(createdMs) && createdMs <= startMs + 5000);
+
+    const sourceTag: 'Pre-order' | 'Food Order' | 'POS' =
+      explicitKind === 'POS' ? 'POS' : isPreOrder ? 'Pre-order' : 'Food Order';
+
+    const rawUnit = typeof order.unitPriceInr === 'number' && Number.isFinite(order.unitPriceInr)
+      ? order.unitPriceInr
+      : null;
+    const rawLine = typeof order.lineTotalInr === 'number' && Number.isFinite(order.lineTotalInr)
+      ? order.lineTotalInr
+      : rawUnit !== null
+        ? rawUnit * qty
+        : null;
+
+    const paymentStatus: 'PAID' | 'UNPAID' | 'PARTIALLY_PAID' = hasFinalBill
+      ? 'PAID'
+      : order.paymentStatus ?? 'UNPAID';
+
+    const paidAmt =
+      paymentStatus === 'PAID' && rawLine !== null
+        ? rawLine
+        : typeof order.paidAmountInr === 'number' && Number.isFinite(order.paidAmountInr)
+          ? Math.max(0, order.paidAmountInr)
+          : 0;
+
+    const amountDueInr =
+      rawLine === null ? null : Math.max(0, Math.round(rawLine - paidAmt));
+
+    const row: SessionOrderDisplayRow = {
+      id: order.id,
+      foodName: order.foodName,
+      quantity: qty,
+      sourceTag,
+      createdAt: order.createdAt || '',
+      amountInr: rawLine !== null ? Math.round(rawLine) : null,
+      paymentStatus,
+      amountDueInr,
+    };
+
+    if (isPreOrder) {
+      preOrders.push(row);
+    } else {
+      foodOrders.push(row);
+    }
+  }
+
+  return { preOrders, foodOrders };
+}

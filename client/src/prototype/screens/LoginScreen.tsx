@@ -170,7 +170,7 @@ export function LoginScreen({
         <div className="rd-login-hero">
           <RdEmblemFrame
             size="sm"
-            alt="RD Time 3D emblem"
+            alt="RD GAME ZONE logo"
           />
           <div className="rd-login-heading-group">
             <RdTypography variant="headline-lg-mobile" as="h1">

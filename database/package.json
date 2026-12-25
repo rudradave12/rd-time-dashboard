@@ -15,6 +15,7 @@
     "build": "tsc"
   },
   "dependencies": {
+    "@rd-dashboard/shared": "*",
     "better-sqlite3": "^11.8.1"
   },
   "devDependencies": {

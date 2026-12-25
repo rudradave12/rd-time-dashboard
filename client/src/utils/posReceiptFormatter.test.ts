@@ -5,6 +5,7 @@ import {
   formatPosBillEscPos,
   formatPosBillHtml,
   formatPosBillReceipt,
+  formatProvisionalSessionSlip,
 } from './posReceiptFormatter.ts';
 
 function buildSampleBill(overrides: Partial<PosBill> = {}): PosBill {
@@ -154,4 +155,63 @@ test('Walk-in Customer is omitted from compact 58mm receipt header metadata', ()
   assert.ok(!receipt.html.includes('Walk-in Customer'));
   const escText = receipt.lines.map((l) => l.text).join('\n');
   assert.ok(!escText.includes('Walk-in Customer'));
+});
+
+test('58mm receipt includes Member ID and Wallet Paid when settled via Digital Wallet', () => {
+  const walletBill = buildSampleBill({
+    memberCode: 'RD-001025',
+    paymentMode: 'PARTIAL_WALLET',
+    cashAmountInr: 190,
+    upiAmountInr: 200,
+    walletAmountInr: 500,
+  });
+  const receipt = formatPosBillReceipt(walletBill);
+  assert.ok(receipt.html.includes('RD-001025'));
+  assert.ok(receipt.html.includes('Wallet Debited'));
+  assert.ok(receipt.html.includes('WALLET + CASH + UPI'));
+  const escText = receipt.lines.map((l) => l.text).join('\n');
+  assert.ok(escText.includes('Member ID: RD-001025'));
+  assert.ok(escText.includes('Wallet Paid:'));
+});
+
+test('formatProvisionalSessionSlip outputs SESSION SLIP — NOT FINAL BILL with no payment collected', () => {
+  const slip = formatProvisionalSessionSlip({
+    customerName: 'Kabir Mehta',
+    memberCode: 'RD-000105',
+    setups: [
+      {
+        stationName: '50-A PS5',
+        stationCode: '50-PS5-A',
+        playerCount: 2,
+        durationMinutes: 120,
+        estimatedAmountInr: 360,
+      },
+    ],
+    preOrderItems: [
+      {
+        name: 'Cold Coffee',
+        quantity: 2,
+        unitPriceInr: 90,
+        lineTotalInr: 180,
+      },
+    ],
+    setupSubtotalInr: 360,
+    foodSubtotalInr: 180,
+    estimatedTotalInr: 540,
+  });
+
+  assert.ok(slip.html.includes('SESSION SLIP'));
+  assert.ok(slip.html.includes('NOT FINAL BILL'));
+  assert.ok(slip.html.includes('NO PAYMENT COLLECTED'));
+  assert.ok(slip.html.includes('Cold Coffee'));
+  assert.ok(slip.html.includes('Pre-order'));
+  assert.ok(!slip.html.includes('PAID (CONFIRMED)'));
+
+  for (const line of slip.lines) {
+    const maxLen = line.large ? 16 : 32;
+    assert.ok(line.text.length <= maxLen, `Slip line exceeded ${maxLen}: "${line.text}"`);
+  }
+  const escText = slip.lines.map((l) => l.text).join('\n');
+  assert.ok(escText.includes('SESSION SLIP - NOT FINAL BILL'));
+  assert.ok(escText.includes('NO PAYMENT COLLECTED'));
 });

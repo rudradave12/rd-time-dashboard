@@ -1,7 +1,9 @@
 import { Router, Request, Response } from 'express';
+import { requireRole } from '../middleware/auth.js';
 import { getDashboardSummaryFromDb, getAllStationsFromDb } from '@rd-dashboard/database';
 
 export const dashboardRouter = Router();
+dashboardRouter.use(requireRole(['admin', 'staff']));
 
 dashboardRouter.get('/summary', (_req: Request, res: Response) => {
   try {

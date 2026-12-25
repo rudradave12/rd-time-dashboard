@@ -311,7 +311,7 @@ export function PosFinancialsView({
                 <div className="rd-posf-ledger-list">
                   <div className="rd-posf-ledger-row">
                     <div className="rd-posf-ledger-copy">
-                      <strong>Full Cash Bills</strong>
+                      <strong>Cash Bills</strong>
                       <span>
                         {paymentSplit.fullCashCount} {paymentSplit.fullCashCount === 1 ? 'bill' : 'bills'}
                       </span>
@@ -323,7 +323,7 @@ export function PosFinancialsView({
 
                   <div className="rd-posf-ledger-row">
                     <div className="rd-posf-ledger-copy">
-                      <strong>Full UPI Bills</strong>
+                      <strong>UPI Bills</strong>
                       <span>
                         {paymentSplit.fullUpiCount} {paymentSplit.fullUpiCount === 1 ? 'bill' : 'bills'}
                       </span>

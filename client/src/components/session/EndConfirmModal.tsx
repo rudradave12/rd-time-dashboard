@@ -1,7 +1,15 @@
 import { formatClockTime12 } from '../../utils/timeFormat.js';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, CheckCircle2, Printer, RefreshCw, Save, Utensils } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Printer,
+  RefreshCw,
+  Save,
+  Utensils,
+} from 'lucide-react';
 import {
   getPublicSetupName,
   type ConsolidatedSessionFoodSummary,
@@ -24,16 +32,46 @@ import {
   parseGameChargeDraftInput,
   parseSessionGameplayAmountInput,
 } from '../../utils/sessionBilling.ts';
-import { SessionBillReceiptModal } from './SessionBillReceiptModal.tsx';
+import {
+  buildPreviewSessionBill,
+  DEFAULT_SESSION_RECEIPT_THEME,
+  SESSION_RECEIPT_THEMES,
+  type SessionReceiptThemeId,
+} from '../../utils/sessionReceiptFormatter.ts';
+import { useModalScrollLock } from '../../hooks/useModalScrollLock.ts';
+import { ReceiptThemePicker } from './ReceiptThemePicker.tsx';
 import '../../styles/session-billing.css';
+import '../../styles/session-flows-stitch.css';
+
+export interface FinalizedBillOutcome {
+  bill: SessionBill;
+  errorMessage?: string | null;
+  theme?: SessionReceiptThemeId;
+  printStatus?: SessionBill['printStatus'];
+}
 
 interface EndConfirmModalProps {
   session: GameSession | null;
   now?: number;
   onClose: () => void;
   onSuccess: () => void;
-  onFinalizedBill?: (outcome: { bill: SessionBill; errorMessage?: string | null }) => void;
+  onFinalizedBill?: (outcome: FinalizedBillOutcome) => void;
   onOpenFoodItems?: (session: GameSession) => void;
+  /** Optional preview hooks so /prototype exercises the exact production component. */
+  previewConsolidatedFood?: ConsolidatedSessionFoodSummary;
+  onPreviewFinalize?: (input: {
+    gameChargeInr: number;
+    theme: SessionReceiptThemeId;
+  }) => FinalizedBillOutcome;
+}
+
+function formatPausedCompact(seconds: number): string {
+  const mins = Math.floor(Math.max(0, seconds) / 60);
+  if (mins <= 0) return '';
+  if (mins < 60) return `${String(mins).padStart(2, '0')}m paused`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${h}h ${m}m paused`;
 }
 
 export function EndConfirmModal({
@@ -43,23 +81,35 @@ export function EndConfirmModal({
   onSuccess,
   onFinalizedBill,
   onOpenFoodItems,
+  previewConsolidatedFood,
+  onPreviewFinalize,
 }: EndConfirmModalProps) {
-  const [isCheckingBilling, setIsCheckingBilling] = useState<boolean>(true);
+  const isPreview = previewConsolidatedFood !== undefined || Boolean(onPreviewFinalize);
+  const [isCheckingBilling, setIsCheckingBilling] = useState<boolean>(!isPreview);
   const [billingLoadError, setBillingLoadError] = useState<string | null>(null);
-  const [foodSummary, setFoodSummary] = useState<ConsolidatedSessionFoodSummary | null>(null);
+  const [foodSummary, setFoodSummary] = useState<ConsolidatedSessionFoodSummary | null>(
+    previewConsolidatedFood ?? null,
+  );
   const [gameplayInput, setGameplayInput] = useState<string>('');
+  const [selectedTheme, setSelectedTheme] = useState<SessionReceiptThemeId>(
+    DEFAULT_SESSION_RECEIPT_THEME,
+  );
   const [hasTypedInput, setHasTypedInput] = useState<boolean>(false);
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState<boolean>(false);
   const [isSavingDraft, setIsSavingDraft] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [pendingSaveMutation, setPendingSaveMutation] = useState<{ signature: string; mutationId: string } | null>(null);
-  const [pendingMutation, setPendingMutation] = useState<{ signature: string; mutationId: string } | null>(null);
-  const [fallbackReceiptOutcome, setFallbackReceiptOutcome] = useState<{
-    bill: SessionBill;
-    errorMessage?: string | null;
+  const [pendingSaveMutation, setPendingSaveMutation] = useState<{
+    signature: string;
+    mutationId: string;
   } | null>(null);
+  const [pendingMutation, setPendingMutation] = useState<{
+    signature: string;
+    mutationId: string;
+  } | null>(null);
+
+  useModalScrollLock(Boolean(session));
 
   const sessionId = session?.id ?? null;
 
@@ -84,10 +134,11 @@ export function EndConfirmModal({
     const initialCharge =
       session?.pendingFoodBill?.gameplayAmountInr
       ?? session?.billingDraft?.gameChargeInr
+      ?? previewConsolidatedFood?.gameChargeInr
       ?? null;
     if (!sessionId) {
       setFoodSummary(null);
-      setGameplayInput(initialCharge !== null && initialCharge !== undefined ? String(initialCharge) : '');
+      setGameplayInput('');
       setHasTypedInput(false);
       setHasAttemptedSubmit(false);
       setDraftNotice(null);
@@ -95,19 +146,30 @@ export function EndConfirmModal({
       setBillingLoadError(null);
       setPendingSaveMutation(null);
       setPendingMutation(null);
-      setFallbackReceiptOutcome(null);
       return;
     }
-    setGameplayInput(initialCharge !== null && initialCharge !== undefined ? String(initialCharge) : '');
+    setGameplayInput(
+      initialCharge !== null && initialCharge !== undefined ? String(initialCharge) : '',
+    );
     setHasTypedInput(false);
     setHasAttemptedSubmit(false);
     setDraftNotice(null);
     setError(null);
+    setBillingLoadError(null);
     setPendingSaveMutation(null);
     setPendingMutation(null);
-    setFallbackReceiptOutcome(null);
+    setSelectedTheme(DEFAULT_SESSION_RECEIPT_THEME);
+
+    if (isPreview) {
+      setFoodSummary(previewConsolidatedFood ?? null);
+      setIsCheckingBilling(false);
+      return;
+    }
+
     void loadConsolidatedBilling(sessionId, initialCharge !== null && initialCharge !== undefined);
-  }, [sessionId, loadConsolidatedBilling]);
+    // Reset only when opening/switching a session — never on parent timer ticks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
 
   const parsedDraftCharge = useMemo(
     () => parseGameChargeDraftInput(gameplayInput),
@@ -118,42 +180,57 @@ export function EndConfirmModal({
     [gameplayInput],
   );
 
-  if (fallbackReceiptOutcome) {
-    return (
-      <SessionBillReceiptModal
-        bill={fallbackReceiptOutcome.bill}
-        mode="POST_CLOSE"
-        initialNotice={fallbackReceiptOutcome.errorMessage}
-        onClose={() => {
-          setFallbackReceiptOutcome(null);
-          onSuccess();
-          onClose();
-        }}
-      />
-    );
-  }
+  const setupDisplayName = session ? getPublicSetupName(session.stationId, session.stationName) : '';
+  const netPlayedSec = session ? calculateAuthoritativePlayedSeconds(session, now) : 0;
+  const playedDisplayHuman = formatSessionPlayedDuration(netPlayedSec);
+  const foodSubtotalInr = foodSummary?.foodSubtotalInr ?? 0;
+
+  const previewBill = useMemo(() => {
+    if (!session) return null;
+    return buildPreviewSessionBill({
+      sessionId: session.id,
+      stationId: session.stationId,
+      setupName: setupDisplayName,
+      setupTitle: session.setupTitle,
+      platform: session.platform,
+      playerCount: session.playerCount,
+      customerName: session.customerName,
+      customerPhone: session.customerPhone,
+      tokenDisplay: session.tokenDisplay,
+      actualPlayedSeconds: netPlayedSec,
+      actualDurationDisplay: playedDisplayHuman,
+      totalPauseSeconds: session.totalPauseSeconds || 0,
+      gameplayAmountInr: parsedGameplay.valid ? parsedGameplay.amountInr : 0,
+      foodSubtotalInr,
+      createdAtIso: new Date(now).toISOString(),
+      items: (foodSummary?.lines ?? []).map((line) => ({
+        foodItemId: line.foodItemId,
+        foodName: line.foodName,
+        categoryLabel: line.categoryName,
+        itemType: line.itemType,
+        unitPriceInr: line.unitPriceInr ?? 0,
+        bookingQuantity: line.bookingQuantity,
+        sessionQuantity: line.sessionQuantity,
+        quantity: line.quantity,
+        lineTotalInr: line.lineTotalInr ?? 0,
+      })),
+    });
+  }, [session, setupDisplayName, netPlayedSec, playedDisplayHuman, parsedGameplay, foodSubtotalInr, foodSummary, now]);
 
   if (!session) return null;
 
-  const setupDisplayName = getPublicSetupName(session.stationId, session.stationName);
-  const netPlayedSec = calculateAuthoritativePlayedSeconds(session, now);
-  const playedDisplayHuman = formatSessionPlayedDuration(netPlayedSec);
   const isPostCloseRecovery = session.status === 'completed';
-  const hasFood = Boolean(foodSummary?.hasFood);
-  const billPreview = foodSummary ? calculateSessionFinalBillPreview(foodSummary, gameplayInput) : null;
-  const foodSubtotalInr = foodSummary?.foodSubtotalInr ?? 0;
+  const hasFood = Boolean(foodSummary?.hasFood && foodSummary.lines.length > 0);
+  const billPreviewCalc = foodSummary ? calculateSessionFinalBillPreview(foodSummary, gameplayInput) : null;
   const liveTotalAmountInr = parsedGameplay.valid
     ? calculateTotalAmountInr(parsedGameplay.amountInr, foodSubtotalInr)
     : calculateTotalAmountInr(0, foodSubtotalInr);
-
-  const formatDigits = (totalSec: number) => {
-    const h = Math.floor(totalSec / 3600);
-    const m = Math.floor((totalSec % 3600) / 60);
-    const s = totalSec % 60;
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
-
-  const formatTime = (iso: string) => formatClockTime12(iso);
+  const tokenText = session.tokenDisplay
+    ? (session.tokenDisplay.startsWith('#') ? session.tokenDisplay : `#${session.tokenDisplay}`)
+    : null;
+  const pausedCompact = formatPausedCompact(session.totalPauseSeconds || 0);
+  const selectedThemeMeta =
+    SESSION_RECEIPT_THEMES.find((t) => t.id === selectedTheme) ?? SESSION_RECEIPT_THEMES[0];
 
   const handleSaveDraft = async () => {
     if (isSavingDraft || isSubmitting || isPostCloseRecovery) return;
@@ -162,6 +239,16 @@ export function EndConfirmModal({
 
     if (!parsedDraftCharge.valid) {
       setError(parsedDraftCharge.error);
+      return;
+    }
+
+    if (isPreview) {
+      setHasTypedInput(false);
+      setDraftNotice(
+        parsedDraftCharge.amountInr !== null
+          ? `Saved draft Game Charge ₹${parsedDraftCharge.amountInr}. Session remains running.`
+          : 'Cleared draft Game Charge. Session remains running.',
+      );
       return;
     }
 
@@ -210,6 +297,22 @@ export function EndConfirmModal({
       return;
     }
 
+    if (onPreviewFinalize) {
+      setIsSubmitting(true);
+      try {
+        const outcome = onPreviewFinalize({
+          gameChargeInr: preview.gameChargeInr,
+          theme: selectedTheme,
+        });
+        onFinalizedBill?.(outcome);
+        onSuccess();
+        onClose();
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     const signature = `${session.id}:${session.version ?? 0}:${preview.gameChargeInr}:${foodSummary.foodSubtotalInr}`;
     const mutationId =
       pendingMutation && pendingMutation.signature === signature
@@ -234,7 +337,9 @@ export function EndConfirmModal({
 
       let printOutcome: SessionBillPrintOutcome | null = null;
       try {
-        printOutcome = await attemptAutoPrintSessionBill(finalized.bill);
+        printOutcome = await attemptAutoPrintSessionBill(finalized.bill, {
+          theme: selectedTheme,
+        });
       } catch {
         printOutcome = null;
       }
@@ -245,13 +350,14 @@ export function EndConfirmModal({
           ? printOutcome.errorMessage
           : null;
 
-      if (onFinalizedBill) {
-        onFinalizedBill({ bill: finalBill, errorMessage: notice });
-        onSuccess();
-        onClose();
-      } else {
-        setFallbackReceiptOutcome({ bill: finalBill, errorMessage: notice });
-      }
+      onFinalizedBill?.({
+        bill: finalBill,
+        errorMessage: notice,
+        theme: selectedTheme,
+        printStatus: printOutcome?.printStatus ?? finalBill.printStatus,
+      });
+      onSuccess();
+      onClose();
     } catch (err: any) {
       setError(err?.message || 'Failed to finalize bill and end session.');
     } finally {
@@ -299,67 +405,105 @@ export function EndConfirmModal({
   };
 
   const busy = isSubmitting || isSavingDraft;
+  const showInputInvalid =
+    !parsedGameplay.valid && (gameplayInput.trim() !== '' || hasAttemptedSubmit);
+  const startClock = formatClockTime12(session.actualStartTime || session.startTime);
+  const endClock = formatClockTime12(new Date(now).toISOString());
 
   return createPortal(
-    <div className="apple-sheet-backdrop" data-scroll-lock-overlay="true" onClick={onClose}>
-      <div
-        className="apple-sheet session-final-bill-sheet"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div style={{ textAlign: 'center', padding: '1rem 1.25rem 0.5rem', flexShrink: 0 }}>
-          <div
-            style={{
-              background: 'rgba(159, 181, 201, 0.14)',
-              color: 'var(--accent-cyan)',
-              width: '48px',
-              height: '48px',
-              borderRadius: '50%',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: '0.65rem',
-            }}
-          >
-            <Utensils size={22} />
-          </div>
-          <h3 style={{ fontSize: '1.18rem', fontWeight: 800, marginBottom: '0.3rem' }}>
-            {isPostCloseRecovery
-              ? 'FINALIZE SESSION BILL'
-              : 'SESSION BILLING & COMPLETION'}
-          </h3>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.86rem', margin: 0 }}>
-            {isPostCloseRecovery
-              ? `Session on ${setupDisplayName} closed with unbilled food. Enter Game Charge to issue the final bill.`
-              : `Enter Game Charge and review consolidated Food Items for ${setupDisplayName}.`}
-          </p>
-        </div>
-
-        <div className="apple-sheet-body" style={{ overflowY: 'auto', flex: 1 }}>
-          {isCheckingBilling ? (
-            <div style={{ padding: '1.25rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.86rem' }}>
-              Loading session billing draft and food items...
+    <div
+      className="rd-stitch-bill-screen"
+      data-scroll-lock-overlay="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Session Billing and Completion"
+    >
+      {/* A. DEDICATED STICKY HEADER */}
+      <header className="rd-stitch-bill-header">
+        <div className="rd-stitch-bill-header-inner">
+          <div className="rd-stitch-bill-head-left">
+            <button
+              type="button"
+              id="btn-bill-header-back"
+              className="rd-stitch-bill-back-btn"
+              onClick={onClose}
+              disabled={busy}
+              aria-label="Back to active session"
+            >
+              <ArrowLeft size={18} />
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <span className="rd-stitch-bill-eyebrow">RD TIME · CHECKOUT</span>
+              <h1 className="rd-stitch-bill-title">
+                {isPostCloseRecovery ? 'Finalize Session Bill' : 'Session Billing & Completion'}
+              </h1>
             </div>
+          </div>
+
+          {tokenText && <span className="rd-stitch-bill-token">{tokenText}</span>}
+        </div>
+      </header>
+
+      {/* MAIN SCROLLABLE BILLING REVIEW */}
+      <main className="rd-stitch-bill-scroll" data-scrollable="true">
+        <div className="rd-stitch-bill-main-inner">
+          {/* B. SESSION INFORMATION CARD (Dark Charcoal Dot-Matrix Widget) */}
+          <section className="rd-stitch-bill-dark" aria-label="Session Information">
+            <div className="rd-stitch-bill-dark-head">
+              <div style={{ minWidth: 0 }}>
+                <span className="rd-stitch-bill-dark-kicker">
+                  {isPostCloseRecovery ? 'Completed Session Recovery' : 'Active Session Review'}
+                </span>
+                <h2 className="rd-stitch-bill-dark-station">{setupDisplayName}</h2>
+                <p className="rd-stitch-bill-dark-sub">
+                  {session.setupTitle || session.platform || 'Gaming Setup'} · {session.playerCount} Players · Customer: {session.customerName || 'Walk-in Guest'}
+                </p>
+              </div>
+              {tokenText && <span className="rd-stitch-bill-dark-badge">{tokenText}</span>}
+            </div>
+
+            <div className="rd-stitch-bill-dark-grid">
+              <div className="rd-stitch-bill-subpanel">
+                <span className="rd-stitch-bill-sublabel">Start → End</span>
+                <span className="rd-stitch-bill-subval">
+                  {startClock} → {endClock}
+                </span>
+              </div>
+              <div className="rd-stitch-bill-subpanel">
+                <span className="rd-stitch-bill-sublabel">Actual Play</span>
+                <span className="rd-stitch-bill-subval is-warm">
+                  {playedDisplayHuman}
+                  {pausedCompact ? ` (${pausedCompact})` : ''}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {isCheckingBilling ? (
+            <section className="rd-stitch-bill-card" style={{ textAlign: 'center', color: '#58423A', fontSize: '13.5px' }}>
+              Loading session billing draft and consolidated food items...
+            </section>
           ) : billingLoadError ? (
-            <div style={{ padding: '0.75rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <div className="apple-error-banner" role="alert">
-                <AlertTriangle size={16} />
+            <section className="rd-stitch-bill-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="rd-stitch-notice is-danger" role="alert">
+                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
                 <span>{billingLoadError}</span>
               </div>
               <button
                 type="button"
-                className="btn btn-secondary"
-                style={{ minHeight: '44px' }}
+                className="rd-stitch-bill-cancel-btn"
+                style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                 onClick={() => void loadConsolidatedBilling(session.id, hasTypedInput)}
               >
                 <RefreshCw size={15} />
                 <span>Retry Billing Check</span>
               </button>
-            </div>
+            </section>
           ) : (
-            <div style={{ padding: '0.4rem 1.25rem 0.75rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            <>
               {foodSummary?.bookingFoodAlreadyClaimedByBillNumber && (
-                <div className="session-food-notice-banner">
-                  <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div className="rd-stitch-notice" role="status">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
                   <span>
                     Group booking food was already finalized on Session Bill{' '}
                     <strong>{foodSummary.bookingFoodAlreadyClaimedByBillNumber}</strong>.
@@ -367,60 +511,106 @@ export function EndConfirmModal({
                 </div>
               )}
 
-              {/* Session Context Summary */}
-              <div className="booking-summary-card">
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Token / Setup:</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                    {session.tokenDisplay && <span className="session-source-chip">{session.tokenDisplay}</span>}
-                    <span className="summary-card-value">{setupDisplayName} ({session.playerCount}P)</span>
+              {/* C. CONSOLIDATED FOOD & ADD-ONS */}
+              <section className="rd-stitch-bill-card" aria-label="Consolidated Food and Add-ons">
+                <div className="rd-stitch-bill-card-head">
+                  <div>
+                    <h2 className="rd-stitch-bill-card-title">Food &amp; Add-Ons</h2>
+                    <p className="rd-stitch-bill-card-sub">Consolidated booking &amp; session items</p>
                   </div>
-                </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Customer:</span>
-                  <span className="summary-card-value">{session.customerName || 'Walk-in Guest'}</span>
-                </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Started / Now:</span>
-                  <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)' }}>
-                    {formatTime(session.actualStartTime || session.startTime)} → {formatTime(new Date(now).toISOString())}
-                  </span>
-                </div>
-                <div className="summary-card-row">
-                  <span className="summary-card-label">Actual Playing Duration:</span>
-                  <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-cyan)' }}>
-                    {playedDisplayHuman} ({formatDigits(netPlayedSec)})
-                  </span>
-                </div>
-                {session.totalPauseSeconds > 0 && (
-                  <div className="summary-card-row">
-                    <span className="summary-card-label">Paused Deducted:</span>
-                    <span className="summary-card-value" style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-amber)' }}>
-                      {formatDigits(session.totalPauseSeconds)}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    {!isPostCloseRecovery && onOpenFoodItems && (
+                      <button
+                        type="button"
+                        className="rd-stitch-edit-food-btn"
+                        onClick={() => {
+                          onClose();
+                          onOpenFoodItems(session);
+                        }}
+                      >
+                        <Utensils size={12} />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                    <span className="rd-stitch-bill-chip">
+                      {foodSummary?.lines.length ?? 0} {(foodSummary?.lines.length ?? 0) === 1 ? 'item' : 'items'}
                     </span>
                   </div>
-                )}
-              </div>
+                </div>
 
-              {/* A. Game Charge */}
-              <div className="session-gameplay-box">
-                <label
-                  htmlFor="input-session-gameplay-amount"
-                  className="session-food-context-label"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  Game Charge
-                </label>
-                <div className="session-gameplay-input-wrap">
-                  <span>₹</span>
+                {hasFood && foodSummary ? (
+                  <div className="rd-stitch-bill-food-list">
+                    {foodSummary.lines.map((line) => {
+                      const isAddOn = line.itemType === 'ADD_ON';
+                      const isBookingOnly = line.bookingQuantity > 0 && line.sessionQuantity === 0;
+                      const sourceLabel = isAddOn
+                        ? 'Add-On'
+                        : isBookingOnly
+                          ? 'Booking Food'
+                          : line.bookingQuantity > 0
+                            ? 'Booking + Session'
+                            : 'Session Food';
+                      const metaClass = isAddOn
+                        ? 'is-addon'
+                        : isBookingOnly
+                          ? ''
+                          : 'is-session';
+                      return (
+                        <div key={line.foodItemId} className="rd-stitch-bill-food-row">
+                          <div style={{ minWidth: 0 }}>
+                            <span className="rd-stitch-bill-food-name">{line.foodName}</span>
+                            <span className={`rd-stitch-bill-food-meta ${metaClass}`}>
+                              {sourceLabel} · {line.quantity} × {line.isPriceConfigured && line.unitPriceInr !== null ? `₹${line.unitPriceInr}` : 'Price pending'}
+                            </span>
+                          </div>
+                          <span className="rd-stitch-bill-food-price">
+                            {line.lineTotalInr !== null ? `₹${line.lineTotalInr}` : '—'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="rd-stitch-bill-empty-food">
+                    No food items attached (Game Charge only bill).
+                  </div>
+                )}
+
+                <div className="rd-stitch-bill-subtotal-row">
+                  <span className="rd-stitch-bill-subtotal-label">Food Subtotal</span>
+                  <span className="rd-stitch-bill-subtotal-val">₹{foodSubtotalInr}</span>
+                </div>
+              </section>
+
+              {foodSummary && !foodSummary.canFinalize && (
+                <div className="rd-stitch-notice" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <div>
+                    <strong>Final billing pending price approval: </strong>
+                    <span>{foodSummary.blockingIssues.join(' ')}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* D. GAME CHARGE INPUT */}
+              <section className="rd-stitch-bill-card" aria-label="Game Charge">
+                <div className="rd-stitch-charge-head">
+                  <label htmlFor="input-session-gameplay-amount" className="rd-stitch-charge-label">
+                    Game Charge (₹)
+                  </label>
+                  <span className="rd-stitch-charge-hint">₹0 allowed</span>
+                </div>
+
+                <div className={`rd-stitch-charge-field ${showInputInvalid ? 'is-invalid' : ''}`}>
+                  <span className="rd-stitch-charge-rupee" aria-hidden="true">₹</span>
                   <input
                     id="input-session-gameplay-amount"
                     type="text"
                     inputMode="numeric"
                     pattern="[0-9]*"
                     autoComplete="off"
-                    className="session-gameplay-input"
-                    placeholder="Enter Game Charge (INR)"
+                    className="rd-stitch-charge-input"
+                    placeholder="Enter whole INR (e.g. 0 or 400)"
                     value={gameplayInput}
                     disabled={busy || (isPostCloseRecovery && !foodSummary?.canFinalize)}
                     onChange={(e) => {
@@ -433,185 +623,123 @@ export function EndConfirmModal({
                     }}
                   />
                 </div>
-                <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                  Enter whole-rupee INR Game Charge (0 allowed explicitly). Click Save to store draft without ending.
-                </span>
-                {(!parsedGameplay.valid && (gameplayInput.trim() !== '' || hasAttemptedSubmit)) && (
-                  <span style={{ fontSize: '0.76rem', color: 'var(--accent-red)', fontWeight: 700 }}>
+
+                {showInputInvalid && (
+                  <p className="rd-stitch-charge-error" role="alert">
                     {parsedGameplay.error}
-                  </span>
+                  </p>
                 )}
-              </div>
 
-              {/* B. Food Items */}
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', gap: '0.5rem' }}>
-                  <div className="session-food-context-label">Food Items</div>
-                  {!isPostCloseRecovery && onOpenFoodItems && (
+                {!isPostCloseRecovery && (
+                  <div className="rd-stitch-charge-footer">
+                    <span style={{ fontSize: '11.5px', color: '#58423A', lineHeight: 1.3 }}>
+                      Whole-rupee INR · Draft keeps timer running
+                    </span>
                     <button
+                      id="btn-modal-save-draft"
                       type="button"
-                      className="btn btn-secondary compact"
-                      style={{ minHeight: '30px', fontSize: '0.72rem' }}
-                      onClick={() => {
-                        onClose();
-                        onOpenFoodItems(session);
-                      }}
+                      className="rd-stitch-draft-btn"
+                      style={{ flexShrink: 0 }}
+                      onClick={handleSaveDraft}
+                      disabled={busy || !parsedDraftCharge.valid}
                     >
-                      <Utensils size={12} />
-                      <span>Edit Food Items</span>
+                      <Save size={13} />
+                      <span>{isSavingDraft ? 'Saving...' : 'Save Draft'}</span>
                     </button>
-                  )}
-                </div>
-                {hasFood && foodSummary ? (
-                  <table className="session-final-food-table">
-                    <thead>
-                      <tr>
-                        <th>Food Item</th>
-                        <th className="num">Qty</th>
-                        <th className="num">Price</th>
-                        <th className="num">Line Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {foodSummary.lines.map((line) => (
-                        <tr key={line.foodItemId}>
-                          <td>
-                            <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                              {line.foodName}
-                              {line.itemType === 'ADD_ON' && (
-                                <span className="pos-addon-badge" style={{ marginLeft: '0.35rem' }}>Add-on</span>
-                              )}
-                            </div>
-                            {line.categoryName && (
-                              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                                {line.categoryName}
-                              </div>
-                            )}
-                            {(line.bookingQuantity > 0 || line.sessionQuantity > 0) && (
-                              <span className="session-source-chip">
-                                {line.bookingQuantity > 0 ? `Booking: ${line.bookingQuantity}` : ''}
-                                {line.bookingQuantity > 0 && line.sessionQuantity > 0 ? ' + ' : ''}
-                                {line.sessionQuantity > 0 ? `Session: ${line.sessionQuantity}` : ''}
-                              </span>
-                            )}
-                          </td>
-                          <td className="num">{line.quantity}</td>
-                          <td className="num">
-                            {line.isPriceConfigured && line.unitPriceInr !== null ? (
-                              `₹${line.unitPriceInr}`
-                            ) : (
-                              <span className="session-food-price-pending">Price not configured</span>
-                            )}
-                          </td>
-                          <td className="num">
-                            {line.lineTotalInr !== null ? <strong>₹{line.lineTotalInr}</strong> : '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                ) : (
-                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '0.45rem 0' }}>
-                    No food items attached (Game Charge only bill).
                   </div>
                 )}
-              </div>
+              </section>
 
-              {foodSummary && !foodSummary.canFinalize && (
-                <div className="session-food-notice-banner" role="alert">
-                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
-                  <div>
-                    <strong>Final billing pending price approval: </strong>
-                    <span>{foodSummary.blockingIssues.join(' ')} </span>
-                    {!isPostCloseRecovery && (
-                      <span>
-                        Enter Game Charge below to close this setup without losing preserved food items. The final Session Bill can be issued from History once prices are configured.
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* C. Total Amount = Game Charge + Food Subtotal */}
-              <div className="session-final-total-card">
-                <div className="session-final-total-row">
+              {/* E. BILL SUMMARY CARD */}
+              <section className="rd-stitch-bill-card is-solid" aria-label="Bill Summary">
+                <h2
+                  className="rd-stitch-bill-card-sub"
+                  style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '8px' }}
+                >
+                  Bill Summary
+                </h2>
+                <div className="rd-stitch-sum-row">
                   <span>Game Charge</span>
-                  <strong style={{ fontFamily: 'var(--font-mono)' }}>
+                  <span className="rd-stitch-sum-val" data-testid="summary-game-charge">
                     {parsedGameplay.valid ? `₹${parsedGameplay.amountInr}` : 'Enter amount'}
-                  </strong>
+                  </span>
                 </div>
-                <div className="session-final-total-row">
+                <div className="rd-stitch-sum-row">
                   <span>Food Subtotal</span>
-                  <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{foodSubtotalInr}</strong>
+                  <span className="rd-stitch-sum-val" data-testid="summary-food-subtotal">
+                    ₹{foodSubtotalInr}
+                  </span>
                 </div>
-                <div className="session-final-total-row is-grand">
-                  <span>Total Amount</span>
-                  <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent-emerald)' }}>
-                    {billPreview?.valid
-                      ? `₹${billPreview.finalTotalInr}`
+                <div className="rd-stitch-sum-grand">
+                  <span className="rd-stitch-sum-grand-label">Total Amount</span>
+                  <span className="rd-stitch-sum-grand-val" data-testid="summary-grand-total">
+                    {billPreviewCalc?.valid
+                      ? `₹${billPreviewCalc.finalTotalInr}`
                       : parsedGameplay.valid
                         ? `₹${liveTotalAmountInr}`
                         : '—'}
                   </span>
                 </div>
-              </div>
+              </section>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                <Printer size={14} />
-                <span>
-                  {isPostCloseRecovery
-                    ? 'Creates an immutable Session Bill (SB-) for this completed session & checks connected thermal printer automatically.'
-                    : 'Only Save & End Session finalizes the Session Bill (SB-) & enables receipt printing.'}
-                </span>
-              </div>
-            </div>
-          )}
+              {/* F. RECEIPT PREVIEW & 4 PRINT THEMES */}
+              {previewBill && (
+                <section className="rd-stitch-bill-card" aria-label="Receipt Preview">
+                  <div className="rd-stitch-bill-card-head">
+                    <div>
+                      <h2 className="rd-stitch-bill-card-title is-upper">Receipt Preview</h2>
+                      <p className="rd-stitch-bill-card-sub">
+                        58mm thermal paper · {selectedThemeMeta.label}
+                      </p>
+                    </div>
+                    <span className="rd-stitch-bill-chip">{selectedThemeMeta.paperTag}</span>
+                  </div>
 
-          {draftNotice && (
-            <div className="session-food-success-banner" role="status" style={{ margin: '0.65rem 1.25rem' }}>
-              <CheckCircle2 size={16} />
-              <span>{draftNotice}</span>
-            </div>
-          )}
+                  <ReceiptThemePicker
+                    bill={previewBill}
+                    selectedTheme={selectedTheme}
+                    onSelectTheme={setSelectedTheme}
+                    includeLogo={true}
+                  />
+                </section>
+              )}
 
-          {error && (
-            <div className="apple-error-banner" role="alert" style={{ margin: '0.65rem 1.25rem' }}>
-              <span>{error}</span>
-            </div>
+              {draftNotice && (
+                <div className="rd-stitch-notice is-success" role="status">
+                  <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>{draftNotice}</span>
+                </div>
+              )}
+
+              {error && (
+                <div className="rd-stitch-notice is-danger" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>{error}</span>
+                </div>
+              )}
+            </>
           )}
         </div>
+      </main>
 
-        <div className="apple-sheet-actions" style={{ padding: '0.65rem 1.25rem 1.15rem', marginTop: '0.25rem', flexShrink: 0, gap: '0.5rem', flexWrap: 'wrap' }}>
+      {/* G. FIXED / STICKY DEDICATED BOTTOM ACTION BAR (2 buttons: Cancel + Print & Save) */}
+      <footer className="rd-stitch-bill-footer">
+        <div className="rd-stitch-bill-footer-inner">
           <button
             type="button"
-            className="btn btn-secondary"
-            style={{ flex: '1 1 90px', minHeight: '44px' }}
+            id="btn-cancel-bill"
+            className="rd-stitch-bill-cancel-btn"
             onClick={onClose}
             disabled={busy}
           >
-            CANCEL
+            Cancel
           </button>
-
-          {!isCheckingBilling && !billingLoadError && !isPostCloseRecovery && (
-            <button
-              id="btn-modal-save-draft"
-              type="button"
-              className="btn btn-action-primary"
-              style={{ flex: '1 1 110px', minHeight: '44px' }}
-              onClick={handleSaveDraft}
-              disabled={busy || !parsedDraftCharge.valid}
-            >
-              <Save size={15} />
-              <span>{isSavingDraft ? 'Saving...' : 'Save'}</span>
-            </button>
-          )}
 
           {!isCheckingBilling && !billingLoadError && (
             <button
               id="btn-confirm-end-submit"
               type="button"
-              className="btn btn-action-danger"
-              style={{ flex: '1.4 1 160px', minHeight: '44px' }}
+              className="rd-stitch-bill-primary-btn"
               onClick={
                 isPostCloseRecovery
                   ? handleSaveAndEndSession
@@ -625,17 +753,20 @@ export function EndConfirmModal({
                 (isPostCloseRecovery && !foodSummary?.canFinalize)
               }
             >
-              {isSubmitting
-                ? (isPostCloseRecovery ? 'Finalizing...' : 'Finalizing & Ending...')
-                : isPostCloseRecovery
-                  ? 'CREATE FINAL BILL'
-                  : foodSummary && !foodSummary.canFinalize
-                    ? 'CLOSE (PENDING PRICE APPROVAL)'
-                    : 'Save & End Session'}
+              <Printer size={16} aria-hidden="true" />
+              <span>
+                {isSubmitting
+                  ? (isPostCloseRecovery ? 'Finalizing...' : 'Saving & Printing...')
+                  : isPostCloseRecovery
+                    ? 'Create Final Bill'
+                    : foodSummary && !foodSummary.canFinalize
+                      ? 'Close (Pending Price)'
+                      : 'Print & Save'}
+              </span>
             </button>
           )}
         </div>
-      </div>
+      </footer>
     </div>,
     document.body,
   );

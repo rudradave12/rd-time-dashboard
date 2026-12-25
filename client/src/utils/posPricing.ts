@@ -4,6 +4,7 @@ import {
   POS_PRICING_VERSION,
   POS_SETUPS,
   RD_BILL_ID_PREFIX,
+  isTwoHourDurationAllowedForCategory,
   type PosBill,
   type PosBillCreateInput,
   type PosBillCreateLineInput,
@@ -110,23 +111,37 @@ export function getPosPricingRule(
     );
   }
 
-  const rule = rules.find(
-    (candidate) => candidate.category === setup.category && candidate.playerCount === playerCount,
+  const setupRule = rules.find(
+    (candidate) =>
+      typeof candidate.setupId === 'string'
+      && candidate.setupId.toLowerCase() === setup.id.toLowerCase()
+      && candidate.playerCount === playerCount,
   );
-  if (!rule) {
+  const categoryRule =
+    rules.find(
+      (candidate) =>
+        !candidate.setupId
+        && candidate.category === setup.category
+        && candidate.playerCount === playerCount,
+    )
+    ?? rules.find(
+      (candidate) => candidate.category === setup.category && candidate.playerCount === playerCount,
+    );
+  const rule = setupRule ?? categoryRule;
+  if (!rule || rule.isActive === false) {
     throw new PosPricingValidationError(
-      `No POS pricing rule found for ${setup.categoryLabel} (${setup.code}) with ${playerCount} player(s).`,
+      `No active POS pricing rule found for ${setup.categoryLabel} (${setup.code}) with ${playerCount} player(s).`,
     );
   }
 
-  assertPositiveRupeeInt(rule.hourlyRateInr, `hourlyRateInr for ${rule.id}`);
-  assertPositiveRupeeInt(rule.extensionRate30mInr, `extensionRate30mInr for ${rule.id}`);
+  assertNonNegativeRupeeInt(rule.hourlyRateInr, `hourlyRateInr for ${rule.id}`);
+  assertNonNegativeRupeeInt(rule.extensionRate30mInr, `extensionRate30mInr for ${rule.id}`);
 
   return { setup, rule };
 }
 
 export function calculateInitialCharge(hourlyRateInr: number, initialHours: number): number {
-  const rate = assertPositiveRupeeInt(hourlyRateInr, 'hourlyRateInr');
+  const rate = assertNonNegativeRupeeInt(hourlyRateInr, 'hourlyRateInr');
   if (!Number.isSafeInteger(initialHours) || initialHours < 1) {
     throw new PosPricingValidationError('initialHours must be a positive integer of at least 1 hour.');
   }
@@ -138,7 +153,7 @@ export function calculateInitialCharge(hourlyRateInr: number, initialHours: numb
 }
 
 export function calculateExtensionCharge(extensionRate30mInr: number, extensionCount: number): number {
-  const rate = assertPositiveRupeeInt(extensionRate30mInr, 'extensionRate30mInr');
+  const rate = assertNonNegativeRupeeInt(extensionRate30mInr, 'extensionRate30mInr');
   if (!Number.isSafeInteger(extensionCount) || extensionCount < 0) {
     throw new PosPricingValidationError('extensionCount must be a non-negative integer.');
   }
@@ -163,6 +178,10 @@ export interface CalculatedPosLine {
   readonly initialAmountInr: number;
   readonly extensionAmountInr: number;
   readonly lineTotalInr: number;
+  readonly productSku?: string | null;
+  readonly durationMinutes?: number | null;
+  readonly quantity: number;
+  readonly unitPriceSnapshotInr?: number | null;
 }
 
 export function calculatePosLineCharge(
@@ -170,7 +189,113 @@ export function calculatePosLineCharge(
   rules: readonly PosPricingRule[] = POS_PRICING_RULES,
   setups: readonly PosSetup[] = POS_SETUPS,
 ): CalculatedPosLine {
-  const { setup, rule } = getPosPricingRule(line.setupId, line.playerCount, rules, setups);
+  let resolvedSetupId = typeof line.setupId === 'string' ? line.setupId.trim() : '';
+  if (!resolvedSetupId && line.category) {
+    const canonical = setups
+      .filter((s) => s.category === line.category)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code))[0];
+    if (canonical) resolvedSetupId = canonical.id;
+  }
+
+  const { setup, rule } = getPosPricingRule(resolvedSetupId, line.playerCount, rules, setups);
+
+  const isSkuLine =
+    Boolean(line.productSku?.trim())
+    || (typeof line.durationMinutes === 'number' && line.durationMinutes > 0)
+    || typeof line.quantity === 'number';
+
+  if (isSkuLine) {
+    const durationMinutes =
+      typeof line.durationMinutes === 'number' && line.durationMinutes > 0
+        ? line.durationMinutes
+        : line.initialHours > 0
+          ? line.initialHours * 60
+          : 0;
+
+    if (
+      !Number.isSafeInteger(durationMinutes)
+      || durationMinutes <= 0
+      || durationMinutes > 1440
+    ) {
+      throw new PosPricingValidationError(
+        `Invalid gaming product duration (${durationMinutes} minutes) for ${setup.categoryLabel}.`,
+      );
+    }
+
+    if (!isTwoHourDurationAllowedForCategory(setup.category) && durationMinutes === 120) {
+      throw new PosPricingValidationError(
+        `2-hour (120-minute) pricing is disabled for ${setup.categoryLabel} (${setup.code}).`,
+      );
+    }
+
+    const quantity = line.quantity ?? 1;
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) {
+      throw new PosPricingValidationError(
+        `Quantity must be a whole number between 1 and 100 for ${setup.categoryLabel}.`,
+      );
+    }
+
+    let unitPriceInr: number;
+    if (Array.isArray(rule.durationOptions)) {
+      const matchedOpt = rule.durationOptions.find((d) => d.durationMinutes === durationMinutes);
+      if (!matchedOpt || matchedOpt.isActive === false) {
+        throw new PosPricingValidationError(
+          `Duration option (${durationMinutes} minutes) is inactive or unavailable for ${setup.categoryLabel} (${setup.code}).`,
+        );
+      }
+      unitPriceInr = matchedOpt.priceInr;
+    } else {
+      const twoHourRateInr =
+        typeof rule.twoHourRateInr === 'number' &&
+        Number.isSafeInteger(rule.twoHourRateInr) &&
+        rule.twoHourRateInr >= 0
+          ? rule.twoHourRateInr
+          : rule.hourlyRateInr * 2;
+      unitPriceInr =
+        durationMinutes === 30
+          ? rule.extensionRate30mInr
+          : durationMinutes === 120
+            ? twoHourRateInr
+            : durationMinutes % 60 === 0
+              ? rule.hourlyRateInr * Math.trunc(durationMinutes / 60)
+              : Math.round((rule.hourlyRateInr * durationMinutes) / 60);
+    }
+    assertNonNegativeRupeeInt(unitPriceInr, 'unitPriceInr');
+
+    const lineTotalInr = unitPriceInr * quantity;
+    if (!Number.isSafeInteger(lineTotalInr)) {
+      throw new PosPricingValidationError('Calculated gaming product total overflowed integer range.');
+    }
+
+    const isVariantCategory =
+      setup.category === '50_ps4' || setup.category === '50_ps5' || setup.category === '65_ps5';
+    const productSku =
+      line.productSku?.trim()
+      || (isVariantCategory
+        ? `${setup.category}::${setup.id.toLowerCase()}::${line.playerCount}p::${durationMinutes}m`
+        : `${setup.category}::${line.playerCount}p::${durationMinutes}m`);
+
+    return {
+      setup,
+      rule,
+      playerCount: line.playerCount,
+      initialHours: durationMinutes < 60 ? 0 : Math.trunc(durationMinutes / 60),
+      initialDurationMinutes: durationMinutes,
+      extensionCount: 0,
+      extensionDurationMinutes: 0,
+      totalDurationMinutes: durationMinutes * quantity,
+      hourlyRateInr: rule.hourlyRateInr,
+      extensionRate30mInr: rule.extensionRate30mInr,
+      initialAmountInr: lineTotalInr,
+      extensionAmountInr: 0,
+      lineTotalInr,
+      productSku,
+      durationMinutes,
+      quantity,
+      unitPriceSnapshotInr: unitPriceInr,
+    };
+  }
+
   const initialHours = line.initialHours;
   const extensionCount = line.extensionCount ?? 0;
 
@@ -196,6 +321,10 @@ export function calculatePosLineCharge(
     initialAmountInr,
     extensionAmountInr,
     lineTotalInr,
+    productSku: null,
+    durationMinutes: null,
+    quantity: 1,
+    unitPriceSnapshotInr: null,
   };
 }
 
@@ -203,6 +332,7 @@ export interface CategorySubtotalSource {
   readonly category: PosSetupCategory;
   readonly categoryLabel: string;
   readonly playerCount: number;
+  readonly quantity?: number;
   readonly initialAmountInr: number;
   readonly extensionAmountInr: number;
   readonly lineTotalInr: number;
@@ -221,13 +351,14 @@ export function calculateCategorySubtotals(
       throw new PosPricingValidationError('Line total does not equal initialAmountInr + extensionAmountInr.');
     }
 
+    const qty = Math.max(1, Math.trunc(line.quantity ?? 1));
     const existing = grouped.get(line.category);
     if (!existing) {
       grouped.set(line.category, {
         category: line.category,
         categoryLabel: line.categoryLabel,
-        setupCount: 1,
-        totalPlayers: line.playerCount,
+        setupCount: qty,
+        totalPlayers: line.playerCount * qty,
         initialAmountInr: line.initialAmountInr,
         extensionAmountInr: line.extensionAmountInr,
         subtotalInr: line.lineTotalInr,
@@ -236,8 +367,8 @@ export function calculateCategorySubtotals(
       grouped.set(line.category, {
         category: existing.category,
         categoryLabel: existing.categoryLabel,
-        setupCount: existing.setupCount + 1,
-        totalPlayers: existing.totalPlayers + line.playerCount,
+        setupCount: existing.setupCount + qty,
+        totalPlayers: existing.totalPlayers + line.playerCount * qty,
         initialAmountInr: existing.initialAmountInr + line.initialAmountInr,
         extensionAmountInr: existing.extensionAmountInr + line.extensionAmountInr,
         subtotalInr: existing.subtotalInr + line.lineTotalInr,
@@ -370,17 +501,22 @@ export function calculatePosBillPricing(
     throw new PosPricingValidationError('At least one setup or food item is required for a POS bill.');
   }
 
-  const seenSetupIds = new Set<string>();
+  const seenLineKeys = new Set<string>();
   const calculatedLines: CalculatedPosLine[] = [];
 
   for (const input of safeSetupInputs) {
     const calculated = calculatePosLineCharge(input, rules, setups);
-    if (seenSetupIds.has(calculated.setup.id)) {
+    const dedupeKey = calculated.productSku
+      ? `sku:${calculated.productSku}`
+      : `setup:${calculated.setup.id}`;
+    if (seenLineKeys.has(dedupeKey)) {
       throw new PosPricingValidationError(
-        `Duplicate setup "${calculated.setup.code}" cannot appear twice in the same POS bill.`,
+        calculated.productSku
+          ? `Duplicate gaming product "${calculated.productSku}" cannot appear twice in the same POS bill.`
+          : `Duplicate setup "${calculated.setup.code}" cannot appear twice in the same POS bill.`,
       );
     }
-    seenSetupIds.add(calculated.setup.id);
+    seenLineKeys.add(dedupeKey);
     calculatedLines.push(calculated);
   }
 
@@ -402,6 +538,7 @@ export function calculatePosBillPricing(
       category: line.setup.category,
       categoryLabel: line.setup.categoryLabel,
       playerCount: line.playerCount,
+      quantity: line.quantity,
       initialAmountInr: line.initialAmountInr,
       extensionAmountInr: line.extensionAmountInr,
       lineTotalInr: line.lineTotalInr,
@@ -443,16 +580,20 @@ export function derivePosPaymentMode(
   totalAmountInr: number,
   cashAmountInr: number,
   upiAmountInr: number,
+  walletAmountInr: number = 0,
 ): PosPaymentMode {
-  const total = assertPositiveRupeeInt(totalAmountInr, 'totalAmountInr');
+  const total = assertNonNegativeRupeeInt(totalAmountInr, 'totalAmountInr');
   const cash = assertNonNegativeRupeeInt(cashAmountInr, 'cashAmountInr');
   const upi = assertNonNegativeRupeeInt(upiAmountInr, 'upiAmountInr');
+  const wallet = assertNonNegativeRupeeInt(walletAmountInr, 'walletAmountInr');
 
-  if (cash + upi !== total) {
+  if (cash + upi + wallet !== total) {
     throw new PosPricingValidationError(
-      `Cash (₹${cash}) + UPI (₹${upi}) must equal the bill total (₹${total}).`,
+      `Cash (₹${cash}) + UPI (₹${upi}) + Wallet (₹${wallet}) must equal the bill total (₹${total}).`,
     );
   }
+  if (wallet > 0 && cash === 0 && upi === 0) return 'FULL_WALLET';
+  if (wallet > 0) return 'PARTIAL_WALLET';
   if (cash > 0 && upi > 0) return 'PARTIAL_CASH_UPI';
   if (cash > 0) return 'FULL_CASH';
   return 'FULL_UPI';
@@ -462,20 +603,28 @@ export function resolvePosPaymentInput(
   totalAmountInr: number,
   payment: PosBillPaymentInput,
 ): PosPaymentCalculation {
-  const total = assertPositiveRupeeInt(totalAmountInr, 'totalAmountInr');
+  const total = assertNonNegativeRupeeInt(totalAmountInr, 'totalAmountInr');
 
-  if (payment.cashAmountInr !== undefined || payment.upiAmountInr !== undefined) {
+  if (
+    payment.cashAmountInr !== undefined
+    || payment.upiAmountInr !== undefined
+    || payment.walletAmountInr !== undefined
+  ) {
     const cash = assertNonNegativeRupeeInt(payment.cashAmountInr ?? 0, 'cashAmountInr');
     const upi = assertNonNegativeRupeeInt(payment.upiAmountInr ?? 0, 'upiAmountInr');
-    if (cash + upi !== total) {
+    const wallet = assertNonNegativeRupeeInt(payment.walletAmountInr ?? 0, 'walletAmountInr');
+    if (cash + upi + wallet !== total) {
       throw new PosPricingValidationError(
-        `Cash (₹${cash}) + UPI (₹${upi}) must strictly equal bill total (₹${total}).`,
+        `Cash (₹${cash}) + UPI (₹${upi}) + Wallet (₹${wallet}) must strictly equal bill total (₹${total}).`,
       );
     }
-    const mode = derivePosPaymentMode(total, cash, upi);
-    if (payment.mode && payment.mode !== mode) {
+    const mode =
+      total === 0 && payment.mode && payment.mode !== 'PARTIAL_CASH_UPI' && payment.mode !== 'PARTIAL_WALLET'
+        ? payment.mode
+        : derivePosPaymentMode(total, cash, upi, wallet);
+    if (total > 0 && payment.mode && payment.mode !== mode) {
       throw new PosPricingValidationError(
-        `Payment mode ${payment.mode} conflicts with Cash ₹${cash} + UPI ₹${upi}.`,
+        `Payment mode ${payment.mode} conflicts with Cash ₹${cash} + UPI ₹${upi} + Wallet ₹${wallet}.`,
       );
     }
     return {
@@ -483,14 +632,17 @@ export function resolvePosPaymentInput(
       totalAmountInr: total,
       cashAmountInr: cash,
       upiAmountInr: upi,
-      totalReceivedInr: cash + upi,
+      walletAmountInr: wallet,
+      totalReceivedInr: cash + upi + wallet,
       received: false,
       isValid: true,
     };
   }
 
   if (!payment.mode) {
-    throw new PosPricingValidationError('A payment method (FULL_CASH, FULL_UPI, or PARTIAL_CASH_UPI) is required.');
+    throw new PosPricingValidationError(
+      'A payment method (FULL_CASH, FULL_UPI, PARTIAL_CASH_UPI, FULL_WALLET, or PARTIAL_WALLET) is required.',
+    );
   }
 
   return calculatePosPaymentSplit(total, payment.mode, payment.manualCashAmountInr);
@@ -504,8 +656,9 @@ export function calculatePosPaymentSplit(
   totalAmountInr: number,
   mode: PosPaymentMode,
   manualCashAmountInr?: number,
+  manualWalletAmountInr?: number,
 ): PosPaymentCalculation {
-  const total = assertPositiveRupeeInt(totalAmountInr, 'totalAmountInr');
+  const total = assertNonNegativeRupeeInt(totalAmountInr, 'totalAmountInr');
 
   if (mode === 'FULL_CASH') {
     if (manualCashAmountInr !== undefined && manualCashAmountInr !== total) {
@@ -518,6 +671,7 @@ export function calculatePosPaymentSplit(
       totalAmountInr: total,
       cashAmountInr: total,
       upiAmountInr: 0,
+      walletAmountInr: 0,
       totalReceivedInr: total,
       received: false,
       isValid: true,
@@ -535,6 +689,20 @@ export function calculatePosPaymentSplit(
       totalAmountInr: total,
       cashAmountInr: 0,
       upiAmountInr: total,
+      walletAmountInr: 0,
+      totalReceivedInr: total,
+      received: false,
+      isValid: true,
+    };
+  }
+
+  if (mode === 'FULL_WALLET') {
+    return {
+      mode: 'FULL_WALLET',
+      totalAmountInr: total,
+      cashAmountInr: 0,
+      upiAmountInr: 0,
+      walletAmountInr: total,
       totalReceivedInr: total,
       received: false,
       isValid: true,
@@ -561,9 +729,37 @@ export function calculatePosPaymentSplit(
       totalAmountInr: total,
       cashAmountInr: cash,
       upiAmountInr: upi,
+      walletAmountInr: 0,
       totalReceivedInr: cash + upi,
       received: false,
       isValid: cash + upi === total,
+    };
+  }
+
+  if (mode === 'PARTIAL_WALLET') {
+    const wallet = assertNonNegativeRupeeInt(manualWalletAmountInr ?? 0, 'walletAmountInr');
+    const cash = assertNonNegativeRupeeInt(manualCashAmountInr ?? 0, 'cashAmountInr');
+    if (wallet <= 0 || wallet >= total) {
+      throw new PosPricingValidationError(
+        `For PARTIAL_WALLET payment, wallet amount (${wallet}) must be between ₹1 and ₹${Math.max(0, total - 1)}.`,
+      );
+    }
+    if (wallet + cash > total) {
+      throw new PosPricingValidationError(
+        `Wallet (₹${wallet}) + Cash (₹${cash}) cannot exceed bill total (₹${total}).`,
+      );
+    }
+    const upi = total - wallet - cash;
+    assertNonNegativeRupeeInt(upi, 'upiAmountInr');
+    return {
+      mode: 'PARTIAL_WALLET',
+      totalAmountInr: total,
+      cashAmountInr: cash,
+      upiAmountInr: upi,
+      walletAmountInr: wallet,
+      totalReceivedInr: cash + upi + wallet,
+      received: false,
+      isValid: cash + upi + wallet === total,
     };
   }
 
@@ -579,9 +775,10 @@ export function validatePosPaymentAmounts(
   totalAmountInr: number,
   cashAmountInr: number,
   upiAmountInr: number,
+  walletAmountInr: number = 0,
 ): PaymentValidationResult {
-  if (!Number.isSafeInteger(totalAmountInr) || totalAmountInr <= 0) {
-    return { valid: false, error: 'Bill total must be a positive integer.' };
+  if (!Number.isSafeInteger(totalAmountInr) || totalAmountInr < 0) {
+    return { valid: false, error: 'Bill total cannot be negative or non-integer.' };
   }
   if (!Number.isSafeInteger(cashAmountInr) || cashAmountInr < 0) {
     return { valid: false, error: 'Cash amount cannot be negative or non-integer.' };
@@ -589,11 +786,20 @@ export function validatePosPaymentAmounts(
   if (!Number.isSafeInteger(upiAmountInr) || upiAmountInr < 0) {
     return { valid: false, error: 'UPI amount cannot be negative or non-integer.' };
   }
-  if (cashAmountInr > totalAmountInr) {
-    return { valid: false, error: 'Cash amount cannot exceed bill total.' };
+  if (!Number.isSafeInteger(walletAmountInr) || walletAmountInr < 0) {
+    return { valid: false, error: 'Wallet amount cannot be negative or non-integer.' };
   }
-  if (cashAmountInr + upiAmountInr !== totalAmountInr) {
-    return { valid: false, error: 'Cash + UPI must equal the exact bill total.' };
+  if (cashAmountInr > totalAmountInr || walletAmountInr > totalAmountInr) {
+    return { valid: false, error: 'Payment portion cannot exceed bill total.' };
+  }
+  if (cashAmountInr + upiAmountInr + walletAmountInr !== totalAmountInr) {
+    return {
+      valid: false,
+      error:
+        walletAmountInr > 0
+          ? 'Wallet + Cash + UPI must equal the exact bill total.'
+          : 'Cash + UPI must equal the exact bill total.',
+    };
   }
   return { valid: true };
 }
@@ -605,17 +811,19 @@ export interface BuildPosPaymentEntriesOptions {
 }
 
 /**
- * Generates separate Cash and UPI ledger entries from a validated payment calculation.
+ * Generates separate Cash, UPI, and Wallet ledger entries from a validated payment calculation.
  */
 export function buildPosPaymentEntries(
   billId: string,
   payment: PosPaymentCalculation,
   options?: BuildPosPaymentEntriesOptions,
 ): PosBillPayment[] {
+  const walletAmountInr = payment.walletAmountInr ?? 0;
   const validation = validatePosPaymentAmounts(
     payment.totalAmountInr,
     payment.cashAmountInr,
     payment.upiAmountInr,
+    walletAmountInr,
   );
   if (!validation.valid) {
     throw new PosPricingValidationError(validation.error || 'Invalid POS payment split.');
@@ -626,6 +834,18 @@ export function buildPosPaymentEntries(
   const referenceNote = options?.referenceNote ?? null;
 
   const entries: PosBillPayment[] = [];
+  if (walletAmountInr > 0) {
+    entries.push({
+      id: `${billId}-pay-wallet`,
+      billId,
+      entryType: 'INITIAL',
+      method: 'WALLET',
+      amountInr: walletAmountInr,
+      received,
+      referenceNote,
+      createdAtIso,
+    });
+  }
   if (payment.cashAmountInr > 0) {
     entries.push({
       id: `${billId}-pay-cash`,
@@ -659,17 +879,20 @@ export interface PosCorrectionReconciliation {
   readonly correctedPricing: CalculatedPosBillPricing;
   readonly previousCashInr: number;
   readonly previousUpiInr: number;
+  readonly previousWalletInr: number;
   readonly correctedCashInr: number;
   readonly correctedUpiInr: number;
+  readonly correctedWalletInr: number;
   readonly cashDeltaInr: number;
   readonly upiDeltaInr: number;
+  readonly walletDeltaInr: number;
   readonly correctedPaymentMode: PosPaymentMode;
   readonly adjustmentEntries: readonly PosBillPayment[];
 }
 
 /**
  * Pure correction calculation & ledger reconciliation engine.
- * Computes authoritative corrected line totals, validates that corrected Cash + UPI
+ * Computes authoritative corrected line totals, validates that corrected Cash + UPI + Wallet
  * equals corrected total, and produces signed adjustment entries without discarding old rows.
  */
 export function calculatePosCorrectionReconciliation(params: {
@@ -677,10 +900,12 @@ export function calculatePosCorrectionReconciliation(params: {
   readonly existingTotalInr: number;
   readonly existingCashInr: number;
   readonly existingUpiInr: number;
+  readonly existingWalletInr?: number;
   readonly correctedLines: readonly PosBillCreateLineInput[];
   readonly correctedFoodLines?: readonly PosBillFoodLineInput[];
   readonly correctedCashInr: number;
   readonly correctedUpiInr: number;
+  readonly correctedWalletInr?: number;
   readonly correctionId?: string;
   readonly referenceNote?: string | null;
   readonly createdAtIso?: string;
@@ -693,10 +918,12 @@ export function calculatePosCorrectionReconciliation(params: {
     existingTotalInr,
     existingCashInr,
     existingUpiInr,
+    existingWalletInr = 0,
     correctedLines,
     correctedFoodLines = [],
     correctedCashInr,
     correctedUpiInr,
+    correctedWalletInr = 0,
     correctionId = null,
     referenceNote = null,
     createdAtIso = new Date().toISOString(),
@@ -716,12 +943,27 @@ export function calculatePosCorrectionReconciliation(params: {
     correctedPricing.totalAmountInr,
     correctedCashInr,
     correctedUpiInr,
+    correctedWalletInr,
   );
 
   const cashDeltaInr = correctedCashInr - existingCashInr;
   const upiDeltaInr = correctedUpiInr - existingUpiInr;
+  const walletDeltaInr = correctedWalletInr - existingWalletInr;
 
   const adjustmentEntries: PosBillPayment[] = [];
+  if (walletDeltaInr !== 0) {
+    adjustmentEntries.push({
+      id: `${billId}-adj-wallet`,
+      billId,
+      entryType: 'CORRECTION_ADJUSTMENT',
+      method: 'WALLET',
+      amountInr: walletDeltaInr,
+      received: true,
+      correctionId,
+      referenceNote,
+      createdAtIso,
+    });
+  }
   if (cashDeltaInr !== 0) {
     adjustmentEntries.push({
       id: `${billId}-adj-cash`,
@@ -754,17 +996,20 @@ export function calculatePosCorrectionReconciliation(params: {
     correctedPricing,
     previousCashInr: existingCashInr,
     previousUpiInr: existingUpiInr,
+    previousWalletInr: existingWalletInr,
     correctedCashInr,
     correctedUpiInr,
+    correctedWalletInr,
     cashDeltaInr,
     upiDeltaInr,
+    walletDeltaInr,
     correctedPaymentMode,
     adjustmentEntries,
   };
 }
 
 /**
- * Pure builder combining POS pricing and atomic Cash/UPI payment split
+ * Pure builder combining POS pricing and atomic Cash/UPI/Wallet payment split
  * into an immutable-snapshot PosBill structure with zero session/timer fields.
  */
 export function createPosBillSnapshot(
@@ -815,6 +1060,10 @@ export function createPosBillSnapshot(
     initialAmountInr: line.initialAmountInr,
     extensionAmountInr: line.extensionAmountInr,
     lineTotalInr: line.lineTotalInr,
+    productSku: line.productSku ?? null,
+    durationMinutes: line.durationMinutes ?? null,
+    quantity: line.quantity,
+    unitPriceSnapshotInr: line.unitPriceSnapshotInr ?? null,
     pricingRuleIdSnapshot: line.rule.id,
     pricingVersionSnapshot: POS_PRICING_VERSION,
     createdAtIso,
@@ -848,6 +1097,8 @@ export function createPosBillSnapshot(
     businessDate,
     customerName: input.customerName?.trim() || 'Walk-in Customer',
     customerPhone: input.customerPhone?.trim() || null,
+    memberId: input.memberId?.trim() || null,
+    memberCode: input.memberCode?.trim() || null,
     items,
     foodItems,
     categorySubtotals: pricing.categorySubtotals,
@@ -861,6 +1112,7 @@ export function createPosBillSnapshot(
     paymentStatus: 'PAID',
     cashAmountInr: paymentCalculation.cashAmountInr,
     upiAmountInr: paymentCalculation.upiAmountInr,
+    walletAmountInr: paymentCalculation.walletAmountInr ?? 0,
     totalReceivedInr: paymentCalculation.totalReceivedInr,
     payments,
     correctionCount: 0,

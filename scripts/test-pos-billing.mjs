@@ -3,7 +3,7 @@ import {
   POS_PRICING_RULES,
   POS_PRICING_VERSION,
   POS_SETUPS,
-} from '@rd-dashboard/shared';
+} from '../shared/dist/index.js';
 import {
   PosPricingValidationError,
   buildPosPaymentEntries,
@@ -247,8 +247,10 @@ runTest('Cash, UPI, and Partial Cash + UPI calculate exact splits and build sepa
   assert.equal(splitEntries[1].method, 'UPI');
 });
 
-runTest('Rejects zero total, negative cash/UPI, overpayment, and mismatched payment splits', () => {
-  assert.throws(() => calculatePosPaymentSplit(0, 'FULL_CASH'), PosPricingValidationError);
+runTest('Rejects empty bills, negative total/cash/UPI, overpayment, and mismatched payment splits', () => {
+  assert.throws(() => calculatePosBillPricing([]), PosPricingValidationError);
+  assert.throws(() => calculatePosPaymentSplit(-10, 'FULL_CASH'), PosPricingValidationError);
+  assert.throws(() => calculatePosPaymentSplit(0, 'PARTIAL_WALLET', 0, 0), PosPricingValidationError);
   assert.throws(() => calculatePosPaymentSplit(500, 'PARTIAL_CASH_UPI', -10), PosPricingValidationError);
   assert.throws(() => calculatePosPaymentSplit(500, 'PARTIAL_CASH_UPI', 550), PosPricingValidationError);
   assert.throws(() => derivePosPaymentMode(500, 200, 200), PosPricingValidationError);

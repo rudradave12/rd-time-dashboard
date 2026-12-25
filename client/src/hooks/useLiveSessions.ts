@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { GameSession, SOCKET_EVENTS } from '@rd-dashboard/shared';
 import { fetchActiveSessions, fetchPublicLiveSessions, endSessionApi } from '../services/api.ts';
 import { getSocket } from '../services/socket.ts';
-import { isSessionEndedAtClosing } from '../utils/sessionTiming.ts';
+import { isSessionEndedAtClosing, mergeRealtimeSessionUpdate } from '../utils/sessionTiming.ts';
 
 interface UseLiveSessionsOptions {
   /**
@@ -93,31 +93,22 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
 
     const onSessionUpdated = (updatedSession: GameSession) => {
       if (!updatedSession?.id) return;
-      setSessions(prev =>
-        (prev ?? []).map(s => {
-          if (s.id !== updatedSession.id) return s;
-          if (
-            typeof s.version === 'number'
-            && typeof updatedSession.version === 'number'
-            && updatedSession.version < s.version
-          ) {
-            return s;
-          }
-          if (
-            s.billingDraft
-            && updatedSession.billingDraft
-            && updatedSession.billingDraft.draftVersion < s.billingDraft.draftVersion
-          ) {
-            return s;
-          }
-          const prevTime = new Date((s as any).updatedAt || s.actualStartTime || 0).getTime();
-          const nextTime = new Date((updatedSession as any).updatedAt || updatedSession.actualStartTime || 0).getTime();
-          if (nextTime < prevTime) {
-            return s; // Ignore stale event
-          }
-          return updatedSession;
-        })
-      );
+      setSessions(prev => mergeRealtimeSessionUpdate(prev, updatedSession));
+    };
+
+    const onSessionTransferred = (transferredSession: GameSession) => {
+      if (!transferredSession?.id) return;
+      if (transferredSession.status === 'completed' || transferredSession.status === 'cancelled') {
+        setSessions(prev => (prev ?? []).filter(s => s.id !== transferredSession.id));
+        return;
+      }
+      setSessions(prev => {
+        const list = prev ?? [];
+        if (list.some(s => s.id === transferredSession.id)) {
+          return mergeRealtimeSessionUpdate(list, transferredSession);
+        }
+        return [...list, transferredSession];
+      });
     };
 
     const onSessionEnded = (endedSession: GameSession) => {
@@ -146,7 +137,7 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
     socket.on(SOCKET_EVENTS.SESSION_EXTENDED, onSessionUpdated);
     socket.on(SOCKET_EVENTS.SESSION_PLAYER_ADDED, onSessionUpdated);
     socket.on(SOCKET_EVENTS.SESSION_PLAYER_REMOVED, onSessionUpdated);
-    socket.on(SOCKET_EVENTS.SESSION_TRANSFERRED, onSessionUpdated);
+    socket.on(SOCKET_EVENTS.SESSION_TRANSFERRED, onSessionTransferred);
     socket.on(SOCKET_EVENTS.SESSION_UPDATED, onSessionUpdated);
     socket.on(SOCKET_EVENTS.SESSION_ENDED, onSessionEnded);
     socket.on(SOCKET_EVENTS.SESSIONS_SYNC, onSessionsSync);
@@ -166,7 +157,7 @@ export function useLiveSessions({ publicDisplay = false, enableClockTick = false
       socket.off(SOCKET_EVENTS.SESSION_EXTENDED, onSessionUpdated);
       socket.off(SOCKET_EVENTS.SESSION_PLAYER_ADDED, onSessionUpdated);
       socket.off(SOCKET_EVENTS.SESSION_PLAYER_REMOVED, onSessionUpdated);
-      socket.off(SOCKET_EVENTS.SESSION_TRANSFERRED, onSessionUpdated);
+      socket.off(SOCKET_EVENTS.SESSION_TRANSFERRED, onSessionTransferred);
       socket.off(SOCKET_EVENTS.SESSION_UPDATED, onSessionUpdated);
       socket.off(SOCKET_EVENTS.SESSION_ENDED, onSessionEnded);
       socket.off(SOCKET_EVENTS.SESSIONS_SYNC, onSessionsSync);

@@ -13,7 +13,6 @@ import {
   Info,
   LogOut,
   Pencil,
-  PlusCircle,
   Printer,
   Receipt,
   ShieldCheck,
@@ -23,9 +22,11 @@ import {
   UserCircle2,
   UserCog,
   UtensilsCrossed,
+  Wallet,
 } from 'lucide-react';
 import { SystemStatusState } from '../../hooks/useSystemStatus.ts';
 import { useStaffProfile, type PreviewUserSeed } from '../../hooks/useStaffProfile.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import type { FullAppRoute } from '../../utils/navigationModel.ts';
 
 interface SettingsViewProps {
@@ -44,6 +45,7 @@ interface SettingsMenuRow {
   route: FullAppRoute;
   badgeText?: string;
   badgeTone?: 'orange' | 'danger';
+  adminOnly?: boolean;
 }
 
 interface SettingsMenuGroup {
@@ -61,6 +63,8 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [signingOut, setSigningOut] = useState(false);
   const { profile, avatarSrc, initials, email, roleLabel } = useStaffProfile(previewUser);
+  const { isAdmin } = useVerifiedAccountRole();
+  const showAdminRows = Boolean(previewUser) || isAdmin;
 
   const handleSignOut = async () => {
     if (!onSignOut || signingOut) return;
@@ -133,6 +137,7 @@ export function SettingsView({
           route: 'pos-financials',
           badgeText: roleLabel,
           badgeTone: 'orange',
+          adminOnly: true,
         },
       ],
     },
@@ -148,11 +153,11 @@ export function SettingsView({
           route: 'settings-payments',
         },
         {
-          id: 'settings-row-add-card',
-          label: 'Add Card',
-          subtitle: 'Card form preview & gateway readiness',
-          icon: PlusCircle,
-          route: 'settings-add-card',
+          id: 'settings-row-digital-wallet',
+          label: 'Digital Wallet',
+          subtitle: 'Total wallet pool, member passes & membership settings',
+          icon: Wallet,
+          route: 'settings-digital-wallet',
         },
       ],
     },
@@ -203,6 +208,7 @@ export function SettingsView({
           subtitle: 'Public customer lobby board controls',
           icon: Tv,
           route: 'display',
+          adminOnly: true,
         },
         {
           id: 'btn-open-food-menu-manager',
@@ -210,6 +216,7 @@ export function SettingsView({
           subtitle: 'Snacks, beverages, add-ons & pricing',
           icon: UtensilsCrossed,
           route: 'food-menu',
+          adminOnly: true,
         },
         {
           id: 'settings-row-setups',
@@ -217,6 +224,7 @@ export function SettingsView({
           subtitle: '16 PS5, PS4 & PC Arena setups',
           icon: Gamepad2,
           route: 'settings-setups',
+          adminOnly: true,
         },
         {
           id: 'btn-open-hardware-settings',
@@ -255,6 +263,14 @@ export function SettingsView({
       ],
     },
   ];
+
+  // UX filtering only — real authorization is enforced by Supabase RPCs/RLS and Node API middleware.
+  const visibleGroups = groups
+    .map((group) => ({
+      ...group,
+      rows: group.rows.filter((row) => !row.adminOnly || showAdminRows),
+    }))
+    .filter((group) => group.rows.length > 0);
 
   return (
     <div className="rd-ps-page view-container" data-testid="settings-hub-view">
@@ -342,7 +358,7 @@ export function SettingsView({
 
         {/* Right / Main Grouped Settings Categories (Clean white rounded panels) */}
         <div className="rd-ps-groups-column">
-          {groups.map((group) => (
+          {visibleGroups.map((group) => (
             <section
               key={group.id}
               className="rd-ps-group"

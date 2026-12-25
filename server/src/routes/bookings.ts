@@ -14,9 +14,11 @@ import {
 } from '@rd-dashboard/database';
 import { getIO } from '../sockets/index.js';
 import { SOCKET_EVENTS, isShopClosed } from '@rd-dashboard/shared';
+import { requireRole } from '../middleware/auth.js';
 import { scheduleGoogleSheetsMirror } from '../services/googleSheetsSync.js';
 
 export const bookingsRouter = Router();
+bookingsRouter.use(requireRole(['admin', 'staff']));
 
 // GET all bookings (Strictly operational: SCHEDULED, READY, ACTIVE)
 bookingsRouter.get('/', (req: Request, res: Response) => {

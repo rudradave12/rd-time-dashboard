@@ -48,6 +48,7 @@ import {
 import { EmptyStateIllustration, FoodCategoryIllustration } from '../common/RdIllustrations.tsx';
 import { FoodProductThumbnail } from '../food/FoodCategoryArtwork.tsx';
 import { FoodProductCard } from '../food/FoodProductCard.tsx';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import '../../styles/food-menu-admin.css';
 import '../../styles/food-catalogue.css';
 
@@ -111,6 +112,7 @@ export function FoodMenuManagementView({
   onOpenPos,
   previewData,
 }: FoodMenuManagementViewProps) {
+  const { isAdmin } = useVerifiedAccountRole();
   const [catalogData, setCatalogData] = useState<FoodMenuCatalogResponse | null>(() =>
     previewData
       ? {
@@ -123,6 +125,8 @@ export function FoodMenuManagementView({
             authProvider: 'FIREBASE',
             authenticated: true,
             canManageMenu: true,
+            role: 'admin',
+            canManageAdmins: true,
           },
         }
       : null,
@@ -215,7 +219,11 @@ export function FoodMenuManagementView({
 
   const access = catalogData?.access ?? null;
   const canEdit = Boolean(
-    !loadError && catalogData && (catalogData.canEdit || catalogData.access?.canManageMenu !== false),
+    !loadError
+    && catalogData
+    && catalogData.canEdit
+    && catalogData.access?.canManageMenu
+    && (Boolean(previewData) || isAdmin),
   );
   const categories = catalogData?.categories ?? [];
   const items = catalogData?.items ?? [];
@@ -1200,6 +1208,14 @@ export function FoodMenuManagementView({
             <RefreshCw size={13} />
             <span>Retry</span>
           </button>
+        </div>
+      )}
+
+      {!previewData && !loading && !loadError && !canEdit && (
+        <div className="pos-info-banner" role="status" data-testid="food-menu-readonly-banner" style={{ marginBottom: 0 }}>
+          <span>
+            Read-only counter view: Food menu categories, items, and prices can only be modified by Admin accounts.
+          </span>
         </div>
       )}
 

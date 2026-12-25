@@ -10,6 +10,7 @@ import {
   Search,
   Smartphone,
   Split,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -38,6 +39,7 @@ import {
   type PosBillStatusFilter,
   type PosChartPoint,
 } from '../../utils/posAllBillsModel.ts';
+import { formatPosGamingDurationLabel } from '../../utils/posGamingProducts.ts';
 import '../../styles/pos-bills.css';
 
 export interface PosHistoryTableProps {
@@ -137,13 +139,16 @@ export function filterVisibleHistoryBillsBySetupQuery(
         (item) =>
           item.setupNameSnapshot.toLowerCase().includes(q)
           || item.setupCodeSnapshot.toLowerCase().includes(q)
-          || item.categoryLabelSnapshot.toLowerCase().includes(q),
+          || item.categoryLabelSnapshot.toLowerCase().includes(q)
+          || (item.productSku ?? '').toLowerCase().includes(q)
+          || (item.durationMinutes ? formatPosGamingDurationLabel(item.durationMinutes).toLowerCase().includes(q) : false),
       )
       || (bill.foodItems ?? []).some(
         (food) =>
           food.foodNameSnapshot.toLowerCase().includes(q)
           || food.categoryLabelSnapshot.toLowerCase().includes(q),
-      ),
+      )
+      || (bill.memberCode ?? '').toLowerCase().includes(q),
   );
 }
 
@@ -378,6 +383,7 @@ export function PosHistoryTable({
       all: baseOverview.totalBills,
       cash: baseOverview.fullCashCount,
       upi: baseOverview.fullUpiCount,
+      wallet: baseOverview.fullWalletCount,
       split: baseOverview.splitCount,
     };
   }, [visibleBills]);
@@ -483,7 +489,9 @@ export function PosHistoryTable({
     { id: 'ALL', label: 'All', count: activePaymentMode === 'ALL' ? modeCounts.all : undefined },
     { id: 'FULL_CASH', label: 'Cash', count: activePaymentMode === 'ALL' || activePaymentMode === 'FULL_CASH' ? modeCounts.cash : undefined },
     { id: 'FULL_UPI', label: 'UPI', count: activePaymentMode === 'ALL' || activePaymentMode === 'FULL_UPI' ? modeCounts.upi : undefined },
+    { id: 'FULL_WALLET', label: 'Wallet', count: activePaymentMode === 'ALL' || activePaymentMode === 'FULL_WALLET' ? modeCounts.wallet : undefined },
     { id: 'PARTIAL_CASH_UPI', label: 'Split Payment', count: activePaymentMode === 'ALL' || activePaymentMode === 'PARTIAL_CASH_UPI' ? modeCounts.split : undefined },
+    { id: 'PARTIAL_WALLET', label: 'Wallet + Split' },
   ];
 
   return (
@@ -512,21 +520,44 @@ export function PosHistoryTable({
               <div className="pos-ab-hero-submeta">
                 <span>Avg {formatInr(overview.averageBillInr)} / bill</span>
                 <span aria-hidden="true">·</span>
-                <span>{overview.cashSharePct}% Cash / {overview.upiSharePct}% UPI</span>
+                <span>
+                  {overview.cashSharePct}% Cash / {overview.upiSharePct}% UPI
+                  {overview.totalWalletInr > 0 && ` · Wallet ${formatInr(overview.totalWalletInr)}`}
+                </span>
               </div>
             </div>
           </div>
 
-          <div className="pos-ab-split-bar" aria-label={`Cash ${overview.cashSharePct} percent, UPI ${overview.upiSharePct} percent`}>
-            <div
-              className="pos-ab-split-bar-cash"
-              style={{ width: `${overview.totalSalesInr > 0 ? overview.cashSharePct : 0}%` }}
-            />
-            <div
-              className="pos-ab-split-bar-upi"
-              style={{ width: `${overview.totalSalesInr > 0 ? overview.upiSharePct : 0}%` }}
-            />
-          </div>
+          {(() => {
+            const receivedDenom = Math.max(
+              1,
+              overview.totalCashInr + overview.totalUpiInr + overview.totalWalletInr,
+            );
+            const walletBarPct =
+              overview.totalWalletInr > 0
+                ? Math.round((overview.totalWalletInr / receivedDenom) * 100)
+                : 0;
+            const cashBarPct =
+              overview.totalSalesInr > 0
+                ? Math.round((overview.totalCashInr / receivedDenom) * 100)
+                : 0;
+            const upiBarPct =
+              overview.totalSalesInr > 0
+                ? Math.max(0, 100 - cashBarPct - walletBarPct)
+                : 0;
+            return (
+              <div
+                className="pos-ab-split-bar"
+                aria-label={`Cash ${cashBarPct} percent, UPI ${upiBarPct} percent${walletBarPct > 0 ? `, Wallet ${walletBarPct} percent` : ''}`}
+              >
+                {walletBarPct > 0 && (
+                  <div className="pos-ab-split-bar-wallet" style={{ width: `${walletBarPct}%` }} />
+                )}
+                <div className="pos-ab-split-bar-cash" style={{ width: `${cashBarPct}%` }} />
+                <div className="pos-ab-split-bar-upi" style={{ width: `${upiBarPct}%` }} />
+              </div>
+            );
+          })()}
 
           <HeroBreakdownChart points={chartSeries} />
         </div>
@@ -539,12 +570,12 @@ export function PosHistoryTable({
               </span>
               <div className="pos-ab-wallet-meta">
                 <span className="pos-ab-wallet-label">Cash Received</span>
-                <span className="pos-ab-wallet-share">{overview.cashSharePct}% of POS</span>
+                <span className="pos-ab-wallet-share">{overview.cashSharePct}% of Cash/UPI</span>
               </div>
             </div>
             <strong className="pos-ab-wallet-amount">{formatInr(overview.totalCashInr)}</strong>
             <div className="pos-ab-wallet-foot">
-              <span>{modeCounts.cash} Full Cash</span>
+              <span>{modeCounts.cash} Cash</span>
               {modeCounts.split > 0 && <span>+ {modeCounts.split} Split</span>}
             </div>
           </article>
@@ -556,15 +587,34 @@ export function PosHistoryTable({
               </span>
               <div className="pos-ab-wallet-meta">
                 <span className="pos-ab-wallet-label">UPI Received</span>
-                <span className="pos-ab-wallet-share">{overview.upiSharePct}% of POS</span>
+                <span className="pos-ab-wallet-share">{overview.upiSharePct}% of Cash/UPI</span>
               </div>
             </div>
             <strong className="pos-ab-wallet-amount">{formatInr(overview.totalUpiInr)}</strong>
             <div className="pos-ab-wallet-foot">
-              <span>{modeCounts.upi} Full UPI</span>
+              <span>{modeCounts.upi} UPI</span>
               {modeCounts.split > 0 && <span>+ {modeCounts.split} Split</span>}
             </div>
           </article>
+
+          {(overview.totalWalletInr > 0 || modeCounts.wallet > 0) && (
+            <article className="pos-ab-wallet-card is-wallet" data-testid="pos-ab-wallet-card">
+              <div className="pos-ab-wallet-head">
+                <span className="pos-ab-wallet-icon is-wallet" aria-hidden="true">
+                  <Wallet size={18} />
+                </span>
+                <div className="pos-ab-wallet-meta">
+                  <span className="pos-ab-wallet-label">Wallet Debited</span>
+                  <span className="pos-ab-wallet-share">Digital Wallet POS</span>
+                </div>
+              </div>
+              <strong className="pos-ab-wallet-amount">{formatInr(overview.totalWalletInr)}</strong>
+              <div className="pos-ab-wallet-foot">
+                <span>{modeCounts.wallet} Wallet</span>
+                {modeCounts.split > 0 && <span>+ Split</span>}
+              </div>
+            </article>
+          )}
         </div>
       </section>
 
@@ -790,8 +840,15 @@ export function PosHistoryTable({
                     const itemsInfo = getPosBillItemsBreakdown(bill);
                     const customerDisplay = formatPosBillCustomerDisplay(bill);
                     const isPrinting = printingBillId === bill.id;
+                    const walletAmt = bill.walletAmountInr ?? 0;
                     const modeTone =
-                      mode === 'FULL_CASH' ? 'is-cash' : mode === 'FULL_UPI' ? 'is-upi' : 'is-split';
+                      mode === 'FULL_CASH'
+                        ? 'is-cash'
+                        : mode === 'FULL_UPI'
+                          ? 'is-upi'
+                          : mode === 'FULL_WALLET'
+                            ? 'is-wallet'
+                            : 'is-split';
 
                     return (
                       <article
@@ -805,6 +862,8 @@ export function PosHistoryTable({
                               <Banknote size={18} />
                             ) : mode === 'FULL_UPI' ? (
                               <Smartphone size={18} />
+                            ) : mode === 'FULL_WALLET' ? (
+                              <Wallet size={18} />
                             ) : (
                               <Split size={18} />
                             )}
@@ -819,6 +878,9 @@ export function PosHistoryTable({
                               <span className={`pos-ab-mode-badge ${modeTone}`}>
                                 {formatPosPaymentModeLabel(mode)}
                               </span>
+                              {bill.memberCode && (
+                                <span className="rd-record-member-badge">{bill.memberCode}</span>
+                              )}
                             </div>
 
                             <div className="pos-ab-bill-customer-row">
@@ -840,8 +902,9 @@ export function PosHistoryTable({
                             <span className="pos-ab-status-badge is-paid">
                               {formatPosPaymentStatusLabel(bill.paymentStatus)}
                             </span>
-                            {mode === 'PARTIAL_CASH_UPI' && (
+                            {(mode === 'PARTIAL_CASH_UPI' || mode === 'PARTIAL_WALLET') && (
                               <span className="pos-ab-bill-split-sub">
+                                {walletAmt > 0 ? `Wallet ${formatInr(walletAmt)} · ` : ''}
                                 Cash {formatInr(bill.cashAmountInr)} · UPI {formatInr(bill.upiAmountInr)}
                               </span>
                             )}

@@ -104,6 +104,9 @@ class SupabaseSocket implements CloudRealtimeSocket {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'session_player_changes' }, (payload) => {
         void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.SESSION_UPDATED);
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_transfers' }, (payload) => {
+        void this.handleTransferDetail(payload as RealtimePayload);
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'session_food_orders' }, (payload) => {
         void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.SESSION_UPDATED);
       })
@@ -181,6 +184,33 @@ class SupabaseSocket implements CloudRealtimeSocket {
       if (session) {
         this.dispatch(event, session);
         this.dispatch(SOCKET_EVENTS.SESSION_UPDATED, session);
+      }
+    } catch {
+      // See handleSession for reconnect handling.
+    }
+  }
+
+  private async handleTransferDetail(payload: RealtimePayload): Promise<void> {
+    const candidateIds = Array.from(
+      new Set(
+        [
+          payload.new?.session_id,
+          payload.new?.source_session_id,
+          payload.new?.target_session_id,
+          payload.old?.session_id,
+        ]
+          .map((v) => (v ? String(v).trim() : ''))
+          .filter(Boolean),
+      ),
+    );
+    if (candidateIds.length === 0) return;
+    try {
+      const fetched = await Promise.all(candidateIds.map((id) => fetchRealtimeSession(id).catch(() => null)));
+      for (const session of fetched) {
+        if (session) {
+          this.dispatch(SOCKET_EVENTS.SESSION_TRANSFERRED, session);
+          this.dispatch(SOCKET_EVENTS.SESSION_UPDATED, session);
+        }
       }
     } catch {
       // See handleSession for reconnect handling.

@@ -754,10 +754,10 @@ export const PosFoodCheckoutView: React.FC<PosFoodCheckoutViewProps> = ({
 
   const paymentModeLabel =
     paymentMode === 'FULL_CASH'
-      ? 'Full Cash'
+      ? 'Cash'
       : paymentMode === 'PARTIAL_CASH_UPI'
         ? `Cash ₹${parsedPayment.cashAmountInr} + UPI ₹${parsedPayment.upiAmountInr}`
-        : 'Full UPI';
+        : 'UPI';
 
   const handleConfirmPayment = async () => {
     if (submitting || cartSummary.lines.length === 0 || !parsedPayment.isValid) return;

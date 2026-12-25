@@ -8,6 +8,7 @@ import {
   getMobileFabConfig,
   parseRouteTarget,
   shouldHideGlobalMobileNav,
+  shouldHideGlobalTopBar,
 } from './navigationModel';
 
 test('parseRouteTarget resolves dedicated Settings, Profile Edit, Add Card, Hardware, and Session Details routes', () => {
@@ -20,7 +21,9 @@ test('parseRouteTarget resolves dedicated Settings, Profile Edit, Add Card, Hard
   assert.deepEqual(parseRouteTarget('/settings/preferences', ''), { view: 'settings-preferences' });
   assert.deepEqual(parseRouteTarget('/settings/security', ''), { view: 'settings-security' });
   assert.deepEqual(parseRouteTarget('/settings/payments', ''), { view: 'settings-payments' });
-  assert.deepEqual(parseRouteTarget('/settings/payments/add-card', ''), { view: 'settings-add-card' });
+  assert.deepEqual(parseRouteTarget('/settings/payments/add-card', ''), { view: 'settings-payments' });
+  assert.deepEqual(parseRouteTarget('/settings/digital-wallet', ''), { view: 'settings-digital-wallet' });
+  assert.deepEqual(parseRouteTarget('/digital-wallet', ''), { view: 'settings-digital-wallet' });
   assert.deepEqual(parseRouteTarget('/settings/setups', ''), { view: 'settings-setups' });
   assert.deepEqual(parseRouteTarget('/settings/devices', ''), { view: 'settings-devices' });
   assert.deepEqual(parseRouteTarget('/settings/help', ''), { view: 'settings-help' });
@@ -69,7 +72,7 @@ test('buildPathForRoute produces stable canonical paths for browser history', ()
   assert.equal(buildPathForRoute('profile'), '/profile');
   assert.equal(buildPathForRoute('profile-edit'), '/profile/edit');
   assert.equal(buildPathForRoute('settings-payments'), '/settings/payments');
-  assert.equal(buildPathForRoute('settings-add-card'), '/settings/payments/add-card');
+  assert.equal(buildPathForRoute('settings-digital-wallet'), '/settings/digital-wallet');
   assert.equal(buildPathForRoute('settings-hardware'), '/settings/hardware');
   assert.equal(buildPathForRoute('food-menu'), '/settings/food-menu');
   assert.equal(buildPathForRoute('session-detail', 'abc-1'), '/sessions/abc-1');
@@ -115,7 +118,8 @@ test('getMobileFabConfig hides quick action button on Home, form, checkout, hist
   assert.equal(getMobileFabConfig('history-food-order-detail').visible, false);
   assert.equal(getMobileFabConfig('settings').visible, false);
   assert.equal(getMobileFabConfig('profile-edit').visible, false);
-  assert.equal(getMobileFabConfig('settings-add-card').visible, false);
+  assert.equal(getMobileFabConfig('settings-payments').visible, false);
+  assert.equal(getMobileFabConfig('settings-digital-wallet').visible, false);
   assert.equal(getMobileFabConfig('booking-detail').visible, false);
   assert.equal(getMobileFabConfig('booking-edit').visible, false);
 });
@@ -139,13 +143,15 @@ test('getActiveMobileTab maps sub-routes consistently to the 5 bottom tabs', () 
   assert.equal(getActiveMobileTab('history-food-order-detail'), 'settings');
   assert.equal(getActiveMobileTab('settings'), 'settings');
   assert.equal(getActiveMobileTab('settings-hardware'), 'settings');
-  assert.equal(getActiveMobileTab('settings-add-card'), 'settings');
+  assert.equal(getActiveMobileTab('settings-payments'), 'settings');
+  assert.equal(getActiveMobileTab('settings-digital-wallet'), 'settings');
   assert.equal(getActiveMobileTab('profile-edit'), 'settings');
   assert.equal(getActiveMobileTab('profile'), 'settings');
   assert.equal(getActiveMobileTab('analytics'), 'settings');
 });
 
-test('shouldHideGlobalMobileNav hides global nav on focused New Sale, food/cart/checkout, and booking routes only', () => {
+test('shouldHideGlobalMobileNav and shouldHideGlobalTopBar suppress global shell chrome on Digital Wallet and focused flows', () => {
+  assert.equal(shouldHideGlobalMobileNav('new-session'), true);
   assert.equal(shouldHideGlobalMobileNav('pos-new-sale'), true);
   assert.equal(shouldHideGlobalMobileNav('pos-food'), true);
   assert.equal(shouldHideGlobalMobileNav('pos-cart'), true);
@@ -153,8 +159,11 @@ test('shouldHideGlobalMobileNav hides global nav on focused New Sale, food/cart/
   assert.equal(shouldHideGlobalMobileNav('new-booking'), true);
   assert.equal(shouldHideGlobalMobileNav('booking-edit'), true);
   assert.equal(shouldHideGlobalMobileNav('session-food'), true);
+  assert.equal(shouldHideGlobalMobileNav('settings-digital-wallet'), true);
 
   assert.equal(shouldHideGlobalMobileNav('dashboard'), false);
+  assert.equal(shouldHideGlobalMobileNav('sessions'), false);
+  assert.equal(shouldHideGlobalMobileNav('availability'), false);
   assert.equal(shouldHideGlobalMobileNav('bookings'), false);
   assert.equal(shouldHideGlobalMobileNav('booking-detail'), false);
   assert.equal(shouldHideGlobalMobileNav('food-menu'), false);
@@ -164,6 +173,10 @@ test('shouldHideGlobalMobileNav hides global nav on focused New Sale, food/cart/
   assert.equal(shouldHideGlobalMobileNav('pos-financials'), false);
   assert.equal(shouldHideGlobalMobileNav('history'), false);
   assert.equal(shouldHideGlobalMobileNav('history-food-orders'), false);
+
+  assert.equal(shouldHideGlobalTopBar('settings-digital-wallet'), true);
+  assert.equal(shouldHideGlobalTopBar('settings'), false);
+  assert.equal(shouldHideGlobalTopBar('dashboard'), false);
 });
 
 test('account initials and display label derive cleanly from real user info', () => {

@@ -68,7 +68,7 @@ function evaluateTestStaffSignIn(
 
 test('WELCOME_SLIDES contains all 3 onboarding highlights and wraps cleanly', () => {
   assert.equal(WELCOME_SLIDES.length, 3);
-  assert.equal(WELCOME_SLIDES[0].title, 'Welcome to RD Time Dashboard');
+  assert.equal(WELCOME_SLIDES[0].title, 'Welcome to RD GAME ZONE');
   assert.equal(stepSlideIndex(0, 1), 1);
   assert.equal(stepSlideIndex(2, 1), 0);
   assert.equal(stepSlideIndex(0, -1), 2);
