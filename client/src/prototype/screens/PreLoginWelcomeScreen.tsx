@@ -1,6 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type TouchEvent } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { RdEmblemFrame } from '../components/RdEmblemFrame.tsx';
 import { RdTypography } from '../components/RdTypography.tsx';
 import { WELCOME_SLIDES, stepSlideIndex } from '../authLogic.ts';
 
@@ -65,9 +64,21 @@ export function PreLoginWelcomeScreen({
       {/* Center Hero Illustration & 3-Slide Carousel */}
       <div className="rd-welcome-main">
         <div className="rd-welcome-illustration-wrap">
-          <RdEmblemFrame
-            size="lg"
-            alt="RD GAME ZONE logo"
+          <img
+            src="/assets/rd-signin-gaming-lounge.webp"
+            alt="Modern matte-charcoal wireless gaming controller on a warm cream lounge desk"
+            referrerPolicy="no-referrer"
+            style={{
+              width: '100%',
+              maxWidth: '300px',
+              aspectRatio: '4 / 3',
+              objectFit: 'cover',
+              borderRadius: '22px',
+              border: '1px solid rgba(184, 134, 98, 0.22)',
+              boxShadow: '0 14px 30px -18px rgba(84, 48, 28, 0.28)',
+              display: 'block',
+              margin: '0 auto',
+            }}
           />
         </div>
 

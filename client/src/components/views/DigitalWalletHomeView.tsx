@@ -109,6 +109,7 @@ export function DigitalWalletHomeView({
   const [memberFilterStatus, setMemberFilterStatus] = useState<WalletMemberFilterStatus>('ALL');
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(initialMemberId);
   const [focusedExpiryMemberId, setFocusedExpiryMemberId] = useState<string | null>(null);
+  const [profileFlash, setProfileFlash] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [registrationDraft, setRegistrationDraft] = useState<RegistrationDraftState>(() =>
     createInitialRegistrationDraft(CURATED_GAMER_AVATARS[0].imageUrl),
   );
@@ -171,6 +172,7 @@ export function DigitalWalletHomeView({
       setSubScreen('none');
       setProfileMemberId(null);
       setPendingProfileMember(null);
+      setProfileFlash(null);
       clearMemberProfile();
       setActiveTab(profileOriginTab);
       return;
@@ -405,14 +407,22 @@ export function DigitalWalletHomeView({
             updatingStatus={updatingStatusMemberId === profileMemberId}
             staffUid={staffUid}
             isPreviewMode={isPreviewMode}
+            externalFeedback={profileFlash}
+            onClearExternalFeedback={() => setProfileFlash(null)}
             onRetry={() => {
               if (profileMemberId) void loadMemberProfile(profileMemberId);
             }}
             onUpdateAvatar={updateMemberAvatar}
             onReactivate={reactivateMember}
             onUpdateStatus={updateMemberStatus}
-            onOpenAddAmount={() => setSubScreen('add_amount_numpad')}
-            onOpenDeductAmount={() => setSubScreen('deduct_amount_numpad')}
+            onOpenAddAmount={() => {
+              setProfileFlash(null);
+              setSubScreen('add_amount_numpad');
+            }}
+            onOpenDeductAmount={() => {
+              setProfileFlash(null);
+              setSubScreen('deduct_amount_numpad');
+            }}
             onOpenEditMember={() => setSubScreen('edit_member')}
             onOpenBills={() => setSubScreen('member_bills')}
             onOpenTransactions={() => setSubScreen('member_transactions')}
@@ -429,6 +439,10 @@ export function DigitalWalletHomeView({
             onCancel={() => setSubScreen('profile')}
             onSave={async (input) => {
               const result = await updateMemberProfile(input);
+              setProfileFlash({
+                kind: 'success',
+                text: `Updated profile details for ${result.member.fullName} (${result.member.memberCode}).`,
+              });
               setSubScreen('profile');
               return result;
             }}
@@ -489,6 +503,9 @@ export function DigitalWalletHomeView({
               });
               return res;
             }}
+            onCompleted={({ message }) => {
+              setProfileFlash({ kind: 'success', text: message });
+            }}
           />
         ) : null}
 
@@ -500,14 +517,18 @@ export function DigitalWalletHomeView({
             initialAmountInr={0}
             submitting={deductingMemberId === activeProfileMember.id}
             onClose={() => setSubScreen('profile')}
-            onConfirmDeduct={async ({ amountInr, reason }) => {
+            onConfirmDeduct={async ({ amountInr, reason, idempotencyKey, notes }) => {
               const res = await deductMember({
                 memberId: activeProfileMember.id,
                 amountInr,
                 reason,
-                notes: `Member Wallet Deduction (${reason.replace(/_/g, ' ')})`,
+                idempotencyKey,
+                notes: notes || `Member Wallet Deduction (${reason.replace(/_/g, ' ')})`,
               });
               return res.member;
+            }}
+            onCompleted={({ message }) => {
+              setProfileFlash({ kind: 'success', text: message });
             }}
           />
         ) : null}
@@ -648,6 +669,13 @@ export function DigitalWalletHomeView({
             onRegister={async (input) => {
               const result = await registerMember(input);
               handleResetRegistrationDraft();
+              setProfileFlash({
+                kind: 'success',
+                text:
+                  result.member.balanceInr > 0
+                    ? `Registered ${result.member.fullName} (${result.member.memberCode}) with ₹${result.member.balanceInr.toLocaleString('en-IN')} opening balance.`
+                    : `Registered ${result.member.fullName} (${result.member.memberCode}).`,
+              });
               handleOpenMemberProfile(result.member, 'members');
               return result;
             }}

@@ -121,3 +121,11 @@ export const supabase: SupabaseClient = configured
 export function isSupabaseConfigured(): boolean {
   return configured;
 }
+
+export function getSupabaseUrl(): string {
+  return supabaseUrl;
+}
+
+export function getSupabasePublishableKey(): string {
+  return supabasePublishableKey;
+}

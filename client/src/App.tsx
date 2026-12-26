@@ -31,6 +31,9 @@ const CustomerDisplay = lazy(() =>
 const ActiveSessionsView = lazy(() =>
   import('./components/views/ActiveSessionsView.tsx').then((m) => ({ default: m.ActiveSessionsView }))
 );
+const NextAvailableView = lazy(() =>
+  import('./components/views/NextAvailableView.tsx').then((m) => ({ default: m.NextAvailableView }))
+);
 const SessionDetailView = lazy(() =>
   import('./components/views/SessionDetailView.tsx').then((m) => ({ default: m.SessionDetailView }))
 );
@@ -241,6 +244,7 @@ function DashboardWorkspace() {
   const [initialState] = useState(getInitialLocationState);
   const [currentView, setCurrentView] = useState<FullAppRoute>(initialState.view);
   const [walletReturnRoute, setWalletReturnRoute] = useState<FullAppRoute>('settings');
+  const [nextAvailableReturnRoute, setNextAvailableReturnRoute] = useState<FullAppRoute>('sessions');
   const [walletInitialMemberId, setWalletInitialMemberId] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string>(initialState.sessionId);
   const [selectedHistoryOrderId, setSelectedHistoryOrderId] = useState<string>(initialState.orderId);
@@ -332,6 +336,10 @@ function DashboardWorkspace() {
       setWalletInitialMemberId(entityId ?? null);
     } else {
       setWalletInitialMemberId(null);
+    }
+
+    if (target === 'next-available' && currentView !== 'next-available') {
+      setNextAvailableReturnRoute(currentView);
     }
 
     setCurrentView(target);
@@ -459,6 +467,19 @@ function DashboardWorkspace() {
             onNavigate={navigateTo}
             preselectedStationId={selectedStationForBooking}
             onSessionCreated={handleSessionStarted}
+          />
+        )}
+        {currentView === 'next-available' && (
+          <NextAvailableView
+            onBack={() => navigateTo(nextAvailableReturnRoute)}
+            onSessionStarted={() => {
+              refreshSessions();
+              reloadSummary();
+            }}
+            onBookingConfirmed={() => {
+              refreshSessions();
+              reloadSummary();
+            }}
           />
         )}
         {currentView === 'operations' && (

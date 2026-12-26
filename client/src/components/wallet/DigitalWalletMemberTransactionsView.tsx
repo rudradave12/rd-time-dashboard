@@ -4,11 +4,13 @@ import {
   ArrowUpRight,
   Minus,
   Plus,
+  Printer,
   Receipt,
   Search,
   X,
 } from 'lucide-react';
 import type { WalletMemberPass, WalletTransactionRecord } from '@rd-dashboard/shared';
+import { printerService } from '../../services/printerService.ts';
 import {
   computeMemberTransactionBreakdown,
   formatWalletAmountWhole,
@@ -16,6 +18,10 @@ import {
   getTransactionSignedDisplay,
   getWalletLedgerDisplayLabel,
 } from '../../utils/digitalWalletModel.ts';
+import {
+  buildWalletReceiptSummary,
+  buildWalletTransactionReceiptHtml,
+} from '../../utils/walletReceiptFormatter.ts';
 import { CompactEmptyState } from './CompactEmptyState.tsx';
 import { MemberAvatar } from './MemberAvatar.tsx';
 
@@ -50,6 +56,12 @@ export function DigitalWalletMemberTransactionsView({
   const [searchQuery, setSearchQuery] = useState('');
   const [directionFilter, setDirectionFilter] = useState<TxDirectionFilter>('ALL');
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
+  const [selectedTx, setSelectedTx] = useState<WalletTransactionRecord | null>(null);
+
+  const handlePrintTransaction = (tx: WalletTransactionRecord) => {
+    const html = buildWalletTransactionReceiptHtml({ member, transaction: tx });
+    printerService.printHtml58mm(`Wallet Receipt ${tx.id.slice(0, 8)}`, html);
+  };
 
   const isDisabledForFunds =
     member.status === 'BLOCKED' || member.status === 'EXPIRED' || member.status === 'ARCHIVED';
@@ -144,6 +156,19 @@ export function DigitalWalletMemberTransactionsView({
           </div>
         </div>
       </div>
+
+      {member.expiredLockedAmountInr && member.expiredLockedAmountInr > 0 ? (
+        <div className="rd-dw-state-notice" data-testid="dw-tx-expired-lock-notice">
+          <div style={{ fontSize: 12 }}>
+            <strong>Expired Balance Permanently Locked</strong>
+            <p style={{ margin: '2px 0 0', color: 'rgba(255,255,255,0.75)' }}>
+              {formatWalletAmountWhole(member.expiredLockedAmountInr)} from an expired membership
+              period is permanently non-spendable and will not be restored on renewal. Full history
+              is preserved below.
+            </p>
+          </div>
+        </div>
+      ) : null}
 
       {/* 3-Column Quick Action Tiles */}
       <div className="rd-dw-tx-actions-3col">
@@ -341,14 +366,28 @@ export function DigitalWalletMemberTransactionsView({
                   </div>
 
                   <div className="rd-dw-tx-right">
-                    <span className={`rd-dw-tx-amount ${display.isCredit ? 'is-credit' : ''}`}>
-                      {display.amountText}
-                    </span>
-                    {tx.balanceAfterInr !== null && tx.balanceAfterInr !== undefined ? (
-                      <span className="rd-dw-tx-status">
-                        Bal {formatWalletAmountWhole(tx.balanceAfterInr)}
-                      </span>
-                    ) : null}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ textAlign: 'right' }}>
+                        <span className={`rd-dw-tx-amount ${display.isCredit ? 'is-credit' : ''}`}>
+                          {display.amountText}
+                        </span>
+                        {tx.balanceAfterInr !== null && tx.balanceAfterInr !== undefined ? (
+                          <span className="rd-dw-tx-status" style={{ display: 'block' }}>
+                            Bal {formatWalletAmountWhole(tx.balanceAfterInr)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        className="rd-dw-tx-print-btn"
+                        data-testid={`dw-tx-print-${tx.id}`}
+                        aria-label={`View or print receipt for ${getWalletLedgerDisplayLabel(tx.txType, tx.referenceType)}`}
+                        title="View / Print Receipt"
+                        onClick={() => setSelectedTx(tx)}
+                      >
+                        <Printer size={14} />
+                      </button>
+                    </div>
                   </div>
                 </article>
               );
@@ -356,6 +395,113 @@ export function DigitalWalletMemberTransactionsView({
           </div>
         )}
       </div>
+
+      {selectedTx ? (() => {
+        const summary = buildWalletReceiptSummary({ member, transaction: selectedTx });
+        return (
+          <div
+            className="rd-dw-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Transaction Receipt Details"
+            data-testid="dw-tx-detail-modal"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setSelectedTx(null);
+            }}
+          >
+            <div className="rd-dw-modal-card">
+              <div className="rd-dw-modal-head">
+                <div>
+                  <h3 className="rd-dw-modal-title">Transaction Receipt</h3>
+                  <p className="rd-dw-tab-sub rd-dw-mono">{summary.transactionId}</p>
+                </div>
+                <button
+                  type="button"
+                  className="rd-dw-icon-btn"
+                  aria-label="Close transaction receipt"
+                  onClick={() => setSelectedTx(null)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <dl className="rd-dw-details-grid-2x3">
+                <div>
+                  <dt className="rd-dw-detail-label">Member</dt>
+                  <dd className="rd-dw-detail-val">{summary.memberName}</dd>
+                </div>
+                <div>
+                  <dt className="rd-dw-detail-label">Member ID</dt>
+                  <dd className="rd-dw-detail-val rd-dw-mono">{summary.memberCode}</dd>
+                </div>
+                <div>
+                  <dt className="rd-dw-detail-label">Type</dt>
+                  <dd className="rd-dw-detail-val">{summary.txTypeLabel}</dd>
+                </div>
+                <div>
+                  <dt className="rd-dw-detail-label">Payment Mode</dt>
+                  <dd className="rd-dw-detail-val">{summary.paymentMethodLabel}</dd>
+                </div>
+                <div>
+                  <dt className="rd-dw-detail-label">Amount</dt>
+                  <dd className="rd-dw-detail-val rd-dw-mono">{summary.amountFormatted}</dd>
+                </div>
+                <div>
+                  <dt className="rd-dw-detail-label">Status</dt>
+                  <dd className="rd-dw-detail-val">{summary.statusLabel}</dd>
+                </div>
+                {summary.previousBalanceFormatted ? (
+                  <div>
+                    <dt className="rd-dw-detail-label">Previous Balance</dt>
+                    <dd className="rd-dw-detail-val rd-dw-mono">{summary.previousBalanceFormatted}</dd>
+                  </div>
+                ) : null}
+                <div>
+                  <dt className="rd-dw-detail-label">New Balance</dt>
+                  <dd className="rd-dw-detail-val rd-dw-mono">{summary.newBalanceFormatted}</dd>
+                </div>
+                <div>
+                  <dt className="rd-dw-detail-label">Date &amp; Time</dt>
+                  <dd className="rd-dw-detail-val">{summary.timestampIst}</dd>
+                </div>
+                {summary.paymentReference ? (
+                  <div>
+                    <dt className="rd-dw-detail-label">Reference</dt>
+                    <dd className="rd-dw-detail-val rd-dw-mono">{summary.paymentReference}</dd>
+                  </div>
+                ) : null}
+              </dl>
+
+              {summary.notes ? (
+                <p className="rd-dw-tab-sub" style={{ marginTop: 4 }}>
+                  Note: {summary.notes}
+                </p>
+              ) : null}
+
+              <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="rd-dw-secondary-btn"
+                  style={{ flex: 1 }}
+                  onClick={() => setSelectedTx(null)}
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  className="rd-dw-save-btn"
+                  style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                  data-testid="dw-tx-modal-print-btn"
+                  onClick={() => handlePrintTransaction(selectedTx)}
+                >
+                  <Printer size={15} />
+                  <span>Print Receipt</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })() : null}
     </section>
   );
 }

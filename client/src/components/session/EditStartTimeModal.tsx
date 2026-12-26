@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   CirclePlay,
   CircleStop,
+  Clock,
   Gamepad2,
   LockKeyhole,
   MoveVertical,
@@ -384,7 +385,9 @@ function EditStartTimeModalContent({
         {/* Top Context Bar */}
         <div className="rd-et-topbar">
           <div className="rd-et-brand-row">
-            <div className="rd-et-logo" aria-hidden="true">RD</div>
+            <div className="rd-et-logo" aria-hidden="true">
+              <Clock size={16} strokeWidth={2.4} />
+            </div>
             <div>
               <span className="rd-et-eyebrow">RD TIME · TIME CORRECTION</span>
               <span className="rd-et-sub">

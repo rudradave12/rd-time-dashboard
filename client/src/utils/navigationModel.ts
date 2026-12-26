@@ -17,6 +17,7 @@ export type FullAppRoute =
   | PrimaryNavRoute
   | 'session-detail'
   | 'new-session'
+  | 'next-available'
   | 'new-booking'
   | 'booking-detail'
   | 'booking-edit'
@@ -57,6 +58,7 @@ export interface MobileFabAction {
 const FAB_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
   'dashboard',
   'new-session',
+  'next-available',
   'new-booking',
   'booking-detail',
   'booking-edit',
@@ -113,6 +115,7 @@ export function getMobileFabConfig(view: FullAppRoute): MobileFabAction {
 
 const GLOBAL_MOBILE_NAV_HIDDEN_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
   'new-session',
+  'next-available',
   'pos-new-sale',
   'pos-food',
   'pos-cart',
@@ -178,7 +181,13 @@ export function getActiveMobileTab(
   view: FullAppRoute,
 ): 'dashboard' | 'sessions' | 'availability' | 'pos-bills' | 'settings' {
   if (view === 'dashboard') return 'dashboard';
-  if (view === 'sessions' || view === 'session-detail' || view === 'new-session' || view === 'session-food') {
+  if (
+    view === 'sessions' ||
+    view === 'session-detail' ||
+    view === 'new-session' ||
+    view === 'next-available' ||
+    view === 'session-food'
+  ) {
     return 'sessions';
   }
   if (view === 'availability') return 'availability';
@@ -253,6 +262,9 @@ export function parseRouteTarget(pathname: string, hash: string): {
 
   if (target === '' || target === 'dashboard' || target === 'login') return { view: 'dashboard' };
   if (target === 'sessions/new' || target === 'new-session') return { view: 'new-session' };
+  if (target === 'sessions/next-available' || target === 'next-available' || target === 'next-free') {
+    return { view: 'next-available' };
+  }
   if (target === 'bookings/new' || target === 'new-booking' || target === 'advanced-booking') return { view: 'new-booking' };
   if (target === 'availability' || target === 'live-availability') return { view: 'availability' };
   if (target === 'sessions' || target === 'active-sessions') return { view: 'sessions' };
@@ -383,6 +395,8 @@ export function buildPathForRoute(view: FullAppRoute, entityId?: string): string
       return '/';
     case 'new-session':
       return '/sessions/new';
+    case 'next-available':
+      return '/sessions/next-available';
     case 'new-booking':
       return '/bookings/new';
     case 'booking-detail':

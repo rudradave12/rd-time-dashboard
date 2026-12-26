@@ -316,17 +316,10 @@ export async function registerDigitalWalletMember(
 
   const validation = validateMemberRegistrationDraft({
     ...input,
-    openingBalanceInr: 0,
+    openingBalanceInr: input.openingBalanceInr ?? 0,
   });
   if (!validation.valid) {
     throw new WalletApiError('VALIDATION_ERROR', validation.firstError || 'Invalid member details.');
-  }
-
-  if ((input.openingBalanceInr ?? 0) > 0) {
-    throw new WalletApiError(
-      'VALIDATION_ERROR',
-      'New member wallets always start at ₹0. Register the member first, then record a verified top-up separately.',
-    );
   }
 
   const { sanitized } = validation;

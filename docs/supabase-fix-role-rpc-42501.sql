@@ -1,0 +1,33 @@
+-- ==============================================================================
+-- RD GAME ZONE — Confirmed Minimal Fix for Supabase 42501 Schema Denial
+-- Target Supabase Project: rd-time-webapp (dlswlqfmxmcbqtdzsfjf, ap-south-1)
+-- Target Firebase Project: rd-time-management-web
+--
+-- CONFIRMED ROOT CAUSE (PostgreSQL logs):
+--   SQLSTATE 42501: permission denied for schema rd_internal
+--
+--   Live public wrappers (`public.rd_get_current_firebase_role()`,
+--   `public.is_rd_firebase_admin()`) are SECURITY INVOKER functions calling
+--   SECURITY DEFINER helpers inside `rd_internal`. Because `authenticated`
+--   lacks `USAGE` on schema `rd_internal`, PostgreSQL blocks schema lookup
+--   before entering the internal helper.
+--
+-- VERIFIED SAFETY PREREQUISITE:
+--   PostgREST Data API returns HTTP 406 PGRST106 for `rd_internal`:
+--   "Only the following schemas are exposed: public, graphql_public"
+--
+-- HOW TO CREATE THE OFFICIAL MIGRATION (on an operator machine with Supabase CLI):
+--   supabase migration new rd_internal_authenticated_schema_usage
+--   (Paste ONLY the minimal SQL below into the generated migration file.)
+--
+-- DO NOT run GRANT ALL, GRANT CREATE, GRANT SELECT on firebase_staff_allowlist,
+-- or grant anything to PUBLIC or anon.
+-- ==============================================================================
+
+-- Restore minimal schema resolution so authenticated users can invoke the
+-- existing SECURITY INVOKER public role-verification wrappers, which delegate
+-- to SECURITY DEFINER (search_path = '') helpers inside rd_internal.
+-- Direct table access to rd_internal.firebase_staff_allowlist remains denied
+-- (no table grants, RLS enabled, zero policies), and rd_internal is not exposed
+-- through the Supabase Data API (only public, graphql_public are exposed).
+GRANT USAGE ON SCHEMA rd_internal TO authenticated;

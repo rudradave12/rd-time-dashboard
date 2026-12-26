@@ -195,3 +195,151 @@ test('dashboardAccess enforces persistent/unavailable device session verificatio
     'requireDashboardAccess must invoke verifyActiveRequestSession whenever persistent or unavailable device-session enforcement is active',
   );
 });
+
+test('resolveVerifiedFirebaseAccountRoleDetailed distinguishes AUTHORIZED, UNAUTHORIZED, and UNAVAILABLE without leaking secrets', async () => {
+  const { resolveVerifiedFirebaseAccountRoleDetailed } = await import('./dashboardAccess.js');
+  const warns: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warns.push(JSON.stringify(args));
+  };
+
+  const secretToken = 'super-secret-firebase-id-token-value';
+  const secretKey = 'sb_publishable_secret_test_key';
+  const supabaseUrl = 'https://example-project.supabase.co';
+
+  try {
+    const adminRes = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async () => new Response(JSON.stringify('admin'), { status: 200 }),
+    });
+    assert.deepEqual(adminRes, { status: 'AUTHORIZED', role: 'admin' });
+
+    const staffRes = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async () => new Response(JSON.stringify('staff'), { status: 200 }),
+    });
+    assert.deepEqual(staffRes, { status: 'AUTHORIZED', role: 'staff' });
+
+    const unlistedRes = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async () => new Response(JSON.stringify(null), { status: 200 }),
+    });
+    assert.deepEqual(unlistedRes, { status: 'UNAUTHORIZED', reason: 'NOT_ALLOWLISTED' });
+
+    const unknownRes = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async () => new Response(JSON.stringify('authenticated'), { status: 200 }),
+    });
+    assert.deepEqual(unknownRes, { status: 'UNAUTHORIZED', reason: 'NOT_ALLOWLISTED' });
+
+    const missingCfg = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl: '',
+      publishableKey: '',
+    });
+    assert.equal(missingCfg.status, 'UNAVAILABLE');
+    if (missingCfg.status === 'UNAVAILABLE') {
+      assert.equal(missingCfg.backendCode, 'SUPABASE_CONFIG_MISSING');
+    }
+
+    const permDenied = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: '42501', message: 'permission denied' }), { status: 401 }),
+    });
+    assert.equal(permDenied.status, 'UNAVAILABLE');
+    if (permDenied.status === 'UNAVAILABLE') {
+      assert.equal(permDenied.httpStatus, 401);
+      assert.equal(permDenied.backendCode, '42501');
+    }
+
+    const fallbackAdmin = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async (url) => {
+        const s = String(url);
+        if (s.endsWith('/rd_get_current_firebase_role')) {
+          return new Response(JSON.stringify({ code: '42501', message: 'permission denied for function rd_get_current_firebase_role' }), { status: 401 });
+        }
+        if (s.endsWith('/is_rd_firebase_admin')) {
+          return new Response(JSON.stringify(true), { status: 200 });
+        }
+        return new Response(JSON.stringify(false), { status: 200 });
+      },
+    });
+    assert.deepEqual(fallbackAdmin, { status: 'AUTHORIZED', role: 'admin' });
+
+    const fallbackStaff = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async (url) => {
+        const s = String(url);
+        if (s.endsWith('/rd_get_current_firebase_role')) {
+          return new Response(JSON.stringify({ code: '42501', message: 'permission denied for function rd_get_current_firebase_role' }), { status: 401 });
+        }
+        if (s.endsWith('/is_rd_firebase_admin')) {
+          return new Response(JSON.stringify(false), { status: 200 });
+        }
+        if (s.endsWith('/is_rd_firebase_staff')) {
+          return new Response(JSON.stringify(true), { status: 200 });
+        }
+        return new Response(JSON.stringify(false), { status: 200 });
+      },
+    });
+    assert.deepEqual(fallbackStaff, { status: 'AUTHORIZED', role: 'staff' });
+
+    const outage = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 'PGRST002', message: 'down' }), { status: 503 }),
+    });
+    assert.equal(outage.status, 'UNAVAILABLE');
+    if (outage.status === 'UNAVAILABLE') {
+      assert.equal(outage.httpStatus, 503);
+      assert.equal(outage.backendCode, 'PGRST002');
+    }
+
+    const netErr = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      fetchImpl: async () => {
+        throw new TypeError('fetch failed');
+      },
+    });
+    assert.equal(netErr.status, 'UNAVAILABLE');
+    if (netErr.status === 'UNAVAILABLE') {
+      assert.equal(netErr.backendCode, 'NETWORK_ERROR');
+    }
+
+    const timeoutErr = await resolveVerifiedFirebaseAccountRoleDetailed(secretToken, {
+      supabaseUrl,
+      publishableKey: secretKey,
+      timeoutMs: 15,
+      fetchImpl: async (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+    });
+    assert.equal(timeoutErr.status, 'UNAVAILABLE');
+    if (timeoutErr.status === 'UNAVAILABLE') {
+      assert.equal(timeoutErr.backendCode, 'TIMEOUT');
+    }
+
+    const combinedLogs = warns.join('\n');
+    assert.equal(combinedLogs.includes(secretToken), false, 'Must never log Firebase ID token');
+    assert.equal(combinedLogs.includes(secretKey), false, 'Must never log Supabase key');
+  } finally {
+    console.warn = origWarn;
+  }
+});
+

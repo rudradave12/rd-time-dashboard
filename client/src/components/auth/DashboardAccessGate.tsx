@@ -33,6 +33,9 @@ import {
   type DeviceTakeoverConflict,
 } from './DeviceTakeoverConfirm.tsx';
 import {
+  classifyFirebaseSignInError,
+} from '../../services/staffRoleModel.ts';
+import {
   getVerifiedRoleLabel,
   resolveVerifiedFirebaseAccountRole,
   StaffAuthRoleContext,
@@ -96,6 +99,9 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
     'active-sessions',
     'sessions/new',
     'new-session',
+    'sessions/next-available',
+    'next-available',
+    'next-free',
     'bookings',
     'bookings/new',
     'new-booking',
@@ -228,28 +234,7 @@ function hasAuthenticatedFirebaseClaim(claims: Record<string, unknown>): boolean
 }
 
 function signInErrorMessage(reason: unknown): string {
-  const code =
-    typeof reason === 'object' && reason !== null && 'code' in reason
-      ? String((reason as { code?: unknown }).code)
-      : '';
-
-  if (
-    [
-      'auth/invalid-credential',
-      'auth/wrong-password',
-      'auth/user-not-found',
-      'auth/invalid-email',
-    ].includes(code)
-  ) {
-    return 'Email or password is incorrect.';
-  }
-  if (code === 'auth/too-many-requests') {
-    return 'Too many attempts. Please wait a moment before trying again.';
-  }
-  if (reason instanceof Error && !reason.message.startsWith('Firebase:')) {
-    return reason.message;
-  }
-  return 'Secure sign-in could not be completed. Please try again.';
+  return classifyFirebaseSignInError(reason);
 }
 
 interface DashboardAccessGateProps {
@@ -280,6 +265,7 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   // Track whether we've already saved the intended path this session
   const didSaveIntendedPath = useRef(false);
   const takeoverPendingRef = useRef(false);
+  const signInInProgressRef = useRef(false);
   const lastVerifiedTokenRef = useRef<string | null>(null);
   const pendingReauthMessageRef = useRef<string | null>(null);
 
@@ -342,6 +328,12 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
       const handleUserChange = async (user: User | null) => {
         if (disposed) return;
 
+        // Avoid overlapping role checks or premature signOut while handleSignIn
+        // owns the explicit sign-in and force-refresh flow.
+        if (signInInProgressRef.current) {
+          return;
+        }
+
         if (!user) {
           // Firebase confirmed: no authenticated session
           lastVerifiedTokenRef.current = null;
@@ -385,7 +377,10 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
           const alreadyVerifiedSameToken = lastVerifiedTokenRef.current === tokenKey;
 
           // Verify allowlisted application role via `public.rd_get_current_firebase_role()`
-          const roleResult = await resolveVerifiedFirebaseAccountRole();
+          const roleResult = await resolveVerifiedFirebaseAccountRole({
+            idToken: tokenResult.token,
+            refreshToken: () => getFirebaseIdToken(true),
+          });
           if (disposed) return;
           if (!roleResult.allowed || !roleResult.role) {
             lastVerifiedTokenRef.current = null;
@@ -581,6 +576,7 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
       return;
     }
 
+    signInInProgressRef.current = true;
     setFieldErrors({});
     setSubmitting(true);
     setAuthError(null);
@@ -600,7 +596,11 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
       }
 
       // Verify allowlisted application role (`admin` | `staff`) from Supabase
-      const roleResult = await resolveVerifiedFirebaseAccountRole();
+      // using the exact verified Firebase ID token.
+      const roleResult = await resolveVerifiedFirebaseAccountRole({
+        idToken: tokenResult.token,
+        refreshToken: () => getFirebaseIdToken(true),
+      });
       if (!roleResult.allowed || !roleResult.role) {
         resetSocket();
         clearDeviceSessionState();
@@ -653,6 +653,7 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
       setAuthState('unauthenticated');
       setAuthError(signInErrorMessage(reason));
     } finally {
+      signInInProgressRef.current = false;
       setPassword('');
       setSubmitting(false);
     }
@@ -839,11 +840,11 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
               </button>
             </div>
 
-            <div className="rd-auth-prod-emblem">
+            <div className="rd-auth-prod-emblem rd-auth-prod-hero">
               <img
-                src="/assets/rd-game-zone-logo.svg"
-                alt="RD GAME ZONE logo"
-                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                src="/assets/rd-signin-gaming-lounge.webp"
+                alt="Modern matte-charcoal wireless gaming controller on a warm cream lounge desk"
+                referrerPolicy="no-referrer"
               />
             </div>
 
@@ -946,7 +947,7 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
             <form onSubmit={handleSignIn} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
               <div className="rd-auth-prod-field">
                 <label className="rd-auth-prod-label" htmlFor="dashboard-access-email">
-                  Staff Email
+                  Email
                 </label>
                 <div className="rd-auth-prod-input-wrap">
                   <span className="rd-auth-prod-input-icon" aria-hidden="true">
@@ -963,7 +964,7 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
                       setEmail(event.target.value);
                       if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
                     }}
-                    placeholder="staff@rdgamezone.com"
+                    placeholder="Enter your email"
                     aria-invalid={Boolean(fieldErrors.email)}
                     required
                   />

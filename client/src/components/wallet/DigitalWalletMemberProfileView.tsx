@@ -69,6 +69,8 @@ interface DigitalWalletMemberProfileViewProps {
   readonly updatingStatus?: boolean;
   readonly staffUid?: string | null;
   readonly isPreviewMode?: boolean;
+  readonly externalFeedback?: { readonly kind: 'success' | 'error'; readonly text: string } | null;
+  readonly onClearExternalFeedback?: () => void;
   readonly onRetry: () => void;
   readonly onUpdateAvatar: (
     input: UpdateWalletMemberAvatarInput,
@@ -93,6 +95,10 @@ const AUDIT_LABELS: Record<string, string> = {
   MEMBER_AVATAR_UPDATED: 'Profile Avatar Updated',
   MEMBER_PROFILE_UPDATED: 'Member Details Updated',
   CARD_REPLACED: 'Pass Card Replaced',
+  MEMBERSHIP_EXPIRED: 'Membership Expired',
+  BALANCE_EXPIRED_LOCKED: 'Expired Balance Locked',
+  WALLET_TOPUP: 'Wallet Top-up',
+  WALLET_DEDUCTION: 'Wallet Deduction',
   IDEMPOTENT_REPLAY: 'Replay Check',
 };
 
@@ -116,6 +122,8 @@ export function DigitalWalletMemberProfileView({
   updatingStatus = false,
   staffUid,
   isPreviewMode = false,
+  externalFeedback = null,
+  onClearExternalFeedback,
   onUpdateAvatar,
   onReactivate,
   onUpdateStatus,
@@ -236,7 +244,7 @@ export function DigitalWalletMemberProfileView({
         reason: `Member profile renewal (+${renewMonths} months)`,
       });
       setActionMessage(
-        `Renewed through ${formatMemberExpiryFull(result.member.expiresAtIso)} · Balance ${formatWalletAmountWhole(result.member.balanceInr)} preserved.`,
+        `Renewed through ${formatMemberExpiryFull(result.member.expiresAtIso)}. Expired balances are not restored on renewal. Current spendable balance: ${formatWalletAmountWhole(result.member.balanceInr)}.`,
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to renew membership.');
@@ -251,7 +259,8 @@ export function DigitalWalletMemberProfileView({
       const reasonMap: Record<WalletMemberStatusAction, string> = {
         BLOCK: 'Blocked from Member Profile controls',
         RESTORE: 'Restored membership access',
-        DEACTIVATE: 'Deactivated membership via Profile',
+        DEACTIVATE: 'Membership expired and balance permanently locked',
+        EXPIRE: 'Membership expired and balance permanently locked',
         ARCHIVE: 'Moved to Archived after grace expiry',
         REPLACE_CARD: 'Replacement member card issued (ID preserved)',
       };
@@ -278,20 +287,30 @@ export function DigitalWalletMemberProfileView({
       data-member-id={member.id}
     >
       {/* Feedback Banners */}
-      {actionMessage ? (
+      {actionMessage || (externalFeedback?.kind === 'success' ? externalFeedback.text : null) ? (
         <div
           className="rd-dw-modal-feedback is-success rd-dw-feedback-flex"
           role="status"
           data-testid="dw-profile-feedback"
         >
           <CheckCircle2 size={16} />
-          <span>{actionMessage}</span>
+          <span>{actionMessage || externalFeedback?.text}</span>
+          {!actionMessage && externalFeedback && onClearExternalFeedback ? (
+            <button
+              type="button"
+              className="rd-dw-feedback-dismiss-btn"
+              aria-label="Dismiss message"
+              onClick={onClearExternalFeedback}
+            >
+              ×
+            </button>
+          ) : null}
         </div>
       ) : null}
 
-      {actionError ? (
+      {actionError || (externalFeedback?.kind === 'error' ? externalFeedback.text : null) ? (
         <div className="rd-dw-modal-feedback is-error" role="alert">
-          {actionError}
+          {actionError || externalFeedback?.text}
         </div>
       ) : null}
 
@@ -412,8 +431,12 @@ export function DigitalWalletMemberProfileView({
                   <div className="rd-dw-pocket-top">
                     <div>
                       <p className="rd-dw-pocket-caption">Available Wallet Balance</p>
-                      <p className="rd-dw-pocket-bal" data-testid="dw-profile-balance">
-                        {balanceHidden ? '₹••••.••' : balanceParts.fullText}
+                      <p
+                        className="rd-dw-pocket-bal"
+                        data-testid="dw-profile-balance"
+                        aria-label={balanceHidden ? 'Wallet balance hidden' : undefined}
+                      >
+                        {balanceHidden ? '₹ ••••' : balanceParts.fullText}
                       </p>
                     </div>
                     <button
@@ -446,7 +469,7 @@ export function DigitalWalletMemberProfileView({
                       onClick={() => onOpenDeductAmount(member)}
                     >
                       <Minus size={14} />
-                      <span>{deducting ? 'Deducting…' : 'Deduct'}</span>
+                      <span>{deducting ? 'Deducting…' : 'Deduct Amount'}</span>
                     </button>
                   </div>
                 </div>
@@ -482,6 +505,8 @@ export function DigitalWalletMemberProfileView({
                   onClick={() => {
                     if (tab.id === 'blocked' && !isBlocked) {
                       setConfirmStatusAction('BLOCK');
+                    } else if (tab.id === 'expired' && !isExpired && !isArchived && onUpdateStatus) {
+                      setConfirmStatusAction('EXPIRE');
                     } else if (tab.id === 'active' && (isBlocked || isArchived)) {
                       void handleExecuteStatusAction('RESTORE');
                     }
@@ -514,16 +539,18 @@ export function DigitalWalletMemberProfileView({
                 ) : null}
               </div>
             ) : graceMeta.isExpired ? (
-              <div className="rd-dw-state-notice">
+              <div className="rd-dw-state-notice" data-testid="dw-profile-expired-notice">
                 <div style={{ fontSize: 12 }}>
                   <strong>
                     {graceMeta.isArchived
-                      ? '2-Month Grace Elapsed · Archived'
-                      : 'Expired · Within 2-Month IST Grace'}
+                      ? 'Membership Archived · Spendable Balance ₹0'
+                      : 'Membership Expired · Spendable Balance ₹0'}
                   </strong>
-                  <p style={{ margin: '2px 0 0', color: 'rgba(255,255,255,0.7)' }}>
-                    {graceMeta.graceLabel}. Balance {formatWalletAmountWhole(member.balanceInr)} is
-                    preserved for renewal.
+                  <p style={{ margin: '2px 0 0', color: 'rgba(255,255,255,0.75)' }}>
+                    {member.expiredLockedAmountInr && member.expiredLockedAmountInr > 0
+                      ? `Expired balance (${formatWalletAmountWhole(member.expiredLockedAmountInr)}) is permanently locked and non-spendable. `
+                      : 'Expired wallet balances cannot be spent or restored on renewal. '}
+                    Transaction history remains preserved. Renew to start a fresh active period.
                   </p>
                 </div>
                 <button
@@ -797,12 +824,13 @@ export function DigitalWalletMemberProfileView({
                             type="button"
                             role="menuitem"
                             className="rd-dw-settings-menu-item"
+                            disabled={isExpired || isArchived}
                             onClick={() => {
                               setSettingsOpen(false);
-                              setConfirmStatusAction('DEACTIVATE');
+                              setConfirmStatusAction('EXPIRE');
                             }}
                           >
-                            <ShieldAlert size={14} /> Deactivate Membership
+                            <ShieldAlert size={14} /> Expire Membership
                           </button>
                           <button
                             type="button"
@@ -1049,15 +1077,21 @@ export function DigitalWalletMemberProfileView({
           <div className="rd-dw-modal-card">
             <h3 className="rd-dw-modal-title">
               {confirmStatusAction === 'BLOCK'
-                ? 'Block Member Card?'
-                : confirmStatusAction === 'DEACTIVATE'
-                  ? 'Deactivate Membership?'
-                  : 'Replace Card Theme?'}
+                ? 'Confirm Membership Block'
+                : confirmStatusAction === 'DEACTIVATE' || confirmStatusAction === 'EXPIRE'
+                  ? 'Confirm Membership Expiration'
+                  : confirmStatusAction === 'REPLACE_CARD'
+                    ? 'Replace Card Theme?'
+                    : 'Confirm Membership Status Change'}
             </h3>
             <p className="rd-dw-tab-sub">
               {confirmStatusAction === 'REPLACE_CARD'
                 ? `Issues a fresh card theme for ${member.fullName} while keeping ${member.memberCode} and wallet balance (${formatWalletAmountWhole(member.balanceInr)}) intact.`
-                : `Updates ${member.fullName} (${member.memberCode}) and logs an entry in Membership Audit History. Wallet balance (${formatWalletAmountWhole(member.balanceInr)}) stays protected.`}
+                : confirmStatusAction === 'DEACTIVATE' || confirmStatusAction === 'EXPIRE'
+                  ? `Expires ${member.fullName} (${member.memberCode}) immediately. Any remaining spendable balance (${formatWalletAmountWhole(member.balanceInr)}) will be permanently locked and non-spendable, even after future renewal. Transaction history is preserved.`
+                  : confirmStatusAction === 'BLOCK'
+                    ? `Blocks ${member.fullName} (${member.memberCode}) from spending or top-ups while keeping current balance (${formatWalletAmountWhole(member.balanceInr)}) preserved until restored or expired.`
+                    : `Updates ${member.fullName} (${member.memberCode}) and logs an entry in Membership Audit History.`}
             </p>
             <div style={{ display: 'flex', gap: 10, marginTop: 6 }}>
               <button

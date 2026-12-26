@@ -695,6 +695,13 @@ export function useDigitalWalletHome(
           return result;
         }
         const result = await reactivateDigitalWalletMember(input);
+        setMemberProfile((prev) =>
+          prev && prev.member.id === result.member.id ? { ...prev, member: result.member } : prev,
+        );
+        setLiveOverview((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === result.member.id ? result.member : m)),
+        }));
         await loadLiveOverview(false);
         if (memberProfile?.member.id === result.member.id) {
           await loadMemberProfile(result.member.id);
@@ -722,6 +729,13 @@ export function useDigitalWalletHome(
           return result;
         }
         const result = await updateDigitalWalletMemberAvatar(input);
+        setMemberProfile((prev) =>
+          prev && prev.member.id === result.member.id ? { ...prev, member: result.member } : prev,
+        );
+        setLiveOverview((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === result.member.id ? result.member : m)),
+        }));
         await loadLiveOverview(false);
         if (memberProfile?.member.id === result.member.id) {
           await loadMemberProfile(result.member.id);
@@ -913,6 +927,33 @@ export function useDigitalWalletHome(
           return result;
         }
         const result = await deductDigitalWalletMember(input);
+        setMemberProfile((prev) => {
+          if (!prev || prev.member.id !== result.member.id) return prev;
+          const nextTransactions = result.transaction
+            ? [result.transaction, ...prev.transactions.filter((t) => t.id !== result.transaction?.id)]
+            : prev.transactions;
+          return {
+            ...prev,
+            member: result.member,
+            transactions: nextTransactions,
+          };
+        });
+        setLiveOverview((prev) => {
+          const updatedMembers = prev.members.map((m) =>
+            m.id === result.member.id ? { ...m, balanceInr: result.member.balanceInr } : m,
+          );
+          const nextTx = result.transaction
+            ? [
+                result.transaction,
+                ...prev.recentTransactions.filter((t) => t.id !== result.transaction?.id),
+              ].slice(0, 8)
+            : prev.recentTransactions;
+          return {
+            ...prev,
+            members: updatedMembers,
+            recentTransactions: nextTx,
+          };
+        });
         await loadLiveOverview(false);
         if (memberProfile?.member.id === result.member.id) {
           await loadMemberProfile(result.member.id);
@@ -940,6 +981,13 @@ export function useDigitalWalletHome(
           return result;
         }
         const result = await updateDigitalWalletMemberProfile(input);
+        setMemberProfile((prev) =>
+          prev && prev.member.id === result.member.id ? { ...prev, member: result.member } : prev,
+        );
+        setLiveOverview((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === result.member.id ? result.member : m)),
+        }));
         await loadLiveOverview(false);
         if (memberProfile?.member.id === result.member.id) {
           await loadMemberProfile(result.member.id);
@@ -967,6 +1015,13 @@ export function useDigitalWalletHome(
           return result;
         }
         const result = await updateDigitalWalletMemberStatus(input);
+        setMemberProfile((prev) =>
+          prev && prev.member.id === result.member.id ? { ...prev, member: result.member } : prev,
+        );
+        setLiveOverview((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === result.member.id ? result.member : m)),
+        }));
         await loadLiveOverview(false);
         if (memberProfile?.member.id === result.member.id) {
           await loadMemberProfile(result.member.id);

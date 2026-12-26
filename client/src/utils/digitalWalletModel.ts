@@ -511,13 +511,19 @@ export interface LiveRegisterMemberRpcPayload {
   readonly avatarSource: 'UPLOAD' | 'LIBRARY' | 'INITIALS';
   readonly avatarPath: string | null;
   readonly avatarLibraryKey: string | null;
+  readonly openingBalanceInr?: number;
+  readonly openingPaymentMethod?: WalletOpeningPaymentMethod;
 }
 
 export function mapRegistrationInputToLiveRpcPayload(
   sanitized: RegisterWalletMemberInput,
 ): LiveRegisterMemberRpcPayload {
   const avatarMeta = extractAvatarPathForLiveRpc(sanitized.avatarUrl);
-  return {
+  const openingAmount =
+    typeof sanitized.openingBalanceInr === 'number' && Number.isFinite(sanitized.openingBalanceInr)
+      ? Math.max(0, Math.round(sanitized.openingBalanceInr))
+      : 0;
+  const base: LiveRegisterMemberRpcPayload = {
     fullName: sanitized.fullName,
     mobileNumber: sanitized.phone,
     gamerTag: sanitized.gamerUsername ?? null,
@@ -527,6 +533,14 @@ export function mapRegistrationInputToLiveRpcPayload(
     avatarPath: avatarMeta.avatarPath,
     avatarLibraryKey: avatarMeta.avatarLibraryKey,
   };
+  if (openingAmount > 0) {
+    return {
+      ...base,
+      openingBalanceInr: openingAmount,
+      openingPaymentMethod: sanitized.openingPaymentMethod === 'UPI' ? 'UPI' : 'CASH',
+    };
+  }
+  return base;
 }
 
 export function getMemberStatusMeta(status: WalletMemberStatus): {
@@ -560,6 +574,7 @@ const DEFAULT_TX_LABELS: Record<WalletTransactionType, string> = {
   REFUND_CREDIT: 'Refund',
   ADJUSTMENT_CREDIT: 'Manual Adjustment',
   ADJUSTMENT_DEBIT: 'Manual Adjustment',
+  EXPIRY_FORFEITURE: 'Expired Balance Locked',
 };
 
 const CANONICAL_TX_LABELS: Record<string, string> = {
@@ -579,6 +594,7 @@ const CANONICAL_TX_LABELS: Record<string, string> = {
   MANUAL_ADJUSTMENT: 'Manual Adjustment',
   ADJUSTMENT_CREDIT: 'Manual Adjustment',
   ADJUSTMENT_DEBIT: 'Manual Adjustment',
+  EXPIRY_FORFEITURE: 'Expired Balance Locked',
 };
 
 /**
@@ -1062,6 +1078,9 @@ export function computeMemberTransactionBreakdown(
     ) {
       gaming += amt;
       gamingCount += 1;
+    } else if (tx.txType === 'EXPIRY_FORFEITURE') {
+      // Permanently locked expired balance is tracked in debitsInr/netFlowInr but is not Food/POS spend.
+      continue;
     } else {
       foodPos += amt;
       foodPosCount += 1;
@@ -1385,7 +1404,15 @@ function parseDirection(value: unknown): WalletTransactionDirection {
   return value === 'CREDIT' ? 'CREDIT' : 'DEBIT';
 }
 
-function parseTxType(value: unknown): WalletTransactionType {
+function parseTxType(
+  value: unknown,
+  context?: {
+    readonly direction?: WalletTransactionDirection;
+    readonly paymentMethod?: unknown;
+    readonly sourceType?: unknown;
+  },
+): WalletTransactionType {
+  const raw = String(value || '').trim().toUpperCase();
   const allowed: readonly WalletTransactionType[] = [
     'TOPUP_CASH',
     'TOPUP_UPI',
@@ -1397,10 +1424,32 @@ function parseTxType(value: unknown): WalletTransactionType {
     'REFUND_CREDIT',
     'ADJUSTMENT_CREDIT',
     'ADJUSTMENT_DEBIT',
+    'EXPIRY_FORFEITURE',
   ];
-  return allowed.includes(value as WalletTransactionType)
-    ? (value as WalletTransactionType)
-    : 'POS_BILL_DEBIT';
+  if (allowed.includes(raw as WalletTransactionType)) {
+    return raw as WalletTransactionType;
+  }
+  const method = String(context?.paymentMethod || '').trim().toUpperCase();
+  const source = String(context?.sourceType || '').trim().toUpperCase();
+  if (raw === 'OPENING_CREDIT' || raw === 'TOP_UP') {
+    return method === 'UPI' ? 'TOPUP_UPI' : 'TOPUP_CASH';
+  }
+  if (raw === 'BILL_DEBIT') {
+    if (source === 'SESSION' || source === 'SESSION_OPEN' || source === 'SESSION_FIXED') {
+      return 'SESSION_OPEN_DEBIT';
+    }
+    if (source === 'BOOKING') {
+      return 'BOOKING_DEBIT';
+    }
+    return 'POS_BILL_DEBIT';
+  }
+  if (raw === 'REFUND' || raw === 'REVERSAL') {
+    return context?.direction === 'CREDIT' ? 'REFUND_CREDIT' : 'ADJUSTMENT_DEBIT';
+  }
+  if (raw === 'MANUAL_ADJUSTMENT') {
+    return context?.direction === 'CREDIT' ? 'ADJUSTMENT_CREDIT' : 'ADJUSTMENT_DEBIT';
+  }
+  return 'POS_BILL_DEBIT';
 }
 
 function parseTxStatus(value: unknown): WalletTransactionStatus {
@@ -1518,6 +1567,22 @@ export function normalizeWalletMemberPass(raw: unknown): WalletMemberPass | null
     balanceInr: Math.max(0, Math.round(Number(balanceRaw) || 0)),
     activatedAtIso,
     expiresAtIso,
+    expiredAtIso:
+      typeof item.expiredAt === 'string'
+        ? item.expiredAt
+        : typeof item.expiredAtIso === 'string'
+          ? item.expiredAtIso
+          : null,
+    expiredLockedAmountInr: Math.max(
+      0,
+      Math.round(Number(item.expiredLockedAmountInr ?? item.expired_locked_amount_inr) || 0),
+    ),
+    expiredLockedAtIso:
+      typeof item.expiredLockedAt === 'string'
+        ? item.expiredLockedAt
+        : typeof item.expiredLockedAtIso === 'string'
+          ? item.expiredLockedAtIso
+          : null,
     graceEndsAtIso,
     inGracePeriod:
       typeof item.inGracePeriod === 'boolean' ? item.inGracePeriod : graceMeta.inGracePeriod,
@@ -1556,7 +1621,13 @@ function normalizeWalletTxEntry(entry: unknown): WalletTransactionRecord | null 
   const memberId = String(item.memberUuid || item.memberId || '').trim();
   const memberName = String(item.memberName || '').trim();
   if (!id || !memberId || !memberName) return null;
-  const txType = parseTxType(item.transactionType ?? item.txType);
+  const direction = parseDirection(item.direction);
+  const rawCanonicalType = item.transactionType ?? item.txType;
+  const txType = parseTxType(item.txType ?? item.transactionType, {
+    direction,
+    paymentMethod: item.paymentMethod,
+    sourceType: item.sourceType ?? item.referenceType,
+  });
   const prevRaw = item.previousBalanceInr;
   const balanceAfterRaw = item.resultingBalanceInr ?? item.balanceAfterInr;
   const memberCode =
@@ -1567,18 +1638,27 @@ function normalizeWalletTxEntry(entry: unknown): WalletTransactionRecord | null 
     typeof item.memberAvatarUrl === 'string' && item.memberAvatarUrl.trim()
       ? sanitizeWalletAvatarUrl(item.memberAvatarUrl)
       : resolveRawMemberAvatarUrl(item);
+  const sourceHint =
+    typeof item.sourceType === 'string'
+      ? item.sourceType
+      : typeof item.referenceType === 'string'
+        ? item.referenceType
+        : null;
+  const resolvedLabel =
+    typeof item.txLabel === 'string' && item.txLabel.trim()
+      ? item.txLabel.trim()
+      : rawCanonicalType
+        ? getWalletLedgerDisplayLabel(String(rawCanonicalType), sourceHint)
+        : DEFAULT_TX_LABELS[txType];
   return {
     id,
     memberId,
     memberName,
     memberCode,
     memberAvatarUrl,
-    direction: parseDirection(item.direction),
+    direction,
     txType,
-    txLabel:
-      typeof item.txLabel === 'string' && item.txLabel.trim()
-        ? item.txLabel.trim()
-        : DEFAULT_TX_LABELS[txType],
+    txLabel: resolvedLabel,
     status: parseTxStatus(item.status),
     amountInr: Math.max(0, Math.round(Number(item.amountInr) || 0)),
     previousBalanceInr:
@@ -1603,11 +1683,13 @@ function normalizeWalletTxEntry(entry: unknown): WalletTransactionRecord | null 
           ? item.referenceId
           : null,
     referenceLabel:
-      typeof item.paymentReference === 'string'
-        ? item.paymentReference
-        : typeof item.referenceLabel === 'string'
-          ? item.referenceLabel
-          : null,
+      typeof item.paymentReference === 'string' && item.paymentReference.trim()
+        ? item.paymentReference.trim()
+        : typeof item.referenceLabel === 'string' && item.referenceLabel.trim()
+          ? item.referenceLabel.trim()
+          : typeof item.notes === 'string' && item.notes.trim()
+            ? item.notes.trim()
+            : null,
     occurredAtIso:
       typeof item.createdAt === 'string'
         ? item.createdAt
@@ -1815,8 +1897,9 @@ export function normalizeLiveWalletTopupResult(
   const previousBalanceInr = Number.isFinite(Number(root.previousBalanceInr))
     ? Math.max(0, Math.round(Number(root.previousBalanceInr)))
     : null;
-  const balanceInr = Number.isFinite(Number(root.balanceInr))
-    ? Math.max(0, Math.round(Number(root.balanceInr)))
+  const rawBalanceVal = root.resultingBalanceInr ?? root.balanceInr;
+  const balanceInr = Number.isFinite(Number(rawBalanceVal))
+    ? Math.max(0, Math.round(Number(rawBalanceVal)))
     : Math.max(0, Math.round(fallbackMember?.balanceInr ?? 0));
   const paymentMethod = String(root.paymentMethod || 'CASH').trim().toUpperCase();
   const paymentReference =
@@ -1952,6 +2035,10 @@ const AUDIT_ACTIONS = new Set([
   'MEMBER_AVATAR_UPDATED',
   'MEMBER_PROFILE_UPDATED',
   'CARD_REPLACED',
+  'MEMBERSHIP_EXPIRED',
+  'BALANCE_EXPIRED_LOCKED',
+  'WALLET_TOPUP',
+  'WALLET_DEDUCTION',
   'IDEMPOTENT_REPLAY',
 ]);
 
@@ -1973,36 +2060,50 @@ export function normalizeWalletMemberProfileResponse(raw: unknown): WalletMember
         .map((entry): WalletMemberAuditEntry | null => {
           const item = asObject(entry);
           const id = String(item.id || '').trim();
-          const actionRaw = String(item.actionType || '').trim();
+          const actionRaw = String(item.actionType || item.eventType || '').trim();
           if (!id || !AUDIT_ACTIONS.has(actionRaw)) return null;
+          const beforeState = asObject(item.beforeState);
+          const afterState = asObject(item.afterState);
+          const rawMonths = item.validityMonths ?? afterState.validityMonths;
+          const validityMonths =
+            typeof rawMonths === 'number' && Number.isFinite(rawMonths)
+              ? rawMonths
+              : typeof rawMonths === 'string' && /^\d+$/.test(rawMonths)
+                ? Number(rawMonths)
+                : null;
+          const prevStatusRaw = item.previousStatus ?? beforeState.membershipStatus;
+          const newStatusRaw = item.newStatus ?? afterState.membershipStatus;
+          const prevExpRaw = item.previousExpiresAtIso ?? beforeState.expiresAt;
+          const newExpRaw =
+            item.newExpiresAtIso ?? afterState.newExpiresAt ?? afterState.expiresAt;
           return {
             id,
             actionType: actionRaw as WalletMemberAuditEntry['actionType'],
-            validityMonths:
-              typeof item.validityMonths === 'number' ? item.validityMonths : null,
+            validityMonths,
             previousStatus:
-              item.previousStatus === 'ACTIVE' ||
-              item.previousStatus === 'EXPIRED' ||
-              item.previousStatus === 'BLOCKED' ||
-              item.previousStatus === 'ARCHIVED'
-                ? item.previousStatus
+              prevStatusRaw === 'ACTIVE' ||
+              prevStatusRaw === 'EXPIRED' ||
+              prevStatusRaw === 'BLOCKED' ||
+              prevStatusRaw === 'ARCHIVED'
+                ? prevStatusRaw
                 : null,
             newStatus:
-              item.newStatus === 'ACTIVE' ||
-              item.newStatus === 'EXPIRED' ||
-              item.newStatus === 'BLOCKED' ||
-              item.newStatus === 'ARCHIVED'
-                ? item.newStatus
+              newStatusRaw === 'ACTIVE' ||
+              newStatusRaw === 'EXPIRED' ||
+              newStatusRaw === 'BLOCKED' ||
+              newStatusRaw === 'ARCHIVED'
+                ? newStatusRaw
                 : null,
             previousExpiresAtIso:
-              typeof item.previousExpiresAtIso === 'string' ? item.previousExpiresAtIso : null,
-            newExpiresAtIso:
-              typeof item.newExpiresAtIso === 'string' ? item.newExpiresAtIso : null,
+              typeof prevExpRaw === 'string' && prevExpRaw ? prevExpRaw : null,
+            newExpiresAtIso: typeof newExpRaw === 'string' && newExpRaw ? newExpRaw : null,
             reason: typeof item.reason === 'string' ? item.reason : null,
             createdAtIso:
               typeof item.createdAtIso === 'string'
                 ? item.createdAtIso
-                : new Date(0).toISOString(),
+                : typeof item.createdAt === 'string'
+                  ? item.createdAt
+                  : new Date(0).toISOString(),
           };
         })
         .filter((item): item is WalletMemberAuditEntry => item !== null)

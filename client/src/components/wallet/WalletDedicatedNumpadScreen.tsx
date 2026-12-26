@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Banknote,
-  CheckCircle2,
   Delete,
   Gamepad2,
   IndianRupee,
@@ -24,20 +23,26 @@ import type {
 import {
   computeDeductSettlementPreview,
   formatWalletAmountWhole,
-  formatWalletCurrencyParts,
   validateWalletDeductDraft,
   validateWalletTopupDraft,
 } from '../../utils/digitalWalletModel.ts';
+import {
+  createIdleSwipeState,
+  endSwipeGesture,
+  startSwipeGesture,
+  updateSwipeGesture,
+  type SwipeGestureState,
+} from '../../utils/swipeGesture.ts';
 import { MemberAvatar } from './MemberAvatar.tsx';
 
 export type WalletNumpadMode = 'add' | 'deduct' | 'initial';
 
-function createTopupIdempotencyKey(memberUuid: string): string {
+function createWalletOpIdempotencyKey(prefix: 'topup' | 'deduct', memberUuid: string): string {
   const rand =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-  return `topup_${memberUuid.slice(0, 8)}_${rand}`;
+  return `${prefix}_${memberUuid.slice(0, 8)}_${rand}`;
 }
 
 interface WalletDedicatedNumpadScreenProps {
@@ -60,10 +65,18 @@ interface WalletDedicatedNumpadScreenProps {
   readonly onConfirmDeduct?: (payload: {
     readonly amountInr: number;
     readonly reason: WalletDeductReason;
+    readonly idempotencyKey: string;
+    readonly notes: string | null;
   }) => Promise<WalletMemberPass | void>;
   readonly onApplyInitialAmount?: (payload: {
     readonly amountInr: number;
     readonly paymentMethod: WalletOpeningPaymentMethod;
+  }) => void;
+  readonly onCompleted?: (summary: {
+    readonly kind: 'add' | 'deduct';
+    readonly message: string;
+    readonly member?: WalletMemberPass | null;
+    readonly idempotentReplay?: boolean;
   }) => void;
 }
 
@@ -89,6 +102,7 @@ export function WalletDedicatedNumpadScreen({
   onConfirmTopup,
   onConfirmDeduct,
   onApplyInitialAmount,
+  onCompleted,
 }: WalletDedicatedNumpadScreenProps) {
   const safeInitial = Math.max(0, Math.min(50_000, Math.round(initialAmountInr || 0)));
   const [digits, setDigits] = useState<string>(() => (safeInitial > 0 ? String(safeInitial) : ''));
@@ -106,15 +120,13 @@ export function WalletDedicatedNumpadScreen({
   );
   const [topupNotes, setTopupNotes] = useState<string>('');
   const [deductReason, setDeductReason] = useState<WalletDeductReason>('POS_BILL');
-  const [step, setStep] = useState<'entry' | 'confirm' | 'receipt'>('entry');
+  const [step, setStep] = useState<'entry' | 'confirm'>('entry');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [updatedMember, setUpdatedMember] = useState<WalletMemberPass | null>(null);
-  const [receiptResult, setReceiptResult] = useState<WalletTopupMutationResult | null>(null);
   const [dragRatio, setDragRatio] = useState<number>(0);
 
   const trackRef = useRef<HTMLDivElement | null>(null);
   const splitInputFocusedRef = useRef<boolean>(false);
-  const dragActiveRef = useRef<boolean>(false);
+  const swipeStateRef = useRef<SwipeGestureState>(createIdleSwipeState());
   const submitInFlightRef = useRef<boolean>(false);
   const idempotencyKeyRef = useRef<string | null>(null);
   const idempotencyFingerprintRef = useRef<string>('');
@@ -300,7 +312,7 @@ export function WalletDedicatedNumpadScreen({
 
       const fingerprint = `${member.id}|${amountInr}|${paymentMode}|${trimmedNotes}`;
       if (!idempotencyKeyRef.current || idempotencyFingerprintRef.current !== fingerprint) {
-        idempotencyKeyRef.current = createTopupIdempotencyKey(member.id);
+        idempotencyKeyRef.current = createWalletOpIdempotencyKey('topup', member.id);
         idempotencyFingerprintRef.current = fingerprint;
       }
 
@@ -317,13 +329,20 @@ export function WalletDedicatedNumpadScreen({
           upiAmountInr:
             paymentMode === 'SPLIT' ? computedSplitUpi : paymentMode === 'UPI' ? amountInr : 0,
         });
-        if (res && typeof res === 'object' && 'member' in res) {
-          setReceiptResult(res);
-          setUpdatedMember(res.member);
-        } else if (res) {
-          setUpdatedMember(res);
-        }
-        setStep('receipt');
+        const nextMember =
+          res && typeof res === 'object' && 'member' in res ? res.member : res || member;
+        const replayed = Boolean(
+          res && typeof res === 'object' && 'idempotentReplay' in res && res.idempotentReplay,
+        );
+        const modeLabel =
+          paymentMode === 'SPLIT'
+            ? `Split (Cash ₹${parsedSplitCash} + UPI ₹${computedSplitUpi})`
+            : paymentMode;
+        const msg = replayed
+          ? `Already recorded: ${formatWalletAmountWhole(amountInr)} (${modeLabel}) — no duplicate credit applied.`
+          : `Added ${formatWalletAmountWhole(amountInr)} via ${modeLabel}. New balance: ${formatWalletAmountWhole(nextMember?.balanceInr ?? currentBalance + amountInr)}.`;
+        onCompleted?.({ kind: 'add', message: msg, member: nextMember, idempotentReplay: replayed });
+        onClose();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Transaction failed. Please try again.');
       } finally {
@@ -332,15 +351,25 @@ export function WalletDedicatedNumpadScreen({
       return;
     }
 
-    if (mode === 'deduct' && onConfirmDeduct) {
+    if (mode === 'deduct' && member && onConfirmDeduct) {
+      const trimmedNotes = topupNotes.trim();
+      const fingerprint = `${member.id}|${amountInr}|DEDUCT|${deductReason}|${trimmedNotes}`;
+      if (!idempotencyKeyRef.current || idempotencyFingerprintRef.current !== fingerprint) {
+        idempotencyKeyRef.current = createWalletOpIdempotencyKey('deduct', member.id);
+        idempotencyFingerprintRef.current = fingerprint;
+      }
       submitInFlightRef.current = true;
       try {
         const resMember = await onConfirmDeduct({
           amountInr,
           reason: deductReason,
+          idempotencyKey: idempotencyKeyRef.current,
+          notes: trimmedNotes || null,
         });
-        if (resMember) setUpdatedMember(resMember);
-        setStep('receipt');
+        const nextMember = resMember || member;
+        const msg = `Deducted ${formatWalletAmountWhole(amountInr)} (${DEDUCT_REASON_META[deductReason].label}). New balance: ${formatWalletAmountWhole(nextMember?.balanceInr ?? deductPreview.balanceAfterInr)}.`;
+        onCompleted?.({ kind: 'deduct', message: msg, member: nextMember });
+        onClose();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Transaction failed. Please try again.');
       } finally {
@@ -349,36 +378,47 @@ export function WalletDedicatedNumpadScreen({
     }
   };
 
-  const handleSwipePointerDown = (clientX: number) => {
+  const handleSwipePointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if (!isAmountValidForEntry || submitting) return;
-    dragActiveRef.current = true;
     const track = trackRef.current;
     if (!track) return;
     const rect = track.getBoundingClientRect();
-    const maxTravel = Math.max(1, rect.width - 56);
-    const offset = Math.max(0, Math.min(maxTravel, clientX - rect.left - 28));
-    setDragRatio(offset / maxTravel);
+    const maxTravel = Math.max(0, rect.width - 56);
+    swipeStateRef.current = startSwipeGesture(e.pointerId, e.clientX, e.clientY, maxTravel);
+    setDragRatio(0);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on unsupported browsers
+    }
   };
 
-  const handleSwipePointerMove = (clientX: number) => {
-    if (!dragActiveRef.current) return;
-    const track = trackRef.current;
-    if (!track) return;
-    const rect = track.getBoundingClientRect();
-    const maxTravel = Math.max(1, rect.width - 56);
-    const offset = Math.max(0, Math.min(maxTravel, clientX - rect.left - 28));
-    const ratio = offset / maxTravel;
-    setDragRatio(ratio);
-    if (ratio >= 0.78) {
-      dragActiveRef.current = false;
-      setDragRatio(0);
+  const handleSwipePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (!swipeStateRef.current.active) return;
+    const res = updateSwipeGesture(swipeStateRef.current, e.pointerId, e.clientX, e.clientY);
+    swipeStateRef.current = res.state;
+    setDragRatio(res.state.progress);
+  };
+
+  const handleSwipePointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (!swipeStateRef.current.active) return;
+    const res = endSwipeGesture(swipeStateRef.current, e.pointerId);
+    swipeStateRef.current = createIdleSwipeState();
+    setDragRatio(0);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    if (res.shouldCommit && isAmountValidForEntry && !submitting) {
       triggerAdvanceFromSwipe();
     }
   };
 
-  const handleSwipePointerUp = () => {
-    if (!dragActiveRef.current) return;
-    dragActiveRef.current = false;
+  const handleSwipePointerCancel = () => {
+    swipeStateRef.current = createIdleSwipeState();
     setDragRatio(0);
   };
 
@@ -398,118 +438,13 @@ export function WalletDedicatedNumpadScreen({
       : mode === 'deduct'
         ? deductPreview.balanceAfterInr
         : amountInr;
-  const displayAfter = updatedMember?.balanceInr ?? projectedBalance;
-
-  if (step === 'receipt') {
-    const finalCurrency = formatWalletCurrencyParts(displayAfter);
-    return (
-      <section
-        className={`rd-dw-numpad-screen ${screenClass}`}
-        data-testid="dw-numpad-receipt"
-        aria-label="Transaction Receipt"
-      >
-        <div className="rd-dw-swipe-topbar">
-          <button
-            type="button"
-            className="rd-dw-icon-btn"
-            onClick={onClose}
-            aria-label="Back to member profile"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <h2 className="rd-dw-swipe-topbar-title">
-            {mode === 'deduct' ? 'Deduction Recorded' : 'Money Added'}
-          </h2>
-          <span style={{ width: 38 }} aria-hidden="true" />
-        </div>
-
-        <div className="rd-dw-profile-dark-card" style={{ margin: 'auto 0', gap: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <span className={`rd-dw-balance-pill-icon ${screenClass}`}>
-              <CheckCircle2 size={18} />
-            </span>
-            <div>
-              <p className="rd-dw-detail-label">
-                {mode === 'deduct'
-                  ? DEDUCT_REASON_META[deductReason].label
-                  : `${receiptResult?.paymentMethod ?? paymentMode} Top-Up`}
-              </p>
-              <h3 className="rd-dw-section-title" style={{ marginTop: 2 }}>
-                {mode === 'deduct' ? '−' : '+'}
-                {formatWalletAmountWhole(receiptResult?.amountInr ?? amountInr)}
-              </h3>
-            </div>
-          </div>
-
-          {receiptResult?.idempotentReplay ? (
-            <div
-              className="rd-dw-modal-feedback"
-              role="status"
-              data-testid="dw-numpad-replay-notice"
-              style={{ fontSize: 12 }}
-            >
-              Already recorded — returned the original committed transaction without crediting the wallet again.
-            </div>
-          ) : null}
-
-          <dl className="rd-dw-details-grid-2x3">
-            <div>
-              <dt className="rd-dw-detail-label">Member</dt>
-              <dd className="rd-dw-detail-val">{member?.fullName || 'Member'}</dd>
-            </div>
-            <div>
-              <dt className="rd-dw-detail-label">Member ID</dt>
-              <dd className="rd-dw-detail-val rd-dw-mono">{member?.memberCode || '—'}</dd>
-            </div>
-            <div>
-              <dt className="rd-dw-detail-label">Previous Balance</dt>
-              <dd className="rd-dw-detail-val rd-dw-mono">
-                {formatWalletAmountWhole(receiptResult?.previousBalanceInr ?? currentBalance)}
-              </dd>
-            </div>
-            <div>
-              <dt className="rd-dw-detail-label">Updated Balance</dt>
-              <dd className="rd-dw-detail-val rd-dw-mono" data-testid="dw-numpad-receipt-balance">
-                {finalCurrency.fullText}
-              </dd>
-            </div>
-            {receiptResult?.transactionId ? (
-              <div>
-                <dt className="rd-dw-detail-label">Transaction ID</dt>
-                <dd className="rd-dw-detail-val rd-dw-mono" data-testid="dw-numpad-receipt-tx-id">
-                  {receiptResult.transactionId}
-                </dd>
-              </div>
-            ) : null}
-            {receiptResult?.paymentReference ? (
-              <div>
-                <dt className="rd-dw-detail-label">UPI Reference</dt>
-                <dd className="rd-dw-detail-val rd-dw-mono" data-testid="dw-numpad-receipt-ref">
-                  {receiptResult.paymentReference}
-                </dd>
-              </div>
-            ) : null}
-          </dl>
-
-          <button
-            type="button"
-            data-testid="dw-numpad-receipt-done-btn"
-            className="rd-dw-save-btn"
-            onClick={onClose}
-          >
-            Back to Member Profile
-          </button>
-        </div>
-      </section>
-    );
-  }
 
   if (step === 'confirm') {
     return (
       <section
         className={`rd-dw-numpad-screen ${screenClass}`}
         data-testid="dw-numpad-confirm"
-        aria-label="Confirm Amount"
+        aria-label={mode === 'deduct' ? 'Confirm Wallet Deduction' : 'Confirm Wallet Top-up'}
       >
         <div className="rd-dw-swipe-topbar">
           <button
@@ -524,7 +459,7 @@ export function WalletDedicatedNumpadScreen({
             <ArrowLeft size={18} />
           </button>
           <h2 className="rd-dw-swipe-topbar-title">
-            {mode === 'deduct' ? 'Confirm Deduction' : 'Confirm Top-Up'}
+            {mode === 'deduct' ? 'Confirm Wallet Deduction' : 'Confirm Wallet Top-up'}
           </h2>
           {member ? (
             <MemberAvatar name={member.fullName} avatarUrl={member.avatarUrl} size="sm" />
@@ -574,34 +509,36 @@ export function WalletDedicatedNumpadScreen({
             </div>
           </dl>
 
-          {mode === 'add' ? (
-            <div style={{ display: 'grid', gap: 10 }}>
-              <label className="rd-dw-field" style={{ gap: 4 }}>
-                <span className="rd-dw-detail-label">Note (Optional)</span>
-                <input
-                  id="dw-numpad-topup-note"
-                  data-testid="dw-numpad-topup-note"
-                  type="text"
-                  className="rd-dw-input"
-                  value={topupNotes}
-                  onChange={(e) => setTopupNotes(e.target.value)}
-                  placeholder={
-                    paymentMode === 'UPI'
+          <div style={{ display: 'grid', gap: 10 }}>
+            <label className="rd-dw-field" style={{ gap: 4 }}>
+              <span className="rd-dw-detail-label">Note (Optional)</span>
+              <input
+                id="dw-numpad-topup-note"
+                data-testid="dw-numpad-topup-note"
+                type="text"
+                className="rd-dw-input"
+                value={topupNotes}
+                onChange={(e) => setTopupNotes(e.target.value)}
+                placeholder={
+                  mode === 'deduct'
+                    ? `${DEDUCT_REASON_META[deductReason].label} note`
+                    : paymentMode === 'UPI'
                       ? 'Staff-confirmed UPI payment received'
                       : 'Counter cash received'
-                  }
-                  maxLength={160}
-                  disabled={submitting}
-                />
-              </label>
+                }
+                maxLength={160}
+                disabled={submitting}
+              />
+            </label>
 
+            {mode === 'add' ? (
               <p className="rd-dw-detail-label" style={{ fontSize: 11, opacity: 0.78 }}>
                 {paymentMode === 'UPI'
                   ? 'Staff-confirmed manual UPI top-up. Any real provider reference is recorded automatically when available.'
                   : 'Confirm only after cash payment has actually been received at the counter.'}
               </p>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
           {errorMsg ? (
             <div className="rd-dw-modal-feedback is-error" role="alert">
@@ -936,39 +873,26 @@ export function WalletDedicatedNumpadScreen({
         })}
       </div>
 
-      {/* Stitch Swipe Track (Primary Confirm Action — Supports Swipe, Tap & Enter) */}
+      {/* Swipe Track (Real Horizontal Drag Only — No Click Trigger) + Accessible Explicit Button */}
       <div className="rd-dw-swipe-footer">
         <div
           id="swipeTrack"
           ref={trackRef}
           className={`rd-dw-swipe-track ${screenClass} ${!isAmountValidForEntry || submitting ? 'is-disabled' : ''}`}
           data-testid="dw-numpad-swipe-track"
-          role="button"
-          tabIndex={isAmountValidForEntry && !submitting ? 0 : -1}
           aria-disabled={!isAmountValidForEntry || submitting}
           aria-label={
             mode === 'initial'
               ? amountInr === 0
-                ? 'Tap or swipe to set ₹0 opening amount'
-                : `Tap or swipe to apply ₹${heroFormatted}`
+                ? 'Swipe right to set ₹0 opening amount'
+                : `Swipe right to apply ₹${heroFormatted}`
               : mode === 'deduct'
-                ? `Tap or swipe to deduct ₹${heroFormatted}`
-                : `Tap or swipe to add ₹${heroFormatted}`
+                ? `Swipe right to deduct ₹${heroFormatted}`
+                : `Swipe right to add ₹${heroFormatted}`
           }
-          onPointerMove={(e) => handleSwipePointerMove(e.clientX)}
+          onPointerMove={handleSwipePointerMove}
           onPointerUp={handleSwipePointerUp}
-          onPointerCancel={handleSwipePointerUp}
-          onClick={() => {
-            if (isAmountValidForEntry && !submitting) {
-              triggerAdvanceFromSwipe();
-            }
-          }}
-          onKeyDown={(e) => {
-            if ((e.key === 'Enter' || e.key === ' ') && isAmountValidForEntry && !submitting) {
-              e.preventDefault();
-              triggerAdvanceFromSwipe();
-            }
-          }}
+          onPointerCancel={handleSwipePointerCancel}
         >
           <div
             className="rd-dw-swipe-progress"
@@ -981,23 +905,39 @@ export function WalletDedicatedNumpadScreen({
           <div
             className="rd-dw-swipe-thumb"
             style={{ transform: `translateX(${Math.round(dragRatio * 180)}px)` }}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              handleSwipePointerDown(e.clientX);
-            }}
+            onPointerDown={handleSwipePointerDown}
+            onPointerMove={handleSwipePointerMove}
+            onPointerUp={handleSwipePointerUp}
+            onPointerCancel={handleSwipePointerCancel}
           >
             <ArrowRight size={18} />
           </div>
           <p className="rd-dw-swipe-label">
             {mode === 'initial'
               ? amountInr === 0
-                ? 'Tap or Swipe to Set ₹0 Opening'
-                : `Swipe to Apply ₹${heroFormatted}`
+                ? 'Swipe Right to Set ₹0'
+                : `Swipe Right to Apply ₹${heroFormatted}`
               : mode === 'deduct'
-                ? `Swipe to Deduct ₹${heroFormatted}`
-                : `Swipe to Add ₹${heroFormatted}`}
+                ? `Swipe Right to Deduct ₹${heroFormatted}`
+                : `Swipe Right to Add ₹${heroFormatted}`}
           </p>
         </div>
+
+        <button
+          type="button"
+          className="rd-dw-swipe-alt-btn"
+          data-testid="dw-numpad-continue-btn"
+          disabled={!isAmountValidForEntry || submitting}
+          onClick={triggerAdvanceFromSwipe}
+        >
+          {mode === 'initial'
+            ? amountInr === 0
+              ? 'Use ₹0 Opening Balance'
+              : `Apply ₹${heroFormatted}`
+            : mode === 'deduct'
+              ? `Review Deduction (₹${heroFormatted})`
+              : `Review Top-up (₹${heroFormatted})`}
+        </button>
       </div>
     </section>
   );

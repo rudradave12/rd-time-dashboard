@@ -68,6 +68,7 @@ export function DigitalWalletRegistrationTab({
   onViewMembers,
 }: DigitalWalletRegistrationTabProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const submitInFlightRef = useRef(false);
 
   const [phoneLookupResult, setPhoneLookupResult] = useState<WalletPhoneLookupResult | null>(null);
   const [checkingPhone, setCheckingPhone] = useState(false);
@@ -138,9 +139,7 @@ export function DigitalWalletRegistrationTab({
     ? createdResult.member.expiresAtIso
     : computeIstCalendarExpiryPreviewIso(validityMonths);
 
-  const cleanOpeningBalance = isPreviewMode
-    ? Math.min(50_000, Math.max(0, Math.round(openingBalanceInr || 0)))
-    : 0;
+  const cleanOpeningBalance = Math.min(50_000, Math.max(0, Math.round(openingBalanceInr || 0)));
   const activeAvatarMeta = CURATED_GAMER_AVATARS.find((item) => item.imageUrl === avatarUrl);
 
   const handleQuickFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -173,6 +172,9 @@ export function DigitalWalletRegistrationTab({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (submitInFlightRef.current || submitting || uploadingPhoto) {
+      return;
+    }
     setFormError(null);
 
     const validation = validateMemberRegistrationDraft({
@@ -193,6 +195,7 @@ export function DigitalWalletRegistrationTab({
       return;
     }
 
+    submitInFlightRef.current = true;
     try {
       const result = await onRegister(validation.sanitized);
       setCreatedResult(result);
@@ -200,6 +203,8 @@ export function DigitalWalletRegistrationTab({
       setFormError(
         err instanceof Error ? err.message : 'Unable to complete member registration.',
       );
+    } finally {
+      submitInFlightRef.current = false;
     }
   };
 
@@ -594,86 +599,74 @@ export function DigitalWalletRegistrationTab({
             </div>
           </div>
 
-          {/* Opening Wallet Block: live backend always initializes wallets at ₹0 */}
+          {/* Opening Wallet Block: optional INR opening balance (defaults to ₹0) */}
           <div className="rd-dw-opening-wallet-box" data-testid="dw-reg-opening-wallet-box">
             <div className="rd-dw-duration-head">
-              <span className="rd-dw-field-label">Opening Balance</span>
+              <span className="rd-dw-field-label">Opening Balance (Optional)</span>
               <span className="rd-dw-opening-inr-badge rd-dw-mono">INR (₹)</span>
             </div>
 
-            {isPreviewMode ? (
-              <>
-                <button
-                  type="button"
-                  id="dw-reg-open-numpad-btn"
-                  data-testid="dw-reg-open-numpad-btn"
-                  className="rd-dw-numpad-trigger-btn"
-                  onClick={onOpenInitialNumpad}
-                >
-                  <div className="rd-dw-numpad-trigger-left">
-                    <span className="rd-dw-numpad-inr-prefix rd-dw-mono">₹</span>
-                    <strong className="rd-dw-mono" data-testid="dw-reg-opening-amount-display">
-                      {cleanOpeningBalance.toLocaleString('en-IN')}
-                    </strong>
-                  </div>
-                  <span className="rd-dw-numpad-trigger-pill">
-                    <Calculator size={13} />
-                    <span>Enter Amount</span>
-                  </span>
-                </button>
-
-                <div
-                  className="rd-dw-opening-quick-chips"
-                  role="group"
-                  aria-label="Quick opening amounts"
-                >
-                  {QUICK_OPENING_AMOUNTS.map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      data-testid={`dw-reg-quick-amt-${amt}`}
-                      className={`rd-dw-quick-pill-btn ${cleanOpeningBalance === amt ? 'is-active' : ''}`}
-                      onClick={() => onChangeDraft({ openingBalanceInr: amt })}
-                    >
-                      {amt === 0 ? '₹0' : `₹${amt.toLocaleString('en-IN')}`}
-                    </button>
-                  ))}
-                </div>
-
-                <div
-                  className="rd-dw-payment-toggle"
-                  role="radiogroup"
-                  aria-label="Opening Payment Method"
-                >
-                  {(['CASH', 'UPI'] as const).map((method) => (
-                    <button
-                      key={method}
-                      type="button"
-                      role="radio"
-                      aria-checked={openingPaymentMethod === method}
-                      disabled={cleanOpeningBalance <= 0}
-                      className={`rd-dw-quick-pill-btn ${openingPaymentMethod === method ? 'is-active' : ''}`}
-                      onClick={() => onChangeDraft({ openingPaymentMethod: method })}
-                    >
-                      {method}
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <div
-                className="rd-dw-numpad-trigger-btn"
-                data-testid="dw-reg-zero-balance-notice"
-                style={{ cursor: 'default', flexDirection: 'column', alignItems: 'flex-start', gap: '0.25rem' }}
-              >
+            <button
+              type="button"
+              id="dw-reg-open-numpad-btn"
+              data-testid="dw-reg-open-numpad-btn"
+              className="rd-dw-numpad-trigger-btn"
+              onClick={onOpenInitialNumpad}
+            >
+              <div className="rd-dw-numpad-trigger-left">
+                <span className="rd-dw-numpad-inr-prefix rd-dw-mono">₹</span>
                 <strong className="rd-dw-mono" data-testid="dw-reg-opening-amount-display">
-                  Opening Balance: ₹0
+                  {cleanOpeningBalance.toLocaleString('en-IN')}
                 </strong>
-                <span style={{ fontSize: '0.78rem', opacity: 0.78 }}>
-                  Top-ups are recorded separately after registration.
-                </span>
               </div>
-            )}
+              <span className="rd-dw-numpad-trigger-pill">
+                <Calculator size={13} />
+                <span>{cleanOpeningBalance > 0 ? 'Edit Amount' : 'Enter Amount'}</span>
+              </span>
+            </button>
+
+            <div
+              className="rd-dw-opening-quick-chips"
+              role="group"
+              aria-label="Quick opening amounts"
+            >
+              {QUICK_OPENING_AMOUNTS.map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  data-testid={`dw-reg-quick-amt-${amt}`}
+                  className={`rd-dw-quick-pill-btn ${cleanOpeningBalance === amt ? 'is-active' : ''}`}
+                  onClick={() => onChangeDraft({ openingBalanceInr: amt })}
+                >
+                  {amt === 0 ? '₹0' : `₹${amt.toLocaleString('en-IN')}`}
+                </button>
+              ))}
+            </div>
+
+            <div
+              className="rd-dw-payment-toggle"
+              role="radiogroup"
+              aria-label="Opening Payment Method"
+            >
+              {(['CASH', 'UPI'] as const).map((method) => (
+                <button
+                  key={method}
+                  type="button"
+                  role="radio"
+                  aria-checked={openingPaymentMethod === method}
+                  disabled={cleanOpeningBalance <= 0}
+                  className={`rd-dw-quick-pill-btn ${openingPaymentMethod === method ? 'is-active' : ''}`}
+                  onClick={() => onChangeDraft({ openingPaymentMethod: method })}
+                >
+                  {method}
+                </button>
+              ))}
+            </div>
+            {cleanOpeningBalance === 0 ? (
+              <p className="rd-dw-field-hint" style={{ marginTop: '0.35rem', fontSize: '0.78rem', opacity: 0.78 }}>
+                Leave at ₹0 to register without an initial deposit.
+              </p>
+            ) : null}
           </div>
 
           {formError ? (

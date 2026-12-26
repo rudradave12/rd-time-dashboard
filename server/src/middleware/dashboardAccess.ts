@@ -42,42 +42,189 @@ export function parseServerAccountRole(raw: unknown): UserRole | null {
   return null;
 }
 
+export type ServerRoleResolutionResult =
+  | { readonly status: 'AUTHORIZED'; readonly role: UserRole }
+  | { readonly status: 'UNAUTHORIZED'; readonly reason: 'NOT_ALLOWLISTED' | 'INACTIVE_OR_UNKNOWN' }
+  | {
+      readonly status: 'UNAVAILABLE';
+      readonly httpStatus: number | null;
+      readonly backendCode: string | null;
+      readonly reason: string;
+    };
+
+export interface RoleLookupDeps {
+  readonly fetchImpl?: typeof fetch;
+  readonly supabaseUrl?: string;
+  readonly publishableKey?: string;
+  readonly timeoutMs?: number;
+}
+
+const SERVER_ROLE_LOOKUP_TIMEOUT_MS = 10_000;
+
 /**
  * Resolves the calling Firebase user's verified application role from
  * `public.rd_get_current_firebase_role()` using the caller's own verified
- * Firebase ID token. Never trusts client-supplied UID or role headers.
+ * Firebase ID token. Distinguishes allowlist denials (`UNAUTHORIZED`) from
+ * configuration, network, or database failures (`UNAVAILABLE`). Never logs
+ * tokens, keys, emails, or UIDs.
  */
-export async function resolveVerifiedFirebaseAccountRole(
+export async function resolveVerifiedFirebaseAccountRoleDetailed(
   firebaseIdToken: string,
-): Promise<UserRole | null> {
-  const supabaseUrl = String(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
+  deps: RoleLookupDeps = {},
+): Promise<ServerRoleResolutionResult> {
+  const supabaseUrl = String(
+    deps.supabaseUrl ?? process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL ?? '',
+  )
     .trim()
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '');
   const publishableKey = String(
-    process.env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || '',
+    deps.publishableKey ??
+      process.env.SUPABASE_PUBLISHABLE_KEY ??
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ??
+      '',
   ).trim();
 
-  if (!supabaseUrl || !publishableKey || !firebaseIdToken.trim()) {
-    return null;
+  if (!supabaseUrl || !publishableKey) {
+    console.warn('[Auth Role Verification]', {
+      stage: 'supabase_allowlist_rpc',
+      status: null,
+      code: 'SUPABASE_CONFIG_MISSING',
+      reason: 'MISSING_ENV',
+    });
+    return {
+      status: 'UNAVAILABLE',
+      httpStatus: null,
+      backendCode: 'SUPABASE_CONFIG_MISSING',
+      reason: 'Supabase role verification configuration is missing on the server.',
+    };
   }
 
-  try {
-    const response = await fetch(`${supabaseUrl}/rest/v1/rpc/rd_get_current_firebase_role`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: publishableKey,
-        Authorization: `Bearer ${firebaseIdToken}`,
-      },
-      body: '{}',
-    });
-    if (!response.ok) return null;
-    const raw = await response.json();
-    return parseServerAccountRole(raw);
-  } catch {
-    return null;
+  if (!firebaseIdToken.trim()) {
+    return {
+      status: 'UNAUTHORIZED',
+      reason: 'INACTIVE_OR_UNKNOWN',
+    };
   }
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    deps.timeoutMs ?? SERVER_ROLE_LOOKUP_TIMEOUT_MS,
+  );
+
+  try {
+    const callRpc = async (rpcName: string) => {
+      const response = await fetchImpl(`${supabaseUrl}/rest/v1/rpc/${rpcName}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: publishableKey,
+          Authorization: `Bearer ${firebaseIdToken}`,
+        },
+        body: '{}',
+        signal: controller.signal,
+      });
+      const payload = await response.json().catch(() => null);
+      const backendCode =
+        !response.ok &&
+        payload &&
+        typeof payload === 'object' &&
+        typeof (payload as Record<string, unknown>).code === 'string'
+          ? String((payload as Record<string, unknown>).code)
+          : null;
+      return { response, payload, backendCode };
+    };
+
+    const primary = await callRpc('rd_get_current_firebase_role');
+    if (!primary.response.ok) {
+      console.warn('[Auth Role Verification]', {
+        stage: 'supabase_allowlist_rpc',
+        rpc: 'rd_get_current_firebase_role',
+        status: primary.response.status,
+        code: primary.backendCode,
+        reason: 'RPC_ERROR',
+      });
+
+      if (primary.backendCode === '42501') {
+        const adminCheck = await callRpc('is_rd_firebase_admin');
+        if (adminCheck.response.ok && adminCheck.payload === true) {
+          return { status: 'AUTHORIZED', role: 'admin' };
+        }
+        if (adminCheck.response.ok && adminCheck.payload === false) {
+          const staffCheck = await callRpc('is_rd_firebase_staff');
+          if (staffCheck.response.ok && staffCheck.payload === true) {
+            return { status: 'AUTHORIZED', role: 'staff' };
+          }
+          if (staffCheck.response.ok && staffCheck.payload === false) {
+            return { status: 'UNAUTHORIZED', reason: 'NOT_ALLOWLISTED' };
+          }
+          console.warn('[Auth Role Verification]', {
+            stage: 'supabase_allowlist_rpc',
+            rpc: 'is_rd_firebase_staff',
+            status: staffCheck.response.status,
+            code: staffCheck.backendCode,
+            reason: 'RPC_ERROR',
+          });
+        } else if (!adminCheck.response.ok) {
+          console.warn('[Auth Role Verification]', {
+            stage: 'supabase_allowlist_rpc',
+            rpc: 'is_rd_firebase_admin',
+            status: adminCheck.response.status,
+            code: adminCheck.backendCode,
+            reason: 'RPC_ERROR',
+          });
+        }
+      }
+
+      return {
+        status: 'UNAVAILABLE',
+        httpStatus: primary.response.status,
+        backendCode: primary.backendCode,
+        reason: 'Could not verify account role with the server.',
+      };
+    }
+
+    const role = parseServerAccountRole(primary.payload);
+    if (!role) {
+      return {
+        status: 'UNAUTHORIZED',
+        reason: 'NOT_ALLOWLISTED',
+      };
+    }
+
+    return {
+      status: 'AUTHORIZED',
+      role,
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    console.warn('[Auth Role Verification]', {
+      stage: 'supabase_allowlist_rpc',
+      status: 0,
+      code: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+      reason: 'FETCH_FAILED',
+    });
+    return {
+      status: 'UNAVAILABLE',
+      httpStatus: 0,
+      backendCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+      reason: 'Could not reach the role verification service.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Convenience wrapper returning the verified role string or null on denial/failure.
+ */
+export async function resolveVerifiedFirebaseAccountRole(
+  firebaseIdToken: string,
+): Promise<UserRole | null> {
+  const result = await resolveVerifiedFirebaseAccountRoleDetailed(firebaseIdToken);
+  return result.status === 'AUTHORIZED' ? result.role : null;
 }
 
 function isAccessConfigured(): boolean {
@@ -320,7 +467,13 @@ export function clearLoginAttempts(request: Request): void {
 export type AuthorizedFirebaseUserResult =
   | { readonly ok: true; readonly identity: FirebaseDashboardIdentity }
   | FirebaseIdTokenVerificationFailure
-  | { readonly ok: false; readonly status: 403; readonly code: 'ROLE_UNAUTHORIZED'; readonly error: string };
+  | { readonly ok: false; readonly status: 403; readonly code: 'ROLE_UNAUTHORIZED'; readonly error: string }
+  | {
+      readonly ok: false;
+      readonly status: 503;
+      readonly code: 'ROLE_VERIFICATION_UNAVAILABLE';
+      readonly error: string;
+    };
 
 export async function verifyAuthorizedFirebaseUserDetailed(
   token: unknown,
@@ -336,8 +489,16 @@ export async function verifyAuthorizedFirebaseUserDetailed(
     };
   }
 
-  const role = await resolveVerifiedFirebaseAccountRole(token);
-  if (!role) {
+  const roleRes = await resolveVerifiedFirebaseAccountRoleDetailed(token);
+  if (roleRes.status === 'UNAVAILABLE') {
+    return {
+      ok: false,
+      status: 503,
+      code: 'ROLE_VERIFICATION_UNAVAILABLE',
+      error: 'Could not verify your account role with the server. Please try again.',
+    };
+  }
+  if (roleRes.status !== 'AUTHORIZED') {
     return {
       ok: false,
       status: 403,
@@ -350,7 +511,7 @@ export async function verifyAuthorizedFirebaseUserDetailed(
     ok: true,
     identity: {
       ...verified.identity,
-      role,
+      role: roleRes.role,
     },
   };
 }
@@ -383,14 +544,22 @@ export async function requireDashboardAccess(request: Request, response: Respons
     }
     const identity = verified.identity;
 
-    const role = await resolveVerifiedFirebaseAccountRole(token);
-    if (!role) {
+    const roleRes = await resolveVerifiedFirebaseAccountRoleDetailed(token);
+    if (roleRes.status === 'UNAVAILABLE') {
+      response.status(503).json({
+        error: 'Could not verify your account role with the server. Please try again.',
+        code: 'ROLE_VERIFICATION_UNAVAILABLE',
+      });
+      return;
+    }
+    if (roleRes.status !== 'AUTHORIZED') {
       response.status(403).json({
         error: 'This account is not approved for RD Game Zone dashboard access.',
         code: 'ROLE_UNAUTHORIZED',
       });
       return;
     }
+    const role = roleRes.role;
 
     const headerSessionRaw = request.headers['x-rd-device-session-id'];
     const headerSessionId = typeof headerSessionRaw === 'string' ? sanitizeSessionId(headerSessionRaw) : null;

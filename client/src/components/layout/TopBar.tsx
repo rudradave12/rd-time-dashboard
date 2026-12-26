@@ -18,6 +18,7 @@ const VIEW_TITLES: Record<FullAppRoute, string> = {
   sessions: 'Active Sessions',
   'session-detail': 'Session Details',
   'new-session': 'New Session',
+  'next-available': 'Next Free',
   'new-booking': 'New Booking',
   'booking-detail': 'Booking Details',
   'booking-edit': 'Edit Booking',

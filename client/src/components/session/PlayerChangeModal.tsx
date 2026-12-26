@@ -186,7 +186,9 @@ function PlayerChangeModalContent({
         {/* Top Context Bar */}
         <div className="rd-pm-topbar">
           <div className="rd-pm-brand-row">
-            <div className="rd-pm-logo" aria-hidden="true">RD</div>
+            <div className="rd-pm-logo" aria-hidden="true">
+              <Users size={16} strokeWidth={2.4} />
+            </div>
             <div>
               <span className="rd-pm-eyebrow">RD TIME · LIVE FLOOR</span>
               <span className="rd-pm-sub">Player Adjustment</span>

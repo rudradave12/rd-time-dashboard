@@ -735,9 +735,195 @@ test('ledger display names map stable DB tx_type values cleanly without altering
   assert.equal(getWalletLedgerDisplayLabel('MANUAL_ADJUSTMENT'), 'Manual Adjustment');
   assert.equal(getWalletLedgerDisplayLabel('ADJUSTMENT_CREDIT'), 'Manual Adjustment');
   assert.equal(getWalletLedgerDisplayLabel('ADJUSTMENT_DEBIT'), 'Manual Adjustment');
+  assert.equal(getWalletLedgerDisplayLabel('EXPIRY_FORFEITURE'), 'Expired Balance Locked');
 });
 
+test('live registration payload includes optional opening balance and payment method when > 0', () => {
+  const payload = mapRegistrationInputToLiveRpcPayload({
+    fullName: 'Karan Mehta',
+    phone: '9876543211',
+    gamerUsername: 'KaranX',
+    email: null,
+    validityMonths: 3,
+    avatarUrl: null,
+    openingBalanceInr: 750,
+    openingPaymentMethod: 'UPI',
+  });
+  assert.equal(payload.openingBalanceInr, 750);
+  assert.equal(payload.openingPaymentMethod, 'UPI');
+});
 
+test('EXPIRY_FORFEITURE transactions normalize cleanly and exclude Food/POS category inflation', async () => {
+  const { normalizeWalletMemberProfileResponse, computeMemberTransactionBreakdown } = await import(
+    './digitalWalletModel.ts'
+  );
+  const res = normalizeWalletMemberProfileResponse({
+    member: {
+      id: '11111111-1111-1111-1111-111111111111',
+      memberId: 'RD-000042',
+      fullName: 'Expired Member',
+      membershipStatus: 'EXPIRED',
+      walletBalanceInr: 0,
+      expiredLockedAmountInr: 550,
+      expiresAt: '2026-12-01T00:00:00.000Z',
+    },
+    transactions: [
+      {
+        id: 'tx-exp-1',
+        memberUuid: '11111111-1111-1111-1111-111111111111',
+        memberId: 'RD-000042',
+        memberName: 'Expired Member',
+        direction: 'DEBIT',
+        txType: 'EXPIRY_FORFEITURE',
+        status: 'COMPLETED',
+        amountInr: 550,
+        previousBalanceInr: 550,
+        balanceAfterInr: 0,
+        paymentMethod: 'ADJUSTMENT',
+        createdAt: '2026-12-01T00:00:01.000Z',
+      },
+    ],
+    audits: [
+      {
+        id: 'aud-1',
+        actionType: 'BALANCE_EXPIRED_LOCKED',
+        reason: 'Permanent lock on expiry',
+        createdAt: '2026-12-01T00:00:01.000Z',
+      },
+    ],
+  });
 
+  assert.equal(res.member.status, 'EXPIRED');
+  assert.equal(res.member.balanceInr, 0);
+  assert.equal(res.member.expiredLockedAmountInr, 550);
+  assert.equal(res.transactions[0]?.txType, 'EXPIRY_FORFEITURE');
+  assert.equal(res.audits[0]?.actionType, 'BALANCE_EXPIRED_LOCKED');
 
+  const breakdown = computeMemberTransactionBreakdown(res.transactions);
+  assert.equal(breakdown.debitsInr, 550);
+  assert.equal(breakdown.categories.find((c) => c.id === 'food_pos')?.amountInr, 0);
+});
 
+test('normalizeWalletMemberProfileResponse preserves notes into referenceLabel when paymentReference and referenceLabel are absent', () => {
+  const profile = normalizeWalletMemberProfileResponse({
+    member: {
+      id: '11111111-1111-1111-1111-111111111111',
+      memberId: 'RD-000042',
+      fullName: 'Karan Mehta',
+      membershipStatus: 'ACTIVE',
+      walletBalanceInr: 750,
+    },
+    transactions: [
+      {
+        id: 'tx-note-1',
+        memberUuid: '11111111-1111-1111-1111-111111111111',
+        memberId: 'RD-000042',
+        memberName: 'Karan Mehta',
+        direction: 'DEBIT',
+        txType: 'BILL_DEBIT',
+        status: 'COMPLETED',
+        amountInr: 250,
+        balanceAfterInr: 750,
+        paymentMethod: 'WALLET',
+        notes: 'Counter session 2 hours PS5-01',
+        createdAt: '2026-12-25T12:00:00.000Z',
+      },
+    ],
+  });
+  assert.equal(profile.transactions[0]?.referenceLabel, 'Counter session 2 hours PS5-01');
+  assert.equal(profile.transactions[0]?.memberCode, 'RD-000042');
+});
+
+test('canonical live wallet_transactions and wallet_member_audit payloads normalize cleanly', async () => {
+  const { normalizeWalletMemberProfileResponse, computeMemberTransactionBreakdown } = await import(
+    './digitalWalletModel.ts'
+  );
+  const profile = normalizeWalletMemberProfileResponse({
+    member: {
+      id: '22222222-2222-4222-8222-222222222222',
+      memberId: 'RD-000110',
+      fullName: 'Aarav Sharma',
+      membershipStatus: 'ACTIVE',
+      walletBalanceInr: 650,
+    },
+    transactions: [
+      {
+        id: 'tx-open-1',
+        memberUuid: '22222222-2222-4222-8222-222222222222',
+        memberId: 'RD-000110',
+        memberName: 'Aarav Sharma',
+        direction: 'CREDIT',
+        transactionType: 'OPENING_CREDIT',
+        amountInr: 500,
+        previousBalanceInr: 0,
+        resultingBalanceInr: 500,
+        sourceType: 'REGISTRATION',
+        paymentMethod: 'CASH',
+        createdAt: '2026-12-25T09:00:00.000Z',
+      },
+      {
+        id: 'tx-topup-1',
+        memberUuid: '22222222-2222-4222-8222-222222222222',
+        memberId: 'RD-000110',
+        memberName: 'Aarav Sharma',
+        direction: 'CREDIT',
+        transactionType: 'TOP_UP',
+        amountInr: 300,
+        previousBalanceInr: 500,
+        resultingBalanceInr: 800,
+        sourceType: 'MANUAL_TOP_UP',
+        paymentMethod: 'UPI',
+        paymentReference: 'UTR999888777',
+        createdAt: '2026-12-25T10:00:00.000Z',
+      },
+      {
+        id: 'tx-sess-1',
+        memberUuid: '22222222-2222-4222-8222-222222222222',
+        memberId: 'RD-000110',
+        memberName: 'Aarav Sharma',
+        direction: 'DEBIT',
+        transactionType: 'BILL_DEBIT',
+        amountInr: 150,
+        previousBalanceInr: 800,
+        resultingBalanceInr: 650,
+        sourceType: 'SESSION',
+        paymentMethod: 'WALLET',
+        createdAt: '2026-12-25T11:00:00.000Z',
+      },
+    ],
+    audits: [
+      {
+        id: 'aud-ren-1',
+        eventType: 'MEMBER_REACTIVATED',
+        beforeState: { membershipStatus: 'EXPIRED', expiresAt: '2026-12-01T00:00:00.000Z' },
+        afterState: { membershipStatus: 'ACTIVE', validityMonths: 3, newExpiresAt: '2027-03-01T00:00:00.000Z' },
+        reason: 'Counter renewal',
+        createdAt: '2026-12-25T11:30:00.000Z',
+      },
+    ],
+  });
+
+  assert.equal(profile.transactions[0]?.txLabel, 'Opening Balance');
+  assert.equal(profile.transactions[0]?.txType, 'TOPUP_CASH');
+  assert.equal(profile.transactions[0]?.balanceAfterInr, 500);
+
+  assert.equal(profile.transactions[1]?.txLabel, 'Wallet Top-up');
+  assert.equal(profile.transactions[1]?.txType, 'TOPUP_UPI');
+  assert.equal(profile.transactions[1]?.balanceAfterInr, 800);
+
+  assert.equal(profile.transactions[2]?.txLabel, 'Session Bill Payment');
+  assert.equal(profile.transactions[2]?.txType, 'SESSION_OPEN_DEBIT');
+  assert.equal(profile.transactions[2]?.balanceAfterInr, 650);
+
+  assert.equal(profile.audits[0]?.actionType, 'MEMBER_REACTIVATED');
+  assert.equal(profile.audits[0]?.previousStatus, 'EXPIRED');
+  assert.equal(profile.audits[0]?.newStatus, 'ACTIVE');
+  assert.equal(profile.audits[0]?.validityMonths, 3);
+  assert.equal(profile.audits[0]?.newExpiresAtIso, '2027-03-01T00:00:00.000Z');
+
+  const breakdown = computeMemberTransactionBreakdown(profile.transactions);
+  assert.equal(breakdown.creditsInr, 800);
+  assert.equal(breakdown.debitsInr, 150);
+  assert.equal(breakdown.categories.find((c) => c.id === 'upi_topup')?.amountInr, 300);
+  assert.equal(breakdown.categories.find((c) => c.id === 'gaming')?.amountInr, 150);
+});

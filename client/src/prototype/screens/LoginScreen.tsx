@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import { RdBottomSheet } from '../components/RdBottomSheet.tsx';
 import { RdButton } from '../components/RdButton.tsx';
-import { RdEmblemFrame } from '../components/RdEmblemFrame.tsx';
 import { RdGlassInput } from '../components/RdGlassInput.tsx';
 import { RdIconButton } from '../components/RdIconButton.tsx';
 import { RdTypography } from '../components/RdTypography.tsx';
@@ -166,12 +165,8 @@ export function LoginScreen({
 
       {/* Main Auth Body */}
       <div className="rd-login-main">
-        {/* Compact 3D Emblem & Greeting */}
+        {/* Greeting */}
         <div className="rd-login-hero">
-          <RdEmblemFrame
-            size="sm"
-            alt="RD GAME ZONE logo"
-          />
           <div className="rd-login-heading-group">
             <RdTypography variant="headline-lg-mobile" as="h1">
               Welcome back!
@@ -189,12 +184,12 @@ export function LoginScreen({
         >
           <RdGlassInput
             id={`${idPrefix}-email`}
-            label="Staff email"
+            label="Email"
             hideLabel
             type="email"
             autoComplete="email"
             inputMode="email"
-            placeholder="Staff email"
+            placeholder="Enter your email"
             value={email}
             highlighted={emailIsValid}
             error={emailError}

@@ -188,7 +188,9 @@ export function ExtendModal({
         {/* Subtle Top Context Bar */}
         <div className="rd-stitch-ext-topbar">
           <div className="rd-stitch-ext-brand-row">
-            <div className="rd-stitch-ext-logo" aria-hidden="true">RD</div>
+            <div className="rd-stitch-ext-logo" aria-hidden="true">
+              <Clock size={16} strokeWidth={2.4} />
+            </div>
             <div>
               <span className="rd-stitch-ext-eyebrow">RD TIME · LIVE FLOOR</span>
               <span className="rd-stitch-ext-sub">Fixed Session Extension</span>

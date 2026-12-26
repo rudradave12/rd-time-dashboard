@@ -42,6 +42,7 @@ export type WalletMemberStatusAction =
   | 'BLOCK'
   | 'RESTORE'
   | 'DEACTIVATE'
+  | 'EXPIRE'
   | 'ARCHIVE'
   | 'REPLACE_CARD';
 
@@ -57,7 +58,8 @@ export type WalletTransactionType =
   | 'POS_BILL_DEBIT'
   | 'REFUND_CREDIT'
   | 'ADJUSTMENT_CREDIT'
-  | 'ADJUSTMENT_DEBIT';
+  | 'ADJUSTMENT_DEBIT'
+  | 'EXPIRY_FORFEITURE';
 
 export type WalletTransactionStatus = 'COMPLETED' | 'PENDING' | 'FAILED' | 'REVERSED';
 
@@ -79,6 +81,9 @@ export interface WalletMemberPass {
   readonly balanceInr: number;
   readonly activatedAtIso?: string | null;
   readonly expiresAtIso: string | null;
+  readonly expiredAtIso?: string | null;
+  readonly expiredLockedAmountInr?: number;
+  readonly expiredLockedAtIso?: string | null;
   readonly graceEndsAtIso?: string | null;
   readonly inGracePeriod?: boolean;
   readonly isArchived?: boolean;
@@ -130,6 +135,10 @@ export interface WalletMemberAuditEntry {
     | 'MEMBER_AVATAR_UPDATED'
     | 'MEMBER_PROFILE_UPDATED'
     | 'CARD_REPLACED'
+    | 'MEMBERSHIP_EXPIRED'
+    | 'BALANCE_EXPIRED_LOCKED'
+    | 'WALLET_TOPUP'
+    | 'WALLET_DEDUCTION'
     | 'IDEMPOTENT_REPLAY';
   readonly validityMonths?: number | null;
   readonly previousStatus?: WalletStoredStatus | null;

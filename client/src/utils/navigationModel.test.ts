@@ -33,6 +33,9 @@ test('parseRouteTarget resolves dedicated Settings, Profile Edit, Add Card, Hard
   assert.deepEqual(parseRouteTarget('/sessions/sess-42', ''), { view: 'session-detail', sessionId: 'sess-42' });
   assert.deepEqual(parseRouteTarget('/sessions/sess-42/food', ''), { view: 'session-food', sessionId: 'sess-42' });
   assert.deepEqual(parseRouteTarget('/sessions/new', ''), { view: 'new-session' });
+  assert.deepEqual(parseRouteTarget('/sessions/next-available', ''), { view: 'next-available' });
+  assert.deepEqual(parseRouteTarget('/next-available', ''), { view: 'next-available' });
+  assert.deepEqual(parseRouteTarget('/next-free', ''), { view: 'next-available' });
   assert.deepEqual(parseRouteTarget('/history', ''), { view: 'history' });
   assert.deepEqual(parseRouteTarget('/history/sessions/sess-101', ''), {
     view: 'history-session-detail',
@@ -76,6 +79,7 @@ test('buildPathForRoute produces stable canonical paths for browser history', ()
   assert.equal(buildPathForRoute('settings-hardware'), '/settings/hardware');
   assert.equal(buildPathForRoute('food-menu'), '/settings/food-menu');
   assert.equal(buildPathForRoute('session-detail', 'abc-1'), '/sessions/abc-1');
+  assert.equal(buildPathForRoute('next-available'), '/sessions/next-available');
   assert.equal(buildPathForRoute('history'), '/history');
   assert.equal(buildPathForRoute('history-session-detail', 'sess-101'), '/history/sessions/sess-101');
   assert.equal(buildPathForRoute('history-food-orders'), '/history/food-orders');
@@ -102,6 +106,7 @@ test('getMobileFabConfig hides quick action button on Home, form, checkout, hist
   assert.equal(getMobileFabConfig('bookings').visible, true);
   assert.equal(getMobileFabConfig('bookings').target, 'new-booking');
   assert.equal(getMobileFabConfig('new-session').visible, false);
+  assert.equal(getMobileFabConfig('next-available').visible, false);
   assert.equal(getMobileFabConfig('session-food').visible, false);
   assert.equal(getMobileFabConfig('pos-bills').visible, false);
   assert.equal(getMobileFabConfig('pos-new-sale').visible, false);
@@ -128,6 +133,7 @@ test('getActiveMobileTab maps sub-routes consistently to the 5 bottom tabs', () 
   assert.equal(getActiveMobileTab('dashboard'), 'dashboard');
   assert.equal(getActiveMobileTab('session-detail'), 'sessions');
   assert.equal(getActiveMobileTab('new-session'), 'sessions');
+  assert.equal(getActiveMobileTab('next-available'), 'sessions');
   assert.equal(getActiveMobileTab('availability'), 'availability');
   assert.equal(getActiveMobileTab('pos-bills'), 'pos-bills');
   assert.equal(getActiveMobileTab('pos-new-sale'), 'pos-bills');
@@ -152,6 +158,7 @@ test('getActiveMobileTab maps sub-routes consistently to the 5 bottom tabs', () 
 
 test('shouldHideGlobalMobileNav and shouldHideGlobalTopBar suppress global shell chrome on Digital Wallet and focused flows', () => {
   assert.equal(shouldHideGlobalMobileNav('new-session'), true);
+  assert.equal(shouldHideGlobalMobileNav('next-available'), true);
   assert.equal(shouldHideGlobalMobileNav('pos-new-sale'), true);
   assert.equal(shouldHideGlobalMobileNav('pos-food'), true);
   assert.equal(shouldHideGlobalMobileNav('pos-cart'), true);

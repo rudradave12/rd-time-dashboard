@@ -1,5 +1,20 @@
-const CACHE_NAME = 'rd-dashboard-shell-v8';
-const APP_SHELL = ['/', '/manifest.webmanifest', '/favicon.png', '/icon-192.png', '/logo.webp', '/logo-128.webp', '/logo.png'];
+const CACHE_NAME = 'rd-dashboard-shell-v9';
+const APP_SHELL = [
+  '/',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/favicon.png',
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
+  '/logo.webp',
+  '/logo-128.webp',
+  '/logo.png',
+  '/logo-256.png',
+  '/assets/rd-game-zone-logo.svg',
+  '/assets/rd-signin-gaming-lounge.webp',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

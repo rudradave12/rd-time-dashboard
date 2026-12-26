@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Calendar, ChevronRight, Gamepad2, Receipt, UtensilsCrossed, X } from 'lucide-react';
+import { Calendar, ChevronRight, Gamepad2, Printer, Receipt, UtensilsCrossed, X } from 'lucide-react';
 import type { PosBill, WalletMemberPass } from '@rd-dashboard/shared';
+import { printerService } from '../../services/printerService.ts';
 import { formatWalletAmountWhole, formatWalletTransactionTime } from '../../utils/digitalWalletModel.ts';
+import { escapeReceiptHtml } from '../../utils/walletReceiptFormatter.ts';
 import { CompactEmptyState } from './CompactEmptyState.tsx';
 import { MemberAvatar } from './MemberAvatar.tsx';
 
@@ -336,13 +338,40 @@ export function DigitalWalletMemberBillsView({
               </div>
             </dl>
 
-            <button
-              type="button"
-              className="rd-dw-save-btn"
-              onClick={() => setSelectedBill(null)}
-            >
-              Close Receipt
-            </button>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                type="button"
+                className="rd-dw-secondary-btn"
+                style={{ flex: 1 }}
+                onClick={() => setSelectedBill(null)}
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                className="rd-dw-save-btn"
+                style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                data-testid="dw-bill-modal-print-btn"
+                onClick={() => {
+                  const esc = escapeReceiptHtml;
+                  const lines = [
+                    ...selectedBill.items.map(
+                      (item) =>
+                        `<tr><td style="font-size:11px;padding:2px 0;">${esc(item.setupNameSnapshot)} (${item.totalDurationMinutes}m)</td><td style="font-size:11px;text-align:right;padding:2px 0;">₹${item.lineTotalInr}</td></tr>`,
+                    ),
+                    ...(selectedBill.foodItems ?? []).map(
+                      (food) =>
+                        `<tr><td style="font-size:11px;padding:2px 0;">${esc(food.foodNameSnapshot)} ×${food.quantity}</td><td style="font-size:11px;text-align:right;padding:2px 0;">₹${food.lineTotalInr}</td></tr>`,
+                    ),
+                  ].join('');
+                  const html = `<div style="font-family:monospace;color:#000;max-width:210px;margin:0 auto;padding:6px 4px;"><div style="text-align:center;border-bottom:1px dashed #000;padding-bottom:6px;margin-bottom:6px;"><div style="font-size:14px;font-weight:700;">RD GAME ZONE</div><div style="font-size:10px;">Bill ${esc(selectedBill.billNumber)}</div></div><div style="font-size:10px;margin-bottom:6px;">Member: ${esc(selectedBill.customerName)}</div><table style="width:100%;border-collapse:collapse;">${lines}</table><div style="border-top:1px dashed #000;margin:6px 0;padding-top:4px;display:flex;justify-content:space-between;font-size:12px;font-weight:700;"><span>Total Paid</span><span>₹${selectedBill.totalAmountInr}</span></div><div style="font-size:10px;">Wallet ₹${selectedBill.walletAmountInr ?? 0} · Cash ₹${selectedBill.cashAmountInr} · UPI ₹${selectedBill.upiAmountInr}</div></div>`;
+                  printerService.printHtml58mm(`Bill ${selectedBill.billNumber}`, html);
+                }}
+              >
+                <Printer size={15} />
+                <span>Print Receipt</span>
+              </button>
+            </div>
           </div>
         </div>
       ) : null}

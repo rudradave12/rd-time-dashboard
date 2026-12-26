@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Clock, Calendar, Layers, Maximize2, Minimize2 } from 'lucide-react';
+import { AlertTriangle, Clock, Calendar, Gamepad2, Layers, Maximize2, Minimize2 } from 'lucide-react';
 import { RdBrandIcon } from '../common/RdBrandIcon.tsx';
 import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { useDisplayProfile } from '../../hooks/useDisplayProfile.ts';
@@ -230,8 +230,33 @@ export function CustomerDisplay() {
       <main className="tv-scoreboard-container">
         {liveSessions.length === 0 ? (
           <div className={`tv-standby-state${sessionsError ? ' tv-standby-unavailable' : sessionsLoading ? ' tv-standby-loading' : ''}`}>
-            <div className="tv-standby-icon" style={{ background: 'transparent', border: 'none', boxShadow: 'none' }}>
-              <RdBrandIcon size={72} />
+            <div
+              className="tv-standby-icon"
+              aria-hidden="true"
+              style={{
+                width: 72,
+                height: 72,
+                borderRadius: 20,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: sessionsError
+                  ? 'rgba(239, 68, 68, 0.14)'
+                  : isShopClosed(now)
+                    ? 'rgba(245, 158, 11, 0.14)'
+                    : 'rgba(241, 107, 54, 0.14)',
+                border: '1px solid rgba(255, 255, 255, 0.12)',
+                color: sessionsError ? '#f87171' : isShopClosed(now) ? '#fbbf24' : '#f16b36',
+                boxShadow: 'none',
+              }}
+            >
+              {sessionsError ? (
+                <AlertTriangle size={34} />
+              ) : isShopClosed(now) ? (
+                <Clock size={34} />
+              ) : (
+                <Gamepad2 size={36} />
+              )}
             </div>
             <h2 className="tv-standby-title">
               {sessionsError

@@ -340,7 +340,7 @@ export function ActiveSessionsView({
               id="btn-next-available-sessions"
               type="button"
               className="rd-as-hero-glass-btn"
-              onClick={() => setIsNextAvailableOpen(true)}
+              onClick={() => (onNavigate ? onNavigate('next-available') : setIsNextAvailableOpen(true))}
               title="Find Next Available Slot Instantly"
             >
               <Zap size={15} />

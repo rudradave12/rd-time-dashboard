@@ -24,8 +24,8 @@ export function NotFoundView({ onNavigate, isAuthenticated }: NotFoundViewProps)
       <section className="rd-auth-prod-frame">
         <div className="rd-auth-prod-card" style={{ textAlign: 'center', alignItems: 'center' }}>
           <div className="rd-auth-prod-brand-left">
-            <div className="rd-auth-prod-logo">
-              <RdBrandIcon size={22} />
+            <div className="rd-auth-prod-logo" style={{ width: 36, height: 36, background: 'transparent' }}>
+              <RdBrandIcon size={36} withOuterFrame={false} />
             </div>
             <div style={{ textAlign: 'left' }}>
               <strong style={{ display: 'block', fontFamily: 'var(--rd-font-display)', fontSize: '1rem', color: 'var(--rd-ink)' }}>

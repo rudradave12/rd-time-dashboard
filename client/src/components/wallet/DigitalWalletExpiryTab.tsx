@@ -91,7 +91,7 @@ export function DigitalWalletExpiryTab({
         reason: `Staff counter renewal (+${validityMonths} months)`,
       });
       setReactivationBanner(
-        `${res.member.fullName} (${res.member.memberCode}) renewed through ${formatMemberExpiryFull(res.member.expiresAtIso)} · Balance ${formatWalletAmountWhole(res.member.balanceInr)} preserved.`,
+        `${res.member.fullName} (${res.member.memberCode}) renewed through ${formatMemberExpiryFull(res.member.expiresAtIso)}. Expired balances are not restored on renewal. Current spendable balance: ${formatWalletAmountWhole(res.member.balanceInr)}.`,
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to renew membership.');
