@@ -1,10 +1,12 @@
 import { getSocket, resetSocket } from './services/socket.ts';
 import { SOCKET_EVENTS, type HistoryRecord } from '@rd-dashboard/shared';
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import type { SessionFoodOrderRecord } from './utils/historyModel.ts';
 import { MainLayout } from './components/layout/MainLayout.tsx';
 import { DashboardView } from './components/views/DashboardView.tsx';
 import { NewSessionView } from './components/views/NewSessionView.tsx';
+import { RouteErrorBoundary } from './components/common/RouteErrorBoundary.tsx';
+import { lazyWithRetry } from './utils/lazyWithRetry.ts';
 import {
   FullAppRoute,
   buildPathForRoute,
@@ -25,111 +27,111 @@ import {
   type SessionCompletionToastPayload,
 } from './utils/sessionCompletionToast.ts';
 
-const CustomerDisplay = lazy(() =>
+const CustomerDisplay = lazyWithRetry(() =>
   import('./components/display/CustomerDisplay.tsx').then((m) => ({ default: m.CustomerDisplay }))
 );
-const ActiveSessionsView = lazy(() =>
+const ActiveSessionsView = lazyWithRetry(() =>
   import('./components/views/ActiveSessionsView.tsx').then((m) => ({ default: m.ActiveSessionsView }))
 );
-const NextAvailableView = lazy(() =>
+const NextAvailableView = lazyWithRetry(() =>
   import('./components/views/NextAvailableView.tsx').then((m) => ({ default: m.NextAvailableView }))
 );
-const SessionDetailView = lazy(() =>
+const SessionDetailView = lazyWithRetry(() =>
   import('./components/views/SessionDetailView.tsx').then((m) => ({ default: m.SessionDetailView }))
 );
-const BookingsView = lazy(() =>
+const BookingsView = lazyWithRetry(() =>
   import('./components/views/BookingsView.tsx').then((m) => ({ default: m.BookingsView }))
 );
-const OperationsBoardView = lazy(() =>
+const OperationsBoardView = lazyWithRetry(() =>
   import('./components/views/OperationsBoardView.tsx').then((m) => ({ default: m.OperationsBoardView }))
 );
-const ConflictsView = lazy(() =>
+const ConflictsView = lazyWithRetry(() =>
   import('./components/views/ConflictsView.tsx').then((m) => ({ default: m.ConflictsView }))
 );
-const HistoryView = lazy(() =>
+const HistoryView = lazyWithRetry(() =>
   import('./components/views/HistoryView.tsx').then((m) => ({ default: m.HistoryView }))
 );
-const HistorySessionDetailView = lazy(() =>
+const HistorySessionDetailView = lazyWithRetry(() =>
   import('./components/views/HistorySessionDetailView.tsx').then((m) => ({
     default: m.HistorySessionDetailView,
   }))
 );
-const HistoryFoodOrdersView = lazy(() =>
+const HistoryFoodOrdersView = lazyWithRetry(() =>
   import('./components/views/HistoryFoodOrdersView.tsx').then((m) => ({
     default: m.HistoryFoodOrdersView,
   }))
 );
-const HistoryFoodOrderDetailView = lazy(() =>
+const HistoryFoodOrderDetailView = lazyWithRetry(() =>
   import('./components/views/HistoryFoodOrderDetailView.tsx').then((m) => ({
     default: m.HistoryFoodOrderDetailView,
   }))
 );
-const AvailabilityPlanningView = lazy(() =>
+const AvailabilityPlanningView = lazyWithRetry(() =>
   import('./components/views/AvailabilityPlanningView.tsx').then((m) => ({ default: m.AvailabilityPlanningView }))
 );
-const NewBookingView = lazy(() =>
+const NewBookingView = lazyWithRetry(() =>
   import('./components/views/NewBookingView.tsx').then((m) => ({ default: m.NewBookingView }))
 );
-const BookingDetailView = lazy(() =>
+const BookingDetailView = lazyWithRetry(() =>
   import('./components/views/BookingDetailView.tsx').then((m) => ({ default: m.BookingDetailView }))
 );
-const SettingsView = lazy(() =>
+const SettingsView = lazyWithRetry(() =>
   import('./components/views/SettingsView.tsx').then((m) => ({ default: m.SettingsView }))
 );
-const HardwareSettingsView = lazy(() =>
+const HardwareSettingsView = lazyWithRetry(() =>
   import('./components/views/HardwareSettingsView.tsx').then((m) => ({ default: m.HardwareSettingsView }))
 );
-const ProfileView = lazy(() =>
+const ProfileView = lazyWithRetry(() =>
   import('./components/views/ProfileView.tsx').then((m) => ({ default: m.ProfileView }))
 );
-const ProfileEditView = lazy(() =>
+const ProfileEditView = lazyWithRetry(() =>
   import('./components/views/ProfileEditView.tsx').then((m) => ({ default: m.ProfileEditView }))
 );
-const NotificationsSettingsView = lazy(() =>
+const NotificationsSettingsView = lazyWithRetry(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.NotificationsSettingsView }))
 );
-const PreferencesSettingsView = lazy(() =>
+const PreferencesSettingsView = lazyWithRetry(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.PreferencesSettingsView }))
 );
-const SecuritySettingsView = lazy(() =>
+const SecuritySettingsView = lazyWithRetry(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.SecuritySettingsView }))
 );
-const PaymentMethodsView = lazy(() =>
+const PaymentMethodsView = lazyWithRetry(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.PaymentMethodsView }))
 );
-const DigitalWalletHomeView = lazy(() =>
+const DigitalWalletHomeView = lazyWithRetry(() =>
   import('./components/views/DigitalWalletHomeView.tsx').then((m) => ({
     default: m.DigitalWalletHomeView,
   }))
 );
-const GamingSetupsManageView = lazy(() =>
+const GamingSetupsManageView = lazyWithRetry(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.GamingSetupsManageView }))
 );
-const DeviceLinksSyncView = lazy(() =>
+const DeviceLinksSyncView = lazyWithRetry(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.DeviceLinksSyncView }))
 );
-const HelpSupportView = lazy(() =>
+const HelpSupportView = lazyWithRetry(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.HelpSupportView }))
 );
-const AboutRdView = lazy(() =>
+const AboutRdView = lazyWithRetry(() =>
   import('./components/views/SettingsSubPages.tsx').then((m) => ({ default: m.AboutRdView }))
 );
-const DisplaySettingsView = lazy(() =>
+const DisplaySettingsView = lazyWithRetry(() =>
   import('./components/views/DisplaySettingsView.tsx').then((m) => ({ default: m.DisplaySettingsView }))
 );
-const PosBillsView = lazy(() =>
+const PosBillsView = lazyWithRetry(() =>
   import('./components/views/PosBillsView.tsx').then((m) => ({ default: m.PosBillsView }))
 );
-const SessionFoodView = lazy(() =>
+const SessionFoodView = lazyWithRetry(() =>
   import('./components/views/SessionFoodView.tsx').then((m) => ({ default: m.SessionFoodView }))
 );
-const FoodMenuManagementView = lazy(() =>
+const FoodMenuManagementView = lazyWithRetry(() =>
   import('./components/views/FoodMenuManagementView.tsx').then((m) => ({ default: m.FoodMenuManagementView }))
 );
-const AnalyticsView = lazy(() =>
+const AnalyticsView = lazyWithRetry(() =>
   import('./components/views/AnalyticsView.tsx').then((m) => ({ default: m.AnalyticsView }))
 );
-const DesignSystemPreview = lazy(() =>
+const DesignSystemPreview = lazyWithRetry(() =>
   import('./prototype/DesignSystemPreview.tsx').then((m) => ({ default: m.DesignSystemPreview }))
 );
 
@@ -162,9 +164,11 @@ export default function App() {
 
   if (isPrototype) {
     return (
-      <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#FFF6EE', color: '#24232B', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'system-ui, sans-serif' }}>Loading RD GAME ZONE…</div>}>
-        <DesignSystemPreview />
-      </Suspense>
+      <RouteErrorBoundary resetKey="prototype">
+        <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#FFF6EE', color: '#24232B', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'system-ui, sans-serif' }}>Loading RD GAME ZONE…</div>}>
+          <DesignSystemPreview />
+        </Suspense>
+      </RouteErrorBoundary>
     );
   }
 
@@ -193,9 +197,11 @@ function DashboardApplication() {
 
   if (isDisplayRoute) {
     return (
-      <Suspense fallback={<div className="dashboard-access-page dashboard-access-page-loading" style={{ minHeight: '100vh' }}><span>Loading display…</span></div>}>
-        <CustomerDisplay />
-      </Suspense>
+      <RouteErrorBoundary resetKey="customer-display">
+        <Suspense fallback={<div className="dashboard-access-page dashboard-access-page-loading" style={{ minHeight: '100vh' }}><span>Loading display…</span></div>}>
+          <CustomerDisplay />
+        </Suspense>
+      </RouteErrorBoundary>
     );
   }
 
@@ -423,7 +429,11 @@ function DashboardWorkspace() {
       onSignOut={handleSignOut}
       forceHideMobileNav={isPosFocusedFlow || (currentView === 'operations' && isOpsDetailOpen)}
     >
-      <Suspense fallback={<div className="view-loading-shell" style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#856A5F' }}><span>Loading…</span></div>}>
+      <RouteErrorBoundary
+        resetKey={`${currentView}:${selectedSessionId}:${selectedBookingId}:${selectedPosBillId}:${selectedHistoryOrderId}`}
+        onGoHome={() => navigateTo('dashboard')}
+      >
+        <Suspense fallback={<div className="view-loading-shell" style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#856A5F' }}><span>Loading…</span></div>}>
         {currentView === 'dashboard' && (
           <DashboardView
             systemStatus={systemStatus}
@@ -680,6 +690,7 @@ function DashboardWorkspace() {
           />
         )}
       </Suspense>
+      </RouteErrorBoundary>
       <SessionCompletionToast
         toast={completionToast}
         onDismiss={() => setCompletionToast(null)}

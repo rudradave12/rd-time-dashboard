@@ -18497,6 +18497,64 @@ table td,
   }
 }
 
+/* Route Error Boundary Recovery Card */
+.rd-route-error-shell {
+  min-height: 55vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem 1rem;
+}
+
+.rd-route-error-card {
+  width: 100%;
+  max-width: 460px;
+  padding: 2rem 1.75rem;
+  border-radius: var(--radius-xl, 24px);
+  background: var(--rd-glass-bg-strong, rgba(255, 255, 255, 0.92));
+  border: 1px solid var(--rd-outline, #E0C0B5);
+  box-shadow: var(--rd-glass-shadow);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.rd-route-error-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--rd-warning-bg, #FEF3C7);
+  color: var(--rd-warning, #B45309);
+}
+
+.rd-route-error-title {
+  margin: 0;
+  font-family: var(--rd-font-display);
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--rd-ink, #24232B);
+}
+
+.rd-route-error-copy {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--rd-ink-muted, #58423A);
+}
+
+.rd-route-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.65rem;
+  margin-top: 0.35rem;
+}
+
 /* Reduced Motion Respect */
 @media (prefers-reduced-motion: reduce) {
   *,
