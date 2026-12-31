@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -57,6 +57,15 @@ export function DigitalWalletMemberTransactionsView({
   const [directionFilter, setDirectionFilter] = useState<TxDirectionFilter>('ALL');
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
   const [selectedTx, setSelectedTx] = useState<WalletTransactionRecord | null>(null);
+
+  useEffect(() => {
+    if (!selectedTx) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelectedTx(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedTx]);
 
   const handlePrintTransaction = (tx: WalletTransactionRecord) => {
     const html = buildWalletTransactionReceiptHtml({ member, transaction: tx });
@@ -175,7 +184,7 @@ export function DigitalWalletMemberTransactionsView({
         <button
           type="button"
           className="rd-dw-tx-action-tile"
-          disabled={isDisabledForFunds}
+          disabled={isDisabledForFunds || member.balanceInr <= 0}
           data-testid="dw-tx-quick-deduct-btn"
           onClick={onOpenDeductAmount}
         >
@@ -350,8 +359,22 @@ export function DigitalWalletMemberTransactionsView({
             {filteredTransactions.map((tx) => {
               const display = getTransactionSignedDisplay(tx, true);
               return (
-                <article key={tx.id} className="rd-dw-tx-row">
-                  <div className="rd-dw-tx-left">
+                <article key={tx.id} className="rd-dw-tx-row" data-testid={`dw-tx-row-${tx.id}`}>
+                  <button
+                    type="button"
+                    className="rd-dw-tx-left"
+                    data-testid={`dw-tx-open-${tx.id}`}
+                    onClick={() => setSelectedTx(tx)}
+                    style={{
+                      flex: 1,
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      textAlign: 'left',
+                      color: 'inherit',
+                      cursor: 'pointer',
+                    }}
+                  >
                     <span
                       className={`rd-dw-balance-pill-icon ${
                         display.isCredit ? 'is-add' : 'is-deduct'
@@ -363,7 +386,7 @@ export function DigitalWalletMemberTransactionsView({
                       <p className="rd-dw-tx-name">{getWalletLedgerDisplayLabel(tx.txType, tx.referenceType)}</p>
                       <p className="rd-dw-tx-sub">{display.subtitle}</p>
                     </div>
-                  </div>
+                  </button>
 
                   <div className="rd-dw-tx-right">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -381,9 +404,12 @@ export function DigitalWalletMemberTransactionsView({
                         type="button"
                         className="rd-dw-tx-print-btn"
                         data-testid={`dw-tx-print-${tx.id}`}
-                        aria-label={`View or print receipt for ${getWalletLedgerDisplayLabel(tx.txType, tx.referenceType)}`}
-                        title="View / Print Receipt"
-                        onClick={() => setSelectedTx(tx)}
+                        aria-label={`Print 58mm receipt for ${getWalletLedgerDisplayLabel(tx.txType, tx.referenceType)}`}
+                        title="Print 58mm Receipt"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePrintTransaction(tx);
+                        }}
                       >
                         <Printer size={14} />
                       </button>
@@ -403,7 +429,7 @@ export function DigitalWalletMemberTransactionsView({
             className="rd-dw-modal-backdrop"
             role="dialog"
             aria-modal="true"
-            aria-label="Transaction Receipt Details"
+            aria-labelledby="dw-tx-modal-title"
             data-testid="dw-tx-detail-modal"
             onClick={(e) => {
               if (e.target === e.currentTarget) setSelectedTx(null);
@@ -412,16 +438,18 @@ export function DigitalWalletMemberTransactionsView({
             <div className="rd-dw-modal-card">
               <div className="rd-dw-modal-head">
                 <div>
-                  <h3 className="rd-dw-modal-title">Transaction Receipt</h3>
+                  <h3 id="dw-tx-modal-title" className="rd-dw-modal-title">
+                    Transaction Receipt
+                  </h3>
                   <p className="rd-dw-tab-sub rd-dw-mono">{summary.transactionId}</p>
                 </div>
                 <button
                   type="button"
-                  className="rd-dw-icon-btn"
+                  className="rd-dw-modal-close"
                   aria-label="Close transaction receipt"
                   onClick={() => setSelectedTx(null)}
                 >
-                  <X size={18} />
+                  <X size={16} />
                 </button>
               </div>
 

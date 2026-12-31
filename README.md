@@ -67,8 +67,16 @@ Google workbook are external provider actions. The repository contains the
 required source and runbooks, but it intentionally does not attempt those
 actions without the provider credentials.
 
+## Latest Platform Capabilities & Recent Updates
+
+- **Time Management Modes & Session Billing:** Fixed Duration, Open Timer, Advance Booking (group bookings, food pre-selection, and explicit advance refund tracking on cancellation), Next Available, running-session food persistence + order change audit log, atomic final session billing with historical price snapshots, admin unbilled session deletion, and admin session bill voiding.
+- **POS Bills & Counter Register:** Standalone counter billing with setup rates and quantity gaming products, dynamic Admin Food Menu catalogue (categories, items, add-ons, media), Cash / UPI / Digital Wallet split settlements & receivables, 58mm thermal receipts, CSV/Excel/PDF financial exports, correction audits, and idempotent soft-void with wallet reversal.
+- **Digital Members & Reconciled Activity Ledger:** Member card registration (custom numpad + optional opening credit), Cash/UPI top-ups, independent manual balance debits, expiry locking & renewal workflows, strict cluster-wide record link conflict resolution, overlap-free actual gaming duration (`tstzmultirange` + `23:30 IST` closing cap + split transfer segment attribution), anti-double-counted billed vs pending food provenance, live Supabase Realtime cross-page sync, and consolidated Member Profile & Activity Ledger views.
+- **Security, Edge Enforcement & Verification:** Firebase Auth allowlist RBAC, single-active-device session enforcement across Cloudflare Pages Functions (`functions/api/*`) and PostgreSQL/PostgREST JWT `session_ver` validation (`20261227120000`), privacy-safe anonymized `/display`, zero npm dependency vulnerabilities, and full isolated PostgreSQL 17 + Chromium E2E test suites. See [Production Readiness Report](docs/antigravity-production-release-report.md).
+
 ## Documentation
 
+- [Production readiness & latest release report](docs/antigravity-production-release-report.md)
 - [Production architecture](docs/PRODUCTION_ARCHITECTURE.md)
 - [Offline synchronization](docs/OFFLINE_SYNC.md)
 - [Firebase/Supabase security](docs/SECURITY.md)

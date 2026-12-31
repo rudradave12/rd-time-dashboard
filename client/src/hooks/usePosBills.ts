@@ -213,6 +213,13 @@ export function createPosRealtimeCoordinator(deps: PosRealtimeCoordinatorDeps) {
           return;
         }
         await deps.storage.clearFinancialsCache().catch(() => {});
+        if (updated.isVoided) {
+          recentlyDeletedIds.set(cleanId, getNowMs());
+          await deps.storage.deleteBill(cleanId).catch(() => {});
+          deps.onBillsUpdate((prev) => prev.filter((item) => item.id !== cleanId && item.billNumber !== updated.billNumber));
+          deps.onScheduleListRefresh();
+          return;
+        }
         deps.onBillsUpdate((prev) => {
           const withoutDup = prev.filter(
             (item) => item.id !== updated.id && item.billNumber !== updated.billNumber,

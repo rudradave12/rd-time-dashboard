@@ -57,7 +57,9 @@ function execPsqlSql(db, sql, extraArgs = []) {
     env: childEnv,
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
-  }).trim();
+  })
+    .replace(/\r\n/g, '\n')
+    .trim();
 }
 
 function execPsqlSqlAllowError(db, sql) {
@@ -174,7 +176,7 @@ function serviceRoleSql() {
 
 function execPsqlValue(db, sql) {
   const out = execPsqlSql(db, sql, ['-q']);
-  const lines = out.split('\n').filter((l) => l.length > 0 && l !== 'SET' && l !== 'DO');
+  const lines = out.split(/\r?\n/).filter((l) => l.length > 0 && l !== 'SET' && l !== 'DO');
   return lines[lines.length - 1] ?? '';
 }
 
@@ -434,9 +436,9 @@ async function main() {
     // 5. Execute the 3 staged migrations in order with ON_ERROR_STOP=1
     console.log('--- 1. STAGED MIGRATION EXECUTION ---');
     const stagedMigrations = [
-      '20261226010000_rd_persistent_device_sessions.sql',
-      '20261226020000_rd_pos_wallet_split_receivables.sql',
-      '20261226030000_rd_security_definer_search_path_hardening.sql',
+      '20261226162157_rd_persistent_device_sessions.sql',
+      '20261226162237_rd_pos_wallet_split_receivables.sql',
+      '20261226162252_rd_security_definer_search_path_hardening.sql',
     ];
     for (const file of stagedMigrations) {
       const fullPath = path.join(projectRoot, 'supabase', 'migrations', file);
@@ -1002,7 +1004,8 @@ async function main() {
 
     await test('Hardened search_path="" legacy RPCs execute cleanly: get_pricing_rules, list_bills, get_bill, get_financials (admin allow / staff deny)', async () => {
       assert.equal(execPsqlValue(testDb, `${jwtSql(STAFF_UID)} select jsonb_array_length(public.rd_pos_get_pricing_rules()->'rules');`), '25');
-      assert.ok(Number(execPsqlValue(testDb, `${jwtSql(STAFF_UID)} select jsonb_array_length(public.rd_pos_list_bills('{}'::jsonb)->'items');`)) >= 10);
+      assert.equal(execPsqlValue(testDb, `${jwtSql(STAFF_UID)} select jsonb_typeof(public.rd_pos_list_bills('{}'::jsonb)->'items');`), 'array');
+      assert.ok(Number(execPsqlValue(testDb, `${jwtSql(STAFF_UID)} select jsonb_array_length(public.rd_pos_list_bills('{"dateRange":"all"}'::jsonb)->'items');`)) >= 10);
       assert.equal(execPsqlValue(testDb, `${jwtSql(STAFF_UID)} select public.rd_pos_get_bill('RD-00001')->>'billNumber';`), 'RD-00001');
       const staffFinDeny = await execPsqlSqlAllowError(testDb, `${jwtSql(STAFF_UID)} select public.rd_pos_get_financials('{}'::jsonb);`);
       assert.equal(staffFinDeny.sqlstate, '42501');

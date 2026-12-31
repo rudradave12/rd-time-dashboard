@@ -24,11 +24,12 @@ const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 const migrationsDir = path.join(projectRoot, 'supabase', 'migrations');
 
-const pgHost = process.env.RD_PG17_HOST || '/tmp/pg17/sock';
+const defaultWinBin = 'C:\\Program Files\\PostgreSQL\\17\\bin';
+const pgHost = process.env.RD_PG17_HOST || (process.platform === 'win32' ? '127.0.0.1' : '/tmp/pg17/sock');
 const pgPort = process.env.RD_PG17_PORT || '55432';
 const pgUser = process.env.RD_PG17_USER || 'postgres';
 const pgAdminDb = process.env.RD_PG17_ADMIN_DB || 'postgres';
-const binDir = process.env.RD_PG17_BIN_DIR || '/tmp/pg17/root/usr/lib/postgresql/17/bin';
+const binDir = process.env.RD_PG17_BIN_DIR || (process.platform === 'win32' && fs.existsSync(defaultWinBin) ? defaultWinBin : '/tmp/pg17/root/usr/lib/postgresql/17/bin');
 const ldLibPath = process.env.RD_PG17_LD_LIBRARY_PATH || '/tmp/pg17/root/usr/lib/x86_64-linux-gnu';
 const allowRemote = String(process.env.RD_PG17_ALLOW_REMOTE_STAGING || 'false').toLowerCase() === 'true';
 
@@ -43,7 +44,11 @@ if (!isLocalHost && !allowRemote) {
   throw new Error('Refusing non-local PostgreSQL host without RD_PG17_ALLOW_REMOTE_STAGING=true.');
 }
 
-const psqlBin = fs.existsSync(path.join(binDir, 'psql')) ? path.join(binDir, 'psql') : 'psql';
+const psqlBin = fs.existsSync(path.join(binDir, 'psql.exe'))
+  ? path.join(binDir, 'psql.exe')
+  : fs.existsSync(path.join(binDir, 'psql'))
+    ? path.join(binDir, 'psql')
+    : 'psql';
 const env = { ...process.env };
 if (fs.existsSync(ldLibPath)) {
   env.LD_LIBRARY_PATH = env.LD_LIBRARY_PATH ? `${ldLibPath}:${env.LD_LIBRARY_PATH}` : ldLibPath;
@@ -101,6 +106,50 @@ const KNOWN_APPLIED_RECENT_PREFIXES = new Set([
   '20261225102703',
 ]);
 
+const RELEASE_20261226_VERSIONS = new Set([
+  '20261226161547',
+  '20261226161903',
+  '20261226162032',
+  '20261226162157',
+  '20261226162237',
+  '20261226162252',
+  '20261226172557',
+  '20261227120000',
+  '20261227150000',
+]);
+
+function classifyEmptyDbFailure(file, stderr) {
+  const version = file.split('_')[0];
+  if (version === '20260920110000') {
+    return 'LEGACY_FUNCTION_DEFAULT_DRIFT';
+  }
+  if (/function public\.rls_auto_enable\(\) does not exist/i.test(stderr)) {
+    return 'MISSING_SUPABASE_MANAGED_SHIM';
+  }
+  if (version === '20261212131528' || version === '20261212131625') {
+    return 'REMOTE_APPLIED_ORDER_INVERSION';
+  }
+  if (
+    version === '20261212143158' ||
+    version === '20261212193000' ||
+    version === '20261212213000' ||
+    version === '20261220100000' ||
+    version === '20261220180000' ||
+    version === '20261222100000' ||
+    version === '20261223160000' ||
+    version === '20261225102703'
+  ) {
+    return 'CASCADE_FROM_ORDER_INVERSION';
+  }
+  if (
+    version >= '20261224' ||
+    /foreign key constraint .*wallet_member_uuid_fkey|normalized_full_name|payment_reference|membership_status/i.test(stderr)
+  ) {
+    return 'LEGACY_SUPERSEDED_WALLET_DDL';
+  }
+  return 'UNCLASSIFIED_DEFECT';
+}
+
 async function main() {
   const serverVersion = execSql(pgAdminDb, "SHOW server_version;");
   const serverVersionNum = Number(execSql(pgAdminDb, "SHOW server_version_num;"));
@@ -111,8 +160,8 @@ async function main() {
   const allFiles = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
   const versions = allFiles.map((f) => f.split('_')[0]);
   const duplicateVersions = versions.filter((v, idx) => versions.indexOf(v) !== idx);
-  const preStagedFiles = allFiles.filter((f) => !f.startsWith('20261226'));
-  const stagedFiles = allFiles.filter((f) => f.startsWith('20261226'));
+  const preReleaseFiles = allFiles.filter((f) => !RELEASE_20261226_VERSIONS.has(f.split('_')[0]));
+  const releaseFiles = allFiles.filter((f) => RELEASE_20261226_VERSIONS.has(f.split('_')[0]));
 
   const dbName = `rd_pg17_full_replay_${Date.now()}_${process.pid}`;
   execSql(pgAdminDb, `CREATE DATABASE "${dbName}";`);
@@ -163,7 +212,7 @@ async function main() {
       );
     `);
 
-    for (const file of preStagedFiles) {
+    for (const file of preReleaseFiles) {
       const fullPath = path.join(migrationsDir, file);
       const version = file.split('_')[0];
       const name = file.replace(/^\d+_/, '').replace(/\.sql$/, '');
@@ -177,6 +226,7 @@ async function main() {
           sha256: hash,
           knownAppliedRecentProd: KNOWN_APPLIED_RECENT_PREFIXES.has(version),
           status: 'PASS',
+          classification: null,
           sqlstate: null,
           error: null,
         });
@@ -188,22 +238,23 @@ async function main() {
           sha256: hash,
           knownAppliedRecentProd: KNOWN_APPLIED_RECENT_PREFIXES.has(version),
           status: 'FAIL',
+          classification: classifyEmptyDbFailure(file, execRes.stderr),
           sqlstate: parsed.sqlstate,
           error: parsed.summary,
         });
       }
     }
 
-    for (const file of stagedFiles) {
+    for (const file of releaseFiles) {
       const fullPath = path.join(migrationsDir, file);
       const version = file.split('_')[0];
       const hash = sha256(fullPath);
       const execRes = execFile(dbName, fullPath);
       if (execRes.ok) {
-        stagedResults.push({ file, version, sha256: hash, status: 'PASS', sqlstate: null, error: null });
+        stagedResults.push({ file, version, sha256: hash, status: 'PASS', classification: null, sqlstate: null, error: null });
       } else {
         const parsed = extractSqlStateAndLine(execRes.stderr);
-        stagedResults.push({ file, version, sha256: hash, status: 'FAIL', sqlstate: parsed.sqlstate, error: parsed.summary });
+        stagedResults.push({ file, version, sha256: hash, status: 'FAIL', classification: classifyEmptyDbFailure(file, execRes.stderr), sqlstate: parsed.sqlstate, error: parsed.summary });
       }
     }
 
@@ -215,24 +266,54 @@ async function main() {
     execSql(pgAdminDb, `DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE);`);
   }
 
+  // Verify clean forward replay from the complete production baseline (20261225153010) through all 6 2026122616* migrations
+  const baselinePath = path.join(projectRoot, 'tests', 'pg17', 'fixtures', 'live-prod-schema-complete-baseline.sql');
+  const baselineReplayResults = [];
+  if (fs.existsSync(baselinePath)) {
+    const baseDb = `rd_pg17_base_replay_${Date.now()}_${process.pid}`;
+    execSql(pgAdminDb, `CREATE DATABASE "${baseDb}";`);
+    try {
+      const bRes = execFile(baseDb, baselinePath);
+      baselineReplayResults.push({ file: 'live-prod-schema-complete-baseline.sql', status: bRes.ok ? 'PASS' : 'FAIL', error: bRes.ok ? null : extractSqlStateAndLine(bRes.stderr).summary });
+      if (bRes.ok) {
+        for (const file of releaseFiles) {
+          const r = execFile(baseDb, path.join(migrationsDir, file));
+          baselineReplayResults.push({
+            file,
+            version: file.split('_')[0],
+            status: r.ok ? 'PASS' : 'FAIL',
+            error: r.ok ? null : extractSqlStateAndLine(r.stderr).summary,
+          });
+        }
+      }
+    } finally {
+      execSql(pgAdminDb, `DROP DATABASE IF EXISTS "${baseDb}" WITH (FORCE);`);
+    }
+  }
+
   const passedPre = results.filter((r) => r.status === 'PASS').length;
   const failedPre = results.filter((r) => r.status === 'FAIL');
   const passedStaged = stagedResults.filter((r) => r.status === 'PASS').length;
+  const baselinePassed = baselineReplayResults.filter((r) => r.status === 'PASS').length;
 
   const summary = {
     serverVersion,
     serverVersionNum,
     totalLocalMigrations: allFiles.length,
     duplicateVersions,
-    preStagedCount: preStagedFiles.length,
-    preStagedPassed: passedPre,
-    preStagedFailed: failedPre.length,
-    stagedCount: stagedFiles.length,
-    stagedPassed: passedStaged,
+    emptyDbBootstrapSupported: false,
+    preReleaseCount: preReleaseFiles.length,
+    preReleasePassed: passedPre,
+    preReleaseFailed: failedPre.length,
+    release20261226Count: releaseFiles.length,
+    release20261226PassedEmptyDb: passedStaged,
+    baselineReplayTotal: baselineReplayResults.length,
+    baselineReplayPassed: baselinePassed,
     readonlyScriptOk,
     readonlyScriptError,
     failures: failedPre,
     stagedResults,
+    baselineReplayResults,
     allPreStagedResults: results,
   };
 
@@ -242,13 +323,17 @@ async function main() {
 
   console.log(`PostgreSQL: ${serverVersion} (${serverVersionNum})`);
   console.log(`Local migrations: ${allFiles.length} total (duplicates: ${duplicateVersions.length})`);
-  console.log(`Pre-20261226 full replay: ${passedPre}/${preStagedFiles.length} PASS, ${failedPre.length} FAIL`);
+  console.log(`Empty-DB raw replay (NOT supported standalone due to historical remote-applied order/DDL drift): ${passedPre}/${preReleaseFiles.length} PASS, ${failedPre.length} FAIL`);
   for (const f of failedPre) {
-    console.log(`  [FAIL] ${f.file} (${f.sqlstate || 'no-sqlstate'}): ${f.error}`);
+    console.log(`  [FAIL:${f.classification}] ${f.file}: ${f.error}`);
   }
-  console.log(`Staged 20261226* replay on top: ${passedStaged}/${stagedFiles.length} PASS`);
+  console.log(`Empty-DB 2026122616* release files (without baseline): ${passedStaged}/${releaseFiles.length} PASS`);
   for (const s of stagedResults) {
-    console.log(`  [${s.status}] ${s.file}${s.error ? ` -> ${s.error}` : ''}`);
+    console.log(`  [${s.status}${s.classification ? `:${s.classification}` : ''}] ${s.file}${s.error ? ` -> ${s.error}` : ''}`);
+  }
+  console.log(`Complete production-baseline replay (20261225153010 + 6 applied 2026122616*): ${baselinePassed}/${baselineReplayResults.length} PASS`);
+  for (const b of baselineReplayResults) {
+    console.log(`  [${b.status}] ${b.file}${b.error ? ` -> ${b.error}` : ''}`);
   }
   console.log(`Read-only inspection SQL dry-run: ${readonlyScriptOk ? 'PASS' : `FAIL (${readonlyScriptError})`}`);
 }

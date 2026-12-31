@@ -461,8 +461,8 @@ try {
     `select id, member_uuid, event_type, actor_uid, before_state, after_state, reason from public.wallet_member_audit order by created_at asc;`,
   );
 
-  // 6. Apply reconciled migration 20261225180000_rd_wallet_status_expiry_deduct_and_opening.sql
-  execFile(testDb, 'supabase/migrations/20261225180000_rd_wallet_status_expiry_deduct_and_opening.sql');
+  // 6. Apply reconciled migration 20261226161903_rd_wallet_status_expiry_deduct_and_opening.sql
+  execFile(testDb, 'supabase/migrations/20261226161903_rd_wallet_status_expiry_deduct_and_opening.sql');
 
   // Test 1: Schema reconciliation & 100% historical preservation
   await check('reconciled schema preserves canonical columns, all 6 historical tx types, and adds only intended extensions', () => {
@@ -999,11 +999,11 @@ try {
     assert.equal(rstArc.member.walletBalanceInr, 620);
   });
 
-  // Test 11: Forward replay compatibility with pending 20261226* migrations + linked POS bill probe in rd_get_wallet_member_profile
-  await check('forward migrations 20261226010000..20261226030000 apply cleanly on top of 20261225180000 and POS split billing interoperates smoothly', () => {
-    execFile(testDb, 'supabase/migrations/20261226010000_rd_persistent_device_sessions.sql');
-    execFile(testDb, 'supabase/migrations/20261226020000_rd_pos_wallet_split_receivables.sql');
-    execFile(testDb, 'supabase/migrations/20261226030000_rd_security_definer_search_path_hardening.sql');
+  // Test 11: Forward replay compatibility with reconciled 20261226162157..162252 migrations + linked POS bill probe in rd_get_wallet_member_profile
+  await check('forward migrations 20261226162157..20261226162252 apply cleanly on top of 20261226161903 and POS split billing interoperates smoothly', () => {
+    execFile(testDb, 'supabase/migrations/20261226162157_rd_persistent_device_sessions.sql');
+    execFile(testDb, 'supabase/migrations/20261226162237_rd_pos_wallet_split_receivables.sql');
+    execFile(testDb, 'supabase/migrations/20261226162252_rd_security_definer_search_path_hardening.sql');
 
     // Create a POS bill partially paid by HIST_M_UUID's wallet (620 -> 500)
     const bill = execJson(
@@ -1162,8 +1162,8 @@ try {
     }
 
     // Apply migration twice to confirm idempotent scheduling & zero duplicate jobs
-    execFile(cronTestDb, 'supabase/migrations/20261225180000_rd_wallet_status_expiry_deduct_and_opening.sql');
-    execFile(cronTestDb, 'supabase/migrations/20261225180000_rd_wallet_status_expiry_deduct_and_opening.sql');
+    execFile(cronTestDb, 'supabase/migrations/20261226161903_rd_wallet_status_expiry_deduct_and_opening.sql');
+    execFile(cronTestDb, 'supabase/migrations/20261226161903_rd_wallet_status_expiry_deduct_and_opening.sql');
 
     const cronRows = execSql(
       cronTestDb,

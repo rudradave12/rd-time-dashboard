@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   DeductWalletMemberInput,
   DigitalWalletHomeOverviewResponse,
+  ManualDebitWalletMemberInput,
   ReactivateWalletMemberInput,
   RegisterWalletMemberInput,
   TopupWalletMemberInput,
@@ -11,7 +12,9 @@ import type {
   WalletDeductMutationResult,
   WalletExpiryQueueResponse,
   WalletMemberFilterStatus,
+  WalletMemberHistoryResponse,
   WalletMemberMutationResult,
+  WalletMemberPass,
   WalletMemberProfileResponse,
   WalletMembersListResponse,
   WalletPhoneLookupResult,
@@ -22,9 +25,12 @@ import {
   deductDigitalWalletMember,
   fetchDigitalWalletExpiryQueue,
   fetchDigitalWalletHomeOverview,
+  fetchDigitalWalletMemberHistory,
   fetchDigitalWalletMemberProfile,
-  searchDigitalWalletMembers,
+  listDigitalWalletMembers,
   lookupWalletPhoneMatches,
+  manualDebitDigitalWalletMember,
+  onWalletMembersChanged,
   reactivateDigitalWalletMember,
   recordDigitalWalletTopUp,
   registerDigitalWalletMember,
@@ -67,6 +73,9 @@ export interface DigitalWalletPreviewAdapter {
   readonly onLookupPhoneMatches?: (phone: string) => Promise<WalletPhoneLookupResult>;
   readonly onTopupMember?: (input: TopupWalletMemberInput) => Promise<WalletTopupMutationResult>;
   readonly onDeductMember?: (input: DeductWalletMemberInput) => Promise<WalletDeductMutationResult>;
+  readonly onManualDebitMember?: (
+    input: ManualDebitWalletMemberInput,
+  ) => Promise<WalletDeductMutationResult>;
   readonly onUpdateMemberProfile?: (
     input: UpdateWalletMemberProfileInput,
   ) => Promise<WalletMemberMutationResult>;
@@ -81,6 +90,7 @@ export interface UseDigitalWalletHomeResult {
   readonly membersHasMore: boolean;
   readonly loadingMoreMembers: boolean;
   readonly expiryQueue: WalletExpiryQueueResponse;
+  readonly blockedMembers: readonly WalletMemberPass[];
   readonly searchResults: WalletMembersListResponse;
   readonly searchLoading: boolean;
   readonly searchError: string | null;
@@ -116,6 +126,10 @@ export interface UseDigitalWalletHomeResult {
   }) => Promise<WalletMembersListResponse | null>;
   readonly loadExpiryQueue: () => Promise<void>;
   readonly loadMemberProfile: (memberId: string) => Promise<WalletMemberProfileResponse | null>;
+  readonly loadMemberHistory: (
+    memberId: string,
+    params?: { readonly limit?: number; readonly offset?: number },
+  ) => Promise<WalletMemberHistoryResponse | null>;
   readonly clearMemberProfile: () => void;
   readonly lookupPhoneMatches: (phone: string) => Promise<WalletPhoneLookupResult>;
   readonly registerMember: (input: RegisterWalletMemberInput) => Promise<WalletMemberMutationResult>;
@@ -127,6 +141,9 @@ export interface UseDigitalWalletHomeResult {
   ) => Promise<WalletMemberMutationResult>;
   readonly topupMember: (input: TopupWalletMemberInput) => Promise<WalletTopupMutationResult>;
   readonly deductMember: (input: DeductWalletMemberInput) => Promise<WalletDeductMutationResult>;
+  readonly manualDebitMember: (
+    input: ManualDebitWalletMemberInput,
+  ) => Promise<WalletDeductMutationResult>;
   readonly updateMemberProfile: (
     input: UpdateWalletMemberProfileInput,
   ) => Promise<WalletMemberMutationResult>;
@@ -314,6 +331,7 @@ export function useDigitalWalletHome(
   const [liveExpiryQueue, setLiveExpiryQueue] = useState<WalletExpiryQueueResponse>(() =>
     createEmptyExpiryQueue(),
   );
+  const [liveBlockedMembers, setLiveBlockedMembers] = useState<readonly WalletMemberPass[]>([]);
   const [liveSearchResults, setLiveSearchResults] = useState<WalletMembersListResponse>(() =>
     createEmptyMembersList(),
   );
@@ -408,16 +426,43 @@ export function useDigitalWalletHome(
     void loadLiveOverview(true);
   }, [isPreview, loadLiveOverview]);
 
+  const activeProfileIdRef = useRef<string | null>(null);
+  const walletEventTimerRef = useRef<number | null>(null);
+  const loadMemberProfileRef = useRef<(memberId: string) => Promise<WalletMemberProfileResponse | null>>(async () => null);
+  activeProfileIdRef.current = memberProfile?.member.id ?? null;
+
   useEffect(() => {
     if (isPreview) return;
 
     const handleOnline = () => {
       void loadLiveOverview(false);
+      if (activeProfileIdRef.current) {
+        void loadMemberProfileRef.current(activeProfileIdRef.current);
+      }
     };
     window.addEventListener('online', handleOnline);
 
+    const unsubscribeWalletEvents = onWalletMembersChanged((detail) => {
+      if (walletEventTimerRef.current !== null) {
+        window.clearTimeout(walletEventTimerRef.current);
+      }
+      walletEventTimerRef.current = window.setTimeout(() => {
+        walletEventTimerRef.current = null;
+        void loadLiveOverview(false);
+        const currentId = activeProfileIdRef.current;
+        if (currentId && (!detail?.memberId || detail.memberId === currentId)) {
+          void loadMemberProfileRef.current(currentId);
+        }
+      }, 120);
+    });
+
     return () => {
       window.removeEventListener('online', handleOnline);
+      unsubscribeWalletEvents();
+      if (walletEventTimerRef.current !== null) {
+        window.clearTimeout(walletEventTimerRef.current);
+        walletEventTimerRef.current = null;
+      }
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
@@ -458,7 +503,7 @@ export function useDigitalWalletHome(
           );
           return;
         }
-        const res = await searchDigitalWalletMembers({
+        const res = await listDigitalWalletMembers({
           search: nextSearch,
           status: nextStatus,
           limit: MEMBERS_PAGE_SIZE,
@@ -532,7 +577,7 @@ export function useDigitalWalletHome(
           setLiveSearchResults(createEmptyMembersList());
           return null;
         }
-        const res = await searchDigitalWalletMembers({
+        const res = await listDigitalWalletMembers({
           search: q,
           status,
           limit: 30,
@@ -576,18 +621,25 @@ export function useDigitalWalletHome(
         );
         return;
       }
-      const overviewRes = await fetchDigitalWalletHomeOverview({
-        memberLimit: 50,
-        txLimit: 8,
-        expiringDays: 7,
-      });
-      setLiveOverview(overviewRes);
-      setLiveExpiryQueue(deriveExpiryQueueFromOverview(overviewRes));
+      const [queueRes, blockedRes] = await Promise.all([
+        fetchDigitalWalletExpiryQueue({ limit: 100, offset: 0 }),
+        listDigitalWalletMembers({ status: 'BLOCKED', limit: 50, offset: 0 }).catch(() => null),
+      ]);
+      setLiveExpiryQueue(queueRes);
+      if (blockedRes) {
+        setLiveBlockedMembers(blockedRes.members);
+      }
       setExpiryError(null);
     } catch (err) {
       try {
-        const queue = await fetchDigitalWalletExpiryQueue({ limit: 100, offset: 0 });
-        setLiveExpiryQueue(queue);
+        const overviewRes = await fetchDigitalWalletHomeOverview({
+          memberLimit: 50,
+          txLimit: 8,
+          expiringDays: 7,
+        });
+        setLiveOverview(overviewRes);
+        setLiveExpiryQueue(deriveExpiryQueueFromOverview(overviewRes));
+        setLiveBlockedMembers(overviewRes.members.filter((m) => m.status === 'BLOCKED'));
         setExpiryError(null);
       } catch {
         const mapped = toWalletErrorMessage(err, 'Could not load Digital Wallet expiry queue.');
@@ -635,6 +687,54 @@ export function useDigitalWalletHome(
           setProfileLoading(false);
         }
       }
+    },
+    [previewAdapter],
+  );
+  loadMemberProfileRef.current = loadMemberProfile;
+
+  const loadMemberHistory = useCallback(
+    async (
+      memberId: string,
+      params: { readonly limit?: number; readonly offset?: number } = {},
+    ): Promise<WalletMemberHistoryResponse | null> => {
+      if (previewAdapter) {
+        const profile = deriveMemberProfileFromOverview(previewAdapter.data, memberId);
+        return {
+          ok: true,
+          memberId: profile?.member.id ?? memberId,
+          memberCode: profile?.member.memberCode ?? memberId,
+          totalCount: profile?.historyItems?.length ?? 0,
+          limit: params.limit ?? 50,
+          offset: params.offset ?? 0,
+          hasMore: false,
+          items: profile?.historyItems ?? [],
+        };
+      }
+      if (!isSupabaseConfigured()) return null;
+      const history = await fetchDigitalWalletMemberHistory(memberId, params);
+      setMemberProfile((prev) => {
+        if (!prev || (prev.member.id !== history.memberId && prev.member.id !== memberId)) {
+          return prev;
+        }
+        const existing = prev.historyItems ?? [];
+        const nextItems =
+          (params.offset ?? 0) > 0
+            ? [
+                ...existing,
+                ...history.items.filter(
+                  (item) =>
+                    !existing.some(
+                      (e) => e.recordType === item.recordType && e.recordId === item.recordId,
+                    ),
+                ),
+              ]
+            : history.items;
+        return {
+          ...prev,
+          historyItems: nextItems,
+        };
+      });
+      return history;
     },
     [previewAdapter],
   );
@@ -788,7 +888,9 @@ export function useDigitalWalletHome(
         };
       }
       try {
-        const res = await searchDigitalWalletMembers({
+        return await lookupWalletPhoneMatches(digits);
+      } catch {
+        const res = await listDigitalWalletMembers({
           search: digits,
           status: 'ALL',
           limit: 20,
@@ -820,8 +922,6 @@ export function useDigitalWalletHome(
           customers: Array.from(customerMap.values()),
           cards,
         };
-      } catch {
-        return await lookupWalletPhoneMatches(digits);
       }
     },
     [previewAdapter],
@@ -885,9 +985,13 @@ export function useDigitalWalletHome(
             recentTransactions: nextTx,
           };
         });
+        setLiveMembersList((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === result.member.id ? result.member : m)),
+        }));
         await loadLiveOverview(false);
         if (memberProfile?.member.id === result.member.id) {
-          void loadMemberProfile(result.member.id);
+          await loadMemberProfile(result.member.id);
         }
         return result;
       } finally {
@@ -904,6 +1008,47 @@ export function useDigitalWalletHome(
     ],
   );
 
+  const syncMutationResult = useCallback(
+    async (result: { readonly member: WalletMemberPass; readonly transaction?: WalletTopupMutationResult['transaction'] }) => {
+      setMemberProfile((prev) => {
+        if (!prev || prev.member.id !== result.member.id) return prev;
+        const nextTransactions = result.transaction
+          ? [result.transaction, ...prev.transactions.filter((t) => t.id !== result.transaction?.id)]
+          : prev.transactions;
+        return {
+          ...prev,
+          member: result.member,
+          transactions: nextTransactions,
+        };
+      });
+      setLiveOverview((prev) => {
+        const updatedMembers = prev.members.map((m) =>
+          m.id === result.member.id ? { ...m, balanceInr: result.member.balanceInr } : m,
+        );
+        const nextTx = result.transaction
+          ? [
+              result.transaction,
+              ...prev.recentTransactions.filter((t) => t.id !== result.transaction?.id),
+            ].slice(0, 8)
+          : prev.recentTransactions;
+        return {
+          ...prev,
+          members: updatedMembers,
+          recentTransactions: nextTx,
+        };
+      });
+      setLiveMembersList((prev) => ({
+        ...prev,
+        members: prev.members.map((m) => (m.id === result.member.id ? result.member : m)),
+      }));
+      await loadLiveOverview(false);
+      if (memberProfile?.member.id === result.member.id) {
+        await loadMemberProfile(result.member.id);
+      }
+    },
+    [loadLiveOverview, memberProfile?.member.id, loadMemberProfile],
+  );
+
   const deductMember = useCallback(
     async (input: DeductWalletMemberInput): Promise<WalletDeductMutationResult> => {
       setDeductingMemberId(input.memberId);
@@ -913,57 +1058,56 @@ export function useDigitalWalletHome(
             throw new WalletApiError('SERVER_ERROR', 'Wallet deduction handler is unavailable.');
           }
           const result = await previewAdapter.onDeductMember(input);
-          setMemberProfile((prev) => {
-            if (!prev || prev.member.id !== result.member.id) return prev;
-            const nextTransactions = result.transaction
-              ? [result.transaction, ...prev.transactions.filter((t) => t.id !== result.transaction?.id)]
-              : prev.transactions;
-            return {
-              ...prev,
-              member: result.member,
-              transactions: nextTransactions,
-            };
-          });
+          setMemberProfile((prev) =>
+            prev && prev.member.id === result.member.id
+              ? {
+                  ...prev,
+                  member: result.member,
+                  transactions: result.transaction
+                    ? [result.transaction, ...prev.transactions.filter((t) => t.id !== result.transaction?.id)]
+                    : prev.transactions,
+                }
+              : prev,
+          );
           return result;
         }
         const result = await deductDigitalWalletMember(input);
-        setMemberProfile((prev) => {
-          if (!prev || prev.member.id !== result.member.id) return prev;
-          const nextTransactions = result.transaction
-            ? [result.transaction, ...prev.transactions.filter((t) => t.id !== result.transaction?.id)]
-            : prev.transactions;
-          return {
-            ...prev,
-            member: result.member,
-            transactions: nextTransactions,
-          };
-        });
-        setLiveOverview((prev) => {
-          const updatedMembers = prev.members.map((m) =>
-            m.id === result.member.id ? { ...m, balanceInr: result.member.balanceInr } : m,
-          );
-          const nextTx = result.transaction
-            ? [
-                result.transaction,
-                ...prev.recentTransactions.filter((t) => t.id !== result.transaction?.id),
-              ].slice(0, 8)
-            : prev.recentTransactions;
-          return {
-            ...prev,
-            members: updatedMembers,
-            recentTransactions: nextTx,
-          };
-        });
-        await loadLiveOverview(false);
-        if (memberProfile?.member.id === result.member.id) {
-          await loadMemberProfile(result.member.id);
-        }
+        await syncMutationResult(result);
         return result;
       } finally {
         setDeductingMemberId(null);
       }
     },
-    [previewAdapter, loadLiveOverview, memberProfile?.member.id, loadMemberProfile],
+    [previewAdapter, syncMutationResult],
+  );
+
+  const manualDebitMember = useCallback(
+    async (input: ManualDebitWalletMemberInput): Promise<WalletDeductMutationResult> => {
+      setDeductingMemberId(input.memberId);
+      try {
+        if (previewAdapter) {
+          if (previewAdapter.onManualDebitMember) {
+            return await previewAdapter.onManualDebitMember(input);
+          }
+          if (!previewAdapter.onDeductMember) {
+            throw new WalletApiError('SERVER_ERROR', 'Manual debit handler is unavailable.');
+          }
+          return await previewAdapter.onDeductMember({
+            memberId: input.memberId,
+            amountInr: input.amountInr,
+            reason: 'POS_BILL',
+            idempotencyKey: input.idempotencyKey,
+            notes: input.notes ? `${input.reason} — ${input.notes}` : input.reason,
+          });
+        }
+        const result = await manualDebitDigitalWalletMember(input);
+        await syncMutationResult(result);
+        return result;
+      } finally {
+        setDeductingMemberId(null);
+      }
+    },
+    [previewAdapter, syncMutationResult],
   );
 
   const updateMemberProfile = useCallback(
@@ -1022,6 +1166,10 @@ export function useDigitalWalletHome(
           ...prev,
           members: prev.members.map((m) => (m.id === result.member.id ? result.member : m)),
         }));
+        setLiveMembersList((prev) => ({
+          ...prev,
+          members: prev.members.map((m) => (m.id === result.member.id ? result.member : m)),
+        }));
         await loadLiveOverview(false);
         if (memberProfile?.member.id === result.member.id) {
           await loadMemberProfile(result.member.id);
@@ -1055,6 +1203,7 @@ export function useDigitalWalletHome(
       membersHasMore: derivedMembers.members.length < derivedMembers.totalCount,
       loadingMoreMembers: false,
       expiryQueue: derivedExpiry,
+      blockedMembers: previewAdapter.data.members.filter((m) => m.status === 'BLOCKED'),
       searchResults: derivedSearch,
       searchLoading: false,
       searchError: previewAdapter.error ?? null,
@@ -1083,6 +1232,7 @@ export function useDigitalWalletHome(
       searchMembers,
       loadExpiryQueue,
       loadMemberProfile,
+      loadMemberHistory,
       clearMemberProfile,
       lookupPhoneMatches,
       registerMember,
@@ -1090,6 +1240,7 @@ export function useDigitalWalletHome(
       updateMemberAvatar,
       topupMember,
       deductMember,
+      manualDebitMember,
       updateMemberProfile,
       updateMemberStatus,
     };
@@ -1101,6 +1252,10 @@ export function useDigitalWalletHome(
     membersHasMore: liveMembersList.members.length < liveMembersList.totalCount,
     loadingMoreMembers,
     expiryQueue: liveExpiryQueue,
+    blockedMembers:
+      liveBlockedMembers.length > 0
+        ? liveBlockedMembers
+        : liveOverview.members.filter((m) => m.status === 'BLOCKED'),
     searchResults: liveSearchResults,
     searchLoading,
     searchError,
@@ -1129,6 +1284,7 @@ export function useDigitalWalletHome(
     searchMembers,
     loadExpiryQueue,
     loadMemberProfile,
+    loadMemberHistory,
     clearMemberProfile,
     lookupPhoneMatches,
     registerMember,
@@ -1136,6 +1292,7 @@ export function useDigitalWalletHome(
     updateMemberAvatar,
     topupMember,
     deductMember,
+    manualDebitMember,
     updateMemberProfile,
     updateMemberStatus,
   };

@@ -1,6 +1,7 @@
 import type {
   DeductWalletMemberInput,
   DigitalWalletHomeOverviewResponse,
+  ManualDebitWalletMemberInput,
   ReactivateWalletMemberInput,
   RegisterWalletMemberInput,
   TopupWalletMemberInput,
@@ -10,6 +11,7 @@ import type {
   WalletDeductMutationResult,
   WalletExpiryQueueResponse,
   WalletMemberFilterStatus,
+  WalletMemberHistoryResponse,
   WalletMemberMutationResult,
   WalletMemberPass,
   WalletMemberProfileResponse,
@@ -22,6 +24,7 @@ import {
   mapRegistrationInputToLiveRpcPayload,
   normalizeLiveWalletTopupResult,
   normalizeWalletExpiryQueueResponse,
+  normalizeWalletMemberHistoryResponse,
   normalizeWalletMemberMutationResult,
   normalizeWalletMemberProfileResponse,
   normalizeWalletMembersListResponse,
@@ -30,29 +33,16 @@ import {
   normalizeWalletTopupMutationResult,
   validateMemberRegistrationDraft,
   validateWalletDeductDraft,
+  validateWalletManualDebitDraft,
   validateWalletMemberEditDraft,
   validateWalletTopupDraft,
 } from '../utils/digitalWalletModel.ts';
+import {
+  onWalletMembersChanged,
+  notifyWalletMembersChanged,
+} from '../utils/walletEvents.ts';
 
-type WalletMembersChangedListener = () => void;
-const walletMembersChangedListeners = new Set<WalletMembersChangedListener>();
-
-export function onWalletMembersChanged(listener: WalletMembersChangedListener): () => void {
-  walletMembersChangedListeners.add(listener);
-  return () => {
-    walletMembersChangedListeners.delete(listener);
-  };
-}
-
-export function notifyWalletMembersChanged(): void {
-  for (const listener of walletMembersChangedListeners) {
-    try {
-      listener();
-    } catch {
-      // Isolate listener errors so sibling consumers always invalidate
-    }
-  }
-}
+export { onWalletMembersChanged, notifyWalletMembersChanged };
 
 export type WalletApiErrorCode =
   | 'NOT_CONFIGURED'
@@ -189,9 +179,44 @@ export interface FetchWalletMembersParams {
   readonly signal?: AbortSignal;
 }
 
+export async function listDigitalWalletMembers(
+  params: FetchWalletMembersParams = {},
+): Promise<WalletMembersListResponse> {
+  if (!isSupabaseConfigured()) {
+    throw new WalletApiError(
+      'NOT_CONFIGURED',
+      'Supabase cloud configuration is missing. Configure VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.',
+    );
+  }
+
+  const query = supabase.rpc('rd_list_wallet_members', {
+    p_search: params.search?.trim() || '',
+    p_status: params.status ?? 'ALL',
+    p_limit: params.limit ?? 24,
+    p_offset: params.offset ?? 0,
+  });
+
+  if (params.signal && typeof (query as unknown as { abortSignal?: unknown }).abortSignal === 'function') {
+    (query as unknown as { abortSignal: (s: AbortSignal) => void }).abortSignal(params.signal);
+  }
+
+  const { data, error } = await query;
+
+  if (error) {
+    throw classifyWalletError(error, 'Could not load registered Digital Wallet members.');
+  }
+
+  return normalizeWalletMembersListResponse(data);
+}
+
 export async function searchDigitalWalletMembers(
   params: FetchWalletMembersParams = {},
 ): Promise<WalletMembersListResponse> {
+  const statusFilter = params.status ?? 'ALL';
+  if (statusFilter !== 'ALL') {
+    return listDigitalWalletMembers(params);
+  }
+
   if (!isSupabaseConfigured()) {
     throw new WalletApiError(
       'NOT_CONFIGURED',
@@ -215,25 +240,61 @@ export async function searchDigitalWalletMembers(
     throw classifyWalletError(error, 'Could not search registered Digital Wallet members.');
   }
 
-  const normalized = normalizeWalletMembersListResponse(data);
-  const statusFilter = params.status ?? 'ALL';
-  if (statusFilter === 'ALL') {
-    return normalized;
-  }
-
-  const filtered = normalized.members.filter((m) =>
-    statusFilter === 'ACTIVE'
-      ? m.status === 'ACTIVE' || m.status === 'EXPIRING_SOON'
-      : m.status === statusFilter,
-  );
-  return {
-    members: filtered,
-    totalCount: filtered.length,
-    counts: normalized.counts,
-  };
+  return normalizeWalletMembersListResponse(data);
 }
 
-export const fetchDigitalWalletMembers = searchDigitalWalletMembers;
+export const fetchDigitalWalletMembers = listDigitalWalletMembers;
+
+export async function fetchDigitalWalletMemberHistory(
+  memberIdOrCode: string,
+  params: {
+    readonly limit?: number;
+    readonly offset?: number;
+    readonly type?: string | null;
+    readonly dateRange?: string | null;
+  } = {},
+): Promise<WalletMemberHistoryResponse> {
+  if (!isSupabaseConfigured()) {
+    throw new WalletApiError(
+      'NOT_CONFIGURED',
+      'Supabase cloud configuration is missing. Configure VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.',
+    );
+  }
+
+  const hasExtraFilters = params.type !== undefined || params.dateRange !== undefined;
+  const baseRpcArgs = {
+    p_member_id: memberIdOrCode.trim(),
+    p_limit: params.limit ?? 50,
+    p_offset: params.offset ?? 0,
+  };
+
+  let { data, error } = await supabase.rpc(
+    'rd_get_wallet_member_history',
+    hasExtraFilters
+      ? {
+          ...baseRpcArgs,
+          p_type: params.type ?? null,
+          p_date_range: params.dateRange ?? null,
+        }
+      : baseRpcArgs,
+  );
+
+  if (
+    error
+    && hasExtraFilters
+    && (error.code === 'PGRST202' || String(error.message || '').toLowerCase().includes('rd_get_wallet_member_history'))
+  ) {
+    const fallback = await supabase.rpc('rd_get_wallet_member_history', baseRpcArgs);
+    data = fallback.data;
+    error = fallback.error;
+  }
+
+  if (error) {
+    throw classifyWalletError(error, 'Could not load member activity history.');
+  }
+
+  return normalizeWalletMemberHistoryResponse(data);
+}
 
 export interface FetchWalletExpiryQueueParams {
   readonly limit?: number;
@@ -432,7 +493,49 @@ export async function deductDigitalWalletMember(
     throw classifyWalletError(error, 'Could not deduct amount from member wallet.');
   }
 
-  return normalizeWalletTopupMutationResult(data);
+  const result = normalizeWalletTopupMutationResult(data);
+  notifyWalletMembersChanged();
+  return result;
+}
+
+/**
+ * Records a standalone counter manual debit via canonical `public.rd_wallet_manual_debit`
+ * (`transaction_type = 'MANUAL_ADJUSTMENT'`, `direction = 'DEBIT'`, `payment_method = 'ADJUSTMENT'`).
+ * Never creates synthetic POS, session, or food bills.
+ */
+export async function manualDebitDigitalWalletMember(
+  input: ManualDebitWalletMemberInput,
+): Promise<WalletDeductMutationResult> {
+  if (!isSupabaseConfigured()) {
+    throw new WalletApiError(
+      'NOT_CONFIGURED',
+      'Supabase cloud configuration is missing. Configure VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.',
+    );
+  }
+
+  const validation = validateWalletManualDebitDraft(input);
+  if (!validation.valid) {
+    throw new WalletApiError('VALIDATION_ERROR', validation.firstError || 'Invalid manual debit details.');
+  }
+
+  const { sanitized } = validation;
+  const idempotencyKey = sanitized.idempotencyKey?.trim() || generateIdempotencyKey('md');
+
+  const { data, error } = await supabase.rpc('rd_wallet_manual_debit', {
+    p_member_id: sanitized.memberId,
+    p_amount_inr: sanitized.amountInr,
+    p_reason: sanitized.reason,
+    p_idempotency_key: idempotencyKey,
+    p_notes: sanitized.notes ?? null,
+  });
+
+  if (error) {
+    throw classifyWalletError(error, 'Could not complete manual wallet deduction.');
+  }
+
+  const result = normalizeWalletTopupMutationResult(data);
+  notifyWalletMembersChanged();
+  return result;
 }
 
 export async function updateDigitalWalletMemberProfile(
@@ -466,7 +569,9 @@ export async function updateDigitalWalletMemberProfile(
     throw classifyWalletError(error, 'Could not update member profile.');
   }
 
-  return normalizeWalletMemberMutationResult(data);
+  const result = normalizeWalletMemberMutationResult(data);
+  notifyWalletMembersChanged();
+  return result;
 }
 
 export async function updateDigitalWalletMemberStatus(
@@ -489,7 +594,9 @@ export async function updateDigitalWalletMemberStatus(
     throw classifyWalletError(error, 'Could not update membership status.');
   }
 
-  return normalizeWalletMemberMutationResult(data);
+  const result = normalizeWalletMemberMutationResult(data);
+  notifyWalletMembersChanged();
+  return result;
 }
 
 export async function updateDigitalWalletMemberAvatar(
@@ -511,7 +618,9 @@ export async function updateDigitalWalletMemberAvatar(
     throw classifyWalletError(error, 'Could not update member avatar.');
   }
 
-  return normalizeWalletMemberMutationResult(data);
+  const result = normalizeWalletMemberMutationResult(data);
+  notifyWalletMembersChanged();
+  return result;
 }
 
 export async function reactivateDigitalWalletMember(
@@ -537,7 +646,9 @@ export async function reactivateDigitalWalletMember(
     throw classifyWalletError(error, 'Could not reactivate membership.');
   }
 
-  return normalizeWalletMemberMutationResult(data);
+  const result = normalizeWalletMemberMutationResult(data);
+  notifyWalletMembersChanged();
+  return result;
 }
 
 export type WalletLinkedRecordType = 'SESSION' | 'BOOKING' | 'POS_BILL';
@@ -579,12 +690,67 @@ export async function linkRecordWalletMember(input: {
   }
 
   const rec = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const linkedMember = rec.member && typeof rec.member === 'object' ? (rec.member as Record<string, unknown>) : {};
+  const resolvedMemberId =
+    typeof rec.memberId === 'string' && rec.memberId
+      ? rec.memberId
+      : typeof linkedMember.id === 'string' && linkedMember.id
+        ? linkedMember.id
+        : memberId;
+  const resolvedMemberCode =
+    typeof rec.memberCode === 'string' && rec.memberCode
+      ? rec.memberCode
+      : typeof linkedMember.memberId === 'string'
+        ? linkedMember.memberId
+        : '';
+  notifyWalletMembersChanged({ memberId: resolvedMemberId, reason: 'RECORD_LINKED' });
   return {
     ok: rec.ok !== false,
     recordType: input.recordType,
     recordId: typeof rec.recordId === 'string' && rec.recordId ? rec.recordId : recordId,
-    memberId: typeof rec.memberId === 'string' && rec.memberId ? rec.memberId : memberId,
-    memberCode: typeof rec.memberCode === 'string' ? rec.memberCode : '',
+    memberId: resolvedMemberId,
+    memberCode: resolvedMemberCode,
+  };
+}
+
+export async function resolveMemberLinkConflict(input: {
+  readonly recordType: WalletLinkedRecordType;
+  readonly recordId: string;
+  readonly targetMemberId: string;
+  readonly reason: string;
+}): Promise<WalletRecordLinkResult> {
+  if (!isSupabaseConfigured()) {
+    throw new WalletApiError(
+      'NOT_CONFIGURED',
+      'Supabase cloud configuration is missing. Configure VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.',
+    );
+  }
+  const recordId = input.recordId.trim();
+  const targetMemberId = input.targetMemberId.trim();
+  const reason = input.reason.trim();
+  if (!recordId || !targetMemberId || reason.length < 3) {
+    throw new WalletApiError('VALIDATION_ERROR', 'Record ID, target member, and resolution reason (min 3 chars) are required.');
+  }
+  const { data, error } = await supabase.rpc('rd_resolve_member_link_conflict', {
+    p_record_type: input.recordType,
+    p_record_id: recordId,
+    p_target_member_id: targetMemberId,
+    p_reason: reason,
+  });
+  if (error) {
+    throw classifyWalletError(error, 'Could not resolve member link conflict.');
+  }
+  const rec = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const member = rec.member && typeof rec.member === 'object' ? (rec.member as Record<string, unknown>) : {};
+  const resolvedId = typeof member.id === 'string' ? member.id : targetMemberId;
+  const resolvedCode = typeof member.memberId === 'string' ? member.memberId : '';
+  notifyWalletMembersChanged({ memberId: resolvedId, reason: 'LINK_CONFLICT_RESOLVED' });
+  return {
+    ok: rec.ok !== false,
+    recordType: input.recordType,
+    recordId: typeof rec.recordId === 'string' && rec.recordId ? rec.recordId : recordId,
+    memberId: resolvedId,
+    memberCode: resolvedCode,
   };
 }
 

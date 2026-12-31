@@ -10,6 +10,9 @@ supabase/.branches/
 # Local operational data and backups
 **/database/data/
 **/database/backups/
+/backups/
+*.dump
+*.sql.gz
 *.db
 *.db-shm
 *.db-wal

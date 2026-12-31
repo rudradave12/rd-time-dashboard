@@ -13,7 +13,7 @@
     "@rd-dashboard/shared": "*",
     "@supabase/supabase-js": "^2.116.0",
     "exceljs": "^4.4.0",
-    "firebase": "^12.19.0",
+    "firebase": "^13.5.1",
     "idb": "^8.0.3",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",

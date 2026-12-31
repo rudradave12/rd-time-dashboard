@@ -25,7 +25,7 @@ export type PosPaymentMode =
 
 export type PosPaymentEntryType = 'INITIAL' | 'CORRECTION_ADJUSTMENT';
 
-export type PosBillPaymentStatus = 'PAID';
+export type PosBillPaymentStatus = 'PAID' | 'PARTIAL' | 'PARTIALLY_PAID' | 'UNPAID';
 
 export interface PosPricingDurationOption {
   readonly id: string;
@@ -147,6 +147,12 @@ export interface PosBillDeletionAudit {
   readonly cashAmountInr: number;
   readonly upiAmountInr: number;
   readonly walletAmountInr?: number;
+  readonly deleteMode?: 'HARD_DELETE' | 'VOID_REVERSAL';
+  readonly refundMethod?: string | null;
+  readonly refundCashInr?: number;
+  readonly refundUpiInr?: number;
+  readonly refundWalletInr?: number;
+  readonly walletReversalTransactionId?: string | null;
   readonly deletionReason: string;
   readonly deletedBy: string;
   readonly deletedAtIso: string;
@@ -257,7 +263,17 @@ export interface PosBill {
   readonly cashAmountInr: number;
   readonly upiAmountInr: number;
   readonly walletAmountInr?: number;
+  readonly amountDueInr?: number;
   readonly totalReceivedInr: number;
+  readonly isVoided?: boolean;
+  readonly voidedAtIso?: string | null;
+  readonly voidedBy?: string | null;
+  readonly voidReason?: string | null;
+  readonly refundMethod?: string | null;
+  readonly refundCashInr?: number;
+  readonly refundUpiInr?: number;
+  readonly refundWalletInr?: number;
+  readonly walletReversalTransactionId?: string | null;
   readonly payments: readonly PosBillPayment[];
   readonly correctionCount: number;
   readonly corrections?: readonly PosBillCorrectionAudit[];
@@ -328,6 +344,9 @@ export interface PosBillDeleteInput {
   readonly expectedVersion?: number;
   readonly acknowledged?: boolean;
   readonly deletionReason?: string;
+  readonly refundMethod?: 'CASH' | 'UPI' | 'CASH_UPI' | 'NONE';
+  readonly refundCashInr?: number;
+  readonly refundUpiInr?: number;
   readonly mutationId?: string;
 }
 
@@ -341,6 +360,11 @@ export interface PosBillDeleteResult {
   readonly deletedBillId: string;
   readonly billNumber: string;
   readonly deleteMode?: 'HARD_DELETE' | 'VOID_REVERSAL';
+  readonly refundMethod?: string;
+  readonly refundCashInr?: number;
+  readonly refundUpiInr?: number;
+  readonly refundWalletInr?: number;
+  readonly walletReversalTransactionId?: string | null;
   readonly deletionAudit: PosBillDeletionAudit;
 }
 
@@ -358,11 +382,13 @@ export interface PosBillHistoryFilter {
   readonly startDate?: string;
   readonly endDate?: string;
   readonly paymentMode?: PosPaymentMode | 'ALL';
-  readonly paymentMethod?: PosPaymentMethod | 'ALL';
+  readonly paymentMethod?: PosPaymentMethod | 'ALL' | 'DUE';
   readonly setupId?: string | 'ALL';
   readonly setupQuery?: string;
   readonly billNumber?: string;
   readonly customerQuery?: string;
+  readonly includeVoided?: boolean;
+  readonly onlyVoided?: boolean;
   readonly page?: number;
   readonly limit?: number;
 }
@@ -375,6 +401,7 @@ export interface PosBillSummary {
   readonly totalCashInr: number;
   readonly totalUpiInr: number;
   readonly totalWalletInr?: number;
+  readonly totalDueInr?: number;
   readonly totalReceivedInr: number;
   readonly fullCashCount: number;
   readonly fullUpiCount: number;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Safety guard: never allow targeting production Supabase project.
 const FORBIDDEN_HOST_FRAGMENTS = ['dlswlqfmxmcbqtdzsfjf', '.supabase.co', 'pooler.supabase.com'];
@@ -99,7 +100,7 @@ function claimSql({
 }
 
 const migrationPath = path.resolve(
-  path.dirname(new URL(import.meta.url).pathname),
+  path.dirname(fileURLToPath(import.meta.url)),
   '../supabase/migrations/20261225153010_grant_authenticated_usage_rd_internal.sql',
 );
 const PROPOSED_MIGRATION_SQL = fs.readFileSync(migrationPath, 'utf8').trim();

@@ -53,6 +53,7 @@ import {
   migratePosPrintJobAfterSync,
   removePosPrintJob,
 } from '../utils/posPrintJobStore.ts';
+import { notifyWalletMembersChanged } from '../utils/walletEvents.ts';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -482,6 +483,7 @@ function normalizePosBill(raw: unknown): PosBill {
   const cashAmountInr = Number(bill.cashAmountInr ?? 0);
   const upiAmountInr = Number(bill.upiAmountInr ?? 0);
   const walletAmountInr = Number(bill.walletAmountInr ?? 0);
+  const amountDueInr = Number(bill.amountDueInr ?? 0);
   const initialSubtotalInr = Number(bill.initialSubtotalInr ?? 0);
   const extensionSubtotalInr = Number(bill.extensionSubtotalInr ?? 0);
   const items = Array.isArray(bill.items) ? bill.items.map(normalizePosBillItem) : [];
@@ -497,6 +499,7 @@ function normalizePosBill(raw: unknown): PosBill {
   const setupSubtotalInr = bill.setupSubtotalInr !== undefined
     ? Number(bill.setupSubtotalInr)
     : initialSubtotalInr + extensionSubtotalInr;
+  const rawStatus = typeof bill.paymentStatus === 'string' ? bill.paymentStatus.trim().toUpperCase() : 'PAID';
 
   return {
     ...bill,
@@ -509,8 +512,21 @@ function normalizePosBill(raw: unknown): PosBill {
     cashAmountInr,
     upiAmountInr,
     walletAmountInr,
+    amountDueInr,
     totalReceivedInr: Number(bill.totalReceivedInr ?? cashAmountInr + upiAmountInr + walletAmountInr),
-    paymentStatus: 'PAID',
+    paymentStatus: (rawStatus === 'PARTIAL' || rawStatus === 'PARTIALLY_PAID' || rawStatus === 'UNPAID' ? rawStatus : 'PAID') as PosBill['paymentStatus'],
+    isVoided: bill.isVoided === true,
+    voidedAtIso: typeof bill.voidedAtIso === 'string' && bill.voidedAtIso ? bill.voidedAtIso : null,
+    voidedBy: typeof bill.voidedBy === 'string' && bill.voidedBy ? bill.voidedBy : null,
+    voidReason: typeof bill.voidReason === 'string' && bill.voidReason ? bill.voidReason : null,
+    refundMethod: typeof bill.refundMethod === 'string' && bill.refundMethod ? bill.refundMethod : null,
+    refundCashInr: Number(bill.refundCashInr ?? 0),
+    refundUpiInr: Number(bill.refundUpiInr ?? 0),
+    refundWalletInr: Number(bill.refundWalletInr ?? 0),
+    walletReversalTransactionId:
+      typeof bill.walletReversalTransactionId === 'string' && bill.walletReversalTransactionId
+        ? bill.walletReversalTransactionId
+        : null,
     correctionCount: Number(bill.correctionCount ?? 0),
     version: Number(bill.version ?? 1),
     items,
@@ -588,6 +604,11 @@ function filterCachedBills(
 
   return bills
     .filter((bill) => {
+      if (filter.onlyVoided) {
+        if (!bill.isVoided) return false;
+      } else if (!filter.includeVoided && bill.isVoided) {
+        return false;
+      }
       if (startDate && bill.businessDate < startDate) return false;
       if (endDate && bill.businessDate > endDate) return false;
       if (paymentMode && bill.paymentMode !== paymentMode) return false;
@@ -1102,6 +1123,7 @@ export function createPosApi(deps: PosApiDeps) {
       await deps.storage.clearFinancialsCache();
       await deps.storage.removePendingOp(mutationId);
       await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+      notifyWalletMembersChanged({ memberId: bill.memberId ?? null, reason: 'POS_BILL_CREATED' });
       return {
         status: 'CONFIRMED',
         bill,
@@ -1168,6 +1190,7 @@ export function createPosApi(deps: PosApiDeps) {
       await deps.storage.clearFinancialsCache();
       await deps.storage.removePendingOp(mutationId);
       await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+      notifyWalletMembersChanged({ memberId: bill.memberId ?? null, reason: 'POS_BILL_CORRECTED' });
       return bill;
     } catch (error) {
       if (error instanceof PosApiError && error.isNetworkError) {
@@ -1311,6 +1334,9 @@ export function createPosApi(deps: PosApiDeps) {
           expectedVersion: input.expectedVersion ?? null,
           acknowledged: true,
           ...(deletionReason ? { deletionReason } : {}),
+          ...(input.refundMethod ? { refundMethod: input.refundMethod } : {}),
+          ...(input.refundCashInr !== undefined ? { refundCashInr: input.refundCashInr } : {}),
+          ...(input.refundUpiInr !== undefined ? { refundUpiInr: input.refundUpiInr } : {}),
         },
         p_mutation_id: mutationId,
         p_client_timestamp: nowIso,
@@ -1329,6 +1355,7 @@ export function createPosApi(deps: PosApiDeps) {
       offlineMutationId: localBill?.offlineMutationId ?? null,
     });
     await deps.storage.setMetadata('lastSyncedAtIso', nowIso);
+    notifyWalletMembersChanged({ memberId: localBill?.memberId ?? null, reason: 'POS_BILL_VOIDED' });
     return rec as unknown as PosBillDeleteResult;
   }
 
@@ -1344,6 +1371,8 @@ export function createPosApi(deps: PosApiDeps) {
       setupQuery: filter.setupQuery ?? '',
       billNumber: filter.billNumber ?? '',
       customerQuery: filter.customerQuery ?? '',
+      includeVoided: filter.includeVoided ?? false,
+      onlyVoided: filter.onlyVoided ?? false,
       page: filter.page ?? 1,
       limit: filter.limit ?? 20,
     };
@@ -1701,6 +1730,7 @@ export function createPosApi(deps: PosApiDeps) {
             confirmedBill.billNumber,
             op.mutationId,
           );
+          notifyWalletMembersChanged({ memberId: confirmedBill.memberId ?? null, reason: 'POS_BILL_CREATED' });
           resolvedCount += 1;
         } catch (error) {
           const isNet = error instanceof PosApiError && error.isNetworkError;

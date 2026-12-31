@@ -3,6 +3,7 @@ import type {
   DigitalWalletHomeOverviewResponse,
   DigitalWalletSubScreen,
   DigitalWalletTab,
+  ManualDebitWalletMemberInput,
   PosBill,
   RegisterWalletMemberInput,
   TopupWalletMemberInput,
@@ -12,6 +13,9 @@ import type {
   WalletExpiryQueueResponse,
   WalletMemberAuditEntry,
   WalletMemberCardTheme,
+  WalletMemberHistoryItem,
+  WalletMemberHistoryRecordType,
+  WalletMemberHistoryResponse,
   WalletMemberMutationResult,
   WalletMemberPass,
   WalletMemberProfileResponse,
@@ -818,8 +822,11 @@ export function validateWalletTopupDraft(
     firstError = 'Split wallet top-up is not supported by the live backend yet. Choose CASH or UPI.';
   } else if (rawMethod === 'UPI' && requireUpiReference && paymentRefTrimmed.length < 4) {
     firstError = 'Enter the UPI transaction reference (at least 4 characters) before confirming.';
-  } else if (paymentRefTrimmed.length > 100) {
-    firstError = 'Payment reference must be 100 characters or fewer.';
+  } else if (
+    paymentRefTrimmed.length > 0 &&
+    (paymentRefTrimmed.length < 4 || paymentRefTrimmed.length > 100)
+  ) {
+    firstError = 'When provided, UPI reference must be between 4 and 100 characters.';
   } else if (rawMethod === 'SPLIT') {
     if (
       !Number.isInteger(cashNum) ||
@@ -938,6 +945,55 @@ export function validateWalletDeductDraft(
         typeof draft.billTotalInr === 'number' && draft.billTotalInr >= amountNum
           ? Math.round(draft.billTotalInr)
           : undefined,
+      idempotencyKey: draft.idempotencyKey,
+      notes: notesTrimmed || null,
+    },
+  };
+}
+
+export const WALLET_MANUAL_DEBIT_REASON_PRESETS = [
+  'Counter Adjustment',
+  'Damage / Loss Fee',
+  'Cash Refund Offset',
+] as const;
+
+export interface WalletManualDebitValidationResult {
+  readonly valid: boolean;
+  readonly firstError: string | null;
+  readonly sanitized: ManualDebitWalletMemberInput;
+}
+
+export function validateWalletManualDebitDraft(
+  draft: Partial<ManualDebitWalletMemberInput> & { readonly currentBalanceInr?: number },
+): WalletManualDebitValidationResult {
+  const memberId = String(draft.memberId || '').trim();
+  const amountNum = Number(draft.amountInr);
+  const cleanReason = String(draft.reason || '').trim().replace(/\s+/g, ' ');
+  const notesTrimmed = String(draft.notes || '').trim();
+
+  let firstError: string | null = null;
+  if (!memberId) {
+    firstError = 'Select a membership card before deducting.';
+  } else if (!Number.isInteger(amountNum) || amountNum < 1 || amountNum > 50_000) {
+    firstError = 'Manual debit amount must be a whole rupee amount between ₹1 and ₹50,000.';
+  } else if (
+    typeof draft.currentBalanceInr === 'number' &&
+    amountNum > Math.max(0, Math.round(draft.currentBalanceInr))
+  ) {
+    firstError = 'Entered amount exceeds available wallet balance. Lower the amount to continue.';
+  } else if (cleanReason.length < 3 || cleanReason.length > 120) {
+    firstError = 'Enter a manual adjustment reason (3 to 120 characters).';
+  } else if (notesTrimmed.length > 200) {
+    firstError = 'Adjustment notes must be 200 characters or fewer.';
+  }
+
+  return {
+    valid: firstError === null,
+    firstError,
+    sanitized: {
+      memberId,
+      amountInr: Number.isInteger(amountNum) && amountNum > 0 ? amountNum : 0,
+      reason: cleanReason,
       idempotencyKey: draft.idempotencyKey,
       notes: notesTrimmed || null,
     },
@@ -1068,7 +1124,7 @@ export function computeMemberTransactionBreakdown(
     } else if (tx.txType === 'TOPUP_UPI') {
       upi += amt;
       upiCount += 1;
-    } else if (tx.txType === 'TOPUP_SPLIT' || tx.txType === 'REFUND_CREDIT' || tx.txType === 'ADJUSTMENT_CREDIT') {
+    } else if (tx.txType === 'TOPUP_SPLIT' || tx.txType === 'REFUND_CREDIT' || tx.txType === 'ADJUSTMENT_CREDIT' || tx.txType === 'ADJUSTMENT_DEBIT') {
       split += amt;
       splitCount += 1;
     } else if (
@@ -1098,7 +1154,7 @@ export function computeMemberTransactionBreakdown(
     categories: [
       { id: 'cash_topup', label: 'Cash Top-Up', amountInr: cash, count: cashCount, percent: pct(cash), colorHex: '#15803d' },
       { id: 'upi_topup', label: 'UPI Top-Up', amountInr: upi, count: upiCount, percent: pct(upi), colorHex: '#8eafd0' },
-      { id: 'split_topup', label: 'Split / Credits', amountInr: split, count: splitCount, percent: pct(split), colorHex: '#75618f' },
+      { id: 'split_topup', label: 'Split / Adjustments', amountInr: split, count: splitCount, percent: pct(split), colorHex: '#75618f' },
       { id: 'gaming', label: 'Gaming Sessions', amountInr: gaming, count: gamingCount, percent: pct(gaming), colorHex: '#f16b36' },
       { id: 'food_pos', label: 'Food & POS Bills', amountInr: foodPos, count: foodPosCount, percent: pct(foodPos), colorHex: '#d99ca6' },
     ],
@@ -2040,7 +2096,77 @@ const AUDIT_ACTIONS = new Set([
   'WALLET_TOPUP',
   'WALLET_DEDUCTION',
   'IDEMPOTENT_REPLAY',
+  'RECORD_LINKED',
+  'LINK_CONFLICT_RESOLVED',
+  'POS_BILL_VOIDED',
+  'SESSION_BILL_VOIDED',
+  'SESSION_DELETED',
+  'BOOKING_CANCELLED',
+  'BILL_DEBIT',
 ]);
+
+export function formatActualPlaySeconds(seconds: number | null | undefined): string {
+  const safe = Math.max(0, Math.round(Number(seconds) || 0));
+  if (safe < 60) return `${safe}s`;
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) {
+    return `${hours}h ${String(mins).padStart(2, '0')}m`;
+  }
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+function normalizeFoodItemEntry(raw: unknown): import('@rd-dashboard/shared').WalletMemberFoodItem | null {
+  const obj = asObject(raw);
+  const foodItemId = String(obj.foodItemId || '').trim();
+  const foodName = String(obj.foodName || '').trim();
+  if (!foodItemId && !foodName) return null;
+  const sourceKindRaw = String(obj.sourceKind || 'POS_BILL').trim().toUpperCase();
+  const validKinds = ['POS_BILL', 'SESSION_BILL', 'PENDING_SESSION', 'PENDING_PRICE_APPROVAL', 'BOOKING_PENDING', 'BOOKING_CANCELLED'];
+  return {
+    sourceKind: (validKinds.includes(sourceKindRaw) ? sourceKindRaw : 'POS_BILL') as import('@rd-dashboard/shared').WalletMemberFoodItem['sourceKind'],
+    sourceId: String(obj.sourceId || ''),
+    sourceLabel: String(obj.sourceLabel || ''),
+    sessionId: typeof obj.sessionId === 'string' && obj.sessionId ? obj.sessionId : null,
+    bookingId: typeof obj.bookingId === 'string' && obj.bookingId ? obj.bookingId : null,
+    businessDate: typeof obj.businessDate === 'string' && obj.businessDate ? obj.businessDate : null,
+    stationName: typeof obj.stationName === 'string' && obj.stationName ? obj.stationName : null,
+    foodItemId: foodItemId || foodName,
+    foodName: foodName || foodItemId,
+    categoryName: String(obj.categoryName || 'Food'),
+    itemType: String(obj.itemType || '').toUpperCase() === 'ADD_ON' ? 'ADD_ON' : 'FOOD',
+    sourceType: String(obj.sourceType || 'RUNNING_SESSION'),
+    bookingQuantity: Math.max(0, Math.round(Number(obj.bookingQuantity) || 0)),
+    sessionQuantity: Math.max(0, Math.round(Number(obj.sessionQuantity) || 0)),
+    quantity: Math.max(0, Math.round(Number(obj.quantity) || 0)),
+    unitPriceInr: Number.isFinite(Number(obj.unitPriceInr)) && obj.unitPriceInr !== null ? Math.round(Number(obj.unitPriceInr)) : null,
+    lineTotalInr: Number.isFinite(Number(obj.lineTotalInr)) && obj.lineTotalInr !== null ? Math.round(Number(obj.lineTotalInr)) : null,
+    isBilled: obj.isBilled === true,
+    isPendingPrice: obj.isPendingPrice === true,
+    timestampIso: typeof obj.timestampIso === 'string' && obj.timestampIso ? obj.timestampIso : new Date(0).toISOString(),
+  };
+}
+
+function normalizeFoodEventEntry(raw: unknown): import('@rd-dashboard/shared').WalletMemberFoodEventItem | null {
+  const obj = asObject(raw);
+  const id = String(obj.id || '').trim();
+  if (!id) return null;
+  const actionRaw = String(obj.actionKind || 'UPDATED').trim().toUpperCase();
+  const validActions = ['CREATED', 'ADDED', 'REPLACED', 'REMOVED', 'UPDATED'];
+  return {
+    id,
+    sessionId: String(obj.sessionId || ''),
+    stationName: typeof obj.stationName === 'string' && obj.stationName ? obj.stationName : null,
+    tokenDisplay: typeof obj.tokenDisplay === 'string' && obj.tokenDisplay ? obj.tokenDisplay : null,
+    saveMode: String(obj.saveMode || 'SET').toUpperCase() === 'ADD' ? 'ADD' : 'SET',
+    actionKind: (validActions.includes(actionRaw) ? actionRaw : 'UPDATED') as import('@rd-dashboard/shared').WalletMemberFoodEventItem['actionKind'],
+    submittedItems: Array.isArray(obj.submittedItems) ? (obj.submittedItems as Readonly<Record<string, unknown>>[]) : [],
+    resultingOrders: Array.isArray(obj.resultingOrders) ? (obj.resultingOrders as Readonly<Record<string, unknown>>[]) : [],
+    actorUid: String(obj.actorUid || ''),
+    createdAtIso: typeof obj.createdAtIso === 'string' && obj.createdAtIso ? obj.createdAtIso : new Date(0).toISOString(),
+  };
+}
 
 export function normalizeWalletMemberProfileResponse(raw: unknown): WalletMemberProfileResponse {
   const root = asObject(raw);
@@ -2113,22 +2239,225 @@ export function normalizeWalletMemberProfileResponse(raw: unknown): WalletMember
     ? root.bills.filter((entry): entry is PosBill => Boolean(entry && typeof entry === 'object'))
     : [];
 
-  const linked = asObject(root.linkedActivity);
+  const rawHistoryList = Array.isArray(root.historyItems)
+    ? root.historyItems
+    : Array.isArray(root.history)
+      ? root.history
+      : [];
+
+  const historyItems: WalletMemberHistoryItem[] = rawHistoryList
+    .map((entry) => normalizeWalletMemberHistoryItem(entry))
+    .filter((item): item is WalletMemberHistoryItem => item !== null);
+
+  const sessionBills = Array.isArray(root.sessionBills)
+    ? root.sessionBills.filter(
+        (entry): entry is import('@rd-dashboard/shared').SessionBill => Boolean(entry && typeof entry === 'object'),
+      )
+    : [];
+
+  const voidedBills = Array.isArray(root.voidedBills)
+    ? root.voidedBills.filter(
+        (entry): entry is import('@rd-dashboard/shared').WalletMemberVoidedBillRecord => Boolean(entry && typeof entry === 'object'),
+      )
+    : [];
+
+  const foodItems = Array.isArray(root.foodItems)
+    ? root.foodItems
+        .map((entry) => normalizeFoodItemEntry(entry))
+        .filter((item): item is import('@rd-dashboard/shared').WalletMemberFoodItem => item !== null)
+    : [];
+
+  const foodOrderEvents = Array.isArray(root.foodOrderEvents)
+    ? root.foodOrderEvents
+        .map((entry) => normalizeFoodEventEntry(entry))
+        .filter((item): item is import('@rd-dashboard/shared').WalletMemberFoodEventItem => item !== null)
+    : [];
+
+  const linked = asObject(root.linkedActivity && typeof root.linkedActivity === 'object' ? root.linkedActivity : root.summary);
   return {
     member,
     transactions,
     audits,
     bills,
+    sessionBills,
+    voidedBills,
+    foodItems,
+    foodOrderEvents,
+    historyItems,
     linkedActivity: {
       posBillsCount: Math.max(0, Math.round(Number(linked.posBillsCount) || 0)),
       sessionsCount: Math.max(0, Math.round(Number(linked.sessionsCount) || 0)),
+      completedSessionsCount: Math.max(0, Math.round(Number(linked.completedSessionsCount) || 0)),
+      activeSessionsCount: Math.max(0, Math.round(Number(linked.activeSessionsCount) || 0)),
       bookingsCount: Math.max(0, Math.round(Number(linked.bookingsCount) || 0)),
+      sessionBillsCount: Math.max(0, Math.round(Number(linked.sessionBillsCount) || 0)),
       gameMinutesTotal: Math.max(0, Math.round(Number(linked.gameMinutesTotal) || 0)),
       todayGameMinutes: Math.max(0, Math.round(Number(linked.todayGameMinutes) || 0)),
+      actualPlaySecondsTotal: Math.max(0, Math.round(Number(linked.actualPlaySecondsTotal) || 0)),
+      todayActualPlaySeconds: Math.max(0, Math.round(Number(linked.todayActualPlaySeconds) || 0)),
+      plannedGameMinutesTotal: Math.max(0, Math.round(Number(linked.plannedGameMinutesTotal) || 0)),
       lastStationLabel:
         typeof linked.lastStationLabel === 'string' ? linked.lastStationLabel : null,
+      sessionGameplayInr: Math.max(0, Math.round(Number(linked.sessionGameplayInr ?? linked.sessionGameplayBilledInr) || 0)),
+      sessionFoodBilledInr: Math.max(0, Math.round(Number(linked.sessionFoodBilledInr) || 0)),
+      sessionBilledRevenueInr: Math.max(0, Math.round(Number(linked.sessionBilledRevenueInr) || 0)),
+      posBilledRevenueInr: Math.max(0, Math.round(Number(linked.posBilledRevenueInr) || 0)),
+      posSetupBilledInr: Math.max(0, Math.round(Number(linked.posSetupBilledInr) || 0)),
+      posFoodBilledInr: Math.max(0, Math.round(Number(linked.posFoodBilledInr) || 0)),
+      totalBilledRevenueInr: Math.max(0, Math.round(Number(linked.totalBilledRevenueInr) || 0)),
+      billedFoodAmountInr: Math.max(0, Math.round(Number(linked.billedFoodAmountInr ?? linked.foodSpentInr) || 0)),
+      pendingFoodAmountInr: Math.max(0, Math.round(Number(linked.pendingFoodAmountInr) || 0)),
+      billedFoodUnitsTotal: Math.max(0, Math.round(Number(linked.billedFoodUnitsTotal) || 0)),
+      pendingFoodUnitsTotal: Math.max(0, Math.round(Number(linked.pendingFoodUnitsTotal) || 0)),
+      pendingFoodOrdersCount: Math.max(0, Math.round(Number(linked.pendingFoodOrdersCount) || 0)),
+      pendingFoodPriceCount: Math.max(0, Math.round(Number(linked.pendingFoodPriceCount) || 0)),
       foodOrdersCount: Math.max(0, Math.round(Number(linked.foodOrdersCount) || 0)),
-      foodSpentInr: Math.max(0, Math.round(Number(linked.foodSpentInr) || 0)),
+      foodSpentInr: Math.max(0, Math.round(Number(linked.foodSpentInr ?? linked.billedFoodAmountInr) || 0)),
+      totalCashPaidInr: Math.max(0, Math.round(Number(linked.totalCashPaidInr) || 0)),
+      totalUpiPaidInr: Math.max(0, Math.round(Number(linked.totalUpiPaidInr) || 0)),
+      totalWalletPaidOnBillsInr: Math.max(0, Math.round(Number(linked.totalWalletPaidOnBillsInr) || 0)),
+      totalDueOnBillsInr: Math.max(0, Math.round(Number(linked.totalDueOnBillsInr) || 0)),
+      totalTopupsInr: Math.max(0, Math.round(Number(linked.totalTopupsInr) || 0)),
+      totalWalletDebitsInr: Math.max(0, Math.round(Number(linked.totalWalletDebitsInr) || 0)),
+      totalWalletReversalsInr: Math.max(0, Math.round(Number(linked.totalWalletReversalsInr) || 0)),
+      netWalletDebitsInr: Math.max(0, Math.round(Number(linked.netWalletDebitsInr) || 0)),
+      voidedPosBillsCount: Math.max(0, Math.round(Number(linked.voidedPosBillsCount) || 0)),
+      voidedPosAmountInr: Math.max(0, Math.round(Number(linked.voidedPosAmountInr) || 0)),
+      voidedSessionBillsCount: Math.max(0, Math.round(Number(linked.voidedSessionBillsCount) || 0)),
+      voidedSessionAmountInr: Math.max(0, Math.round(Number(linked.voidedSessionAmountInr) || 0)),
     },
+  };
+}
+
+export function normalizeWalletMemberHistoryItem(raw: unknown): WalletMemberHistoryItem | null {
+  const item = asObject(raw);
+  const recordId = String(item.recordId || '').trim();
+  if (!recordId) return null;
+  const rawType = String(item.recordType || '').trim().toUpperCase();
+  const recordType: WalletMemberHistoryRecordType =
+    rawType === 'SESSION'
+      ? 'SESSION'
+      : rawType === 'BOOKING'
+        ? 'BOOKING'
+        : rawType === 'VOIDED_POS_BILL'
+          ? 'VOIDED_POS_BILL'
+          : 'POS_BILL';
+
+  return {
+    recordType,
+    recordId,
+    referenceCode: String(item.referenceCode || item.billNumber || item.tokenDisplay || recordId).trim(),
+    billNumber: typeof item.billNumber === 'string' && item.billNumber ? item.billNumber : null,
+    bookingId: typeof item.bookingId === 'string' && item.bookingId ? item.bookingId : null,
+    sessionId: typeof item.sessionId === 'string' && item.sessionId ? item.sessionId : null,
+    sessionBillId:
+      typeof item.sessionBillId === 'string' && item.sessionBillId ? item.sessionBillId : null,
+    businessDate: typeof item.businessDate === 'string' && item.businessDate ? item.businessDate : null,
+    tokenDisplay: typeof item.tokenDisplay === 'string' && item.tokenDisplay ? item.tokenDisplay : null,
+    stationLabel: typeof item.stationLabel === 'string' && item.stationLabel
+      ? item.stationLabel
+      : typeof item.stationName === 'string' && item.stationName
+        ? item.stationName
+        : null,
+    stationName: typeof item.stationName === 'string' && item.stationName ? item.stationName : null,
+    setupTitle: typeof item.setupTitle === 'string' && item.setupTitle
+      ? item.setupTitle
+      : typeof item.setupSummary === 'string' && item.setupSummary
+        ? item.setupSummary
+        : null,
+    customerName: typeof item.customerName === 'string' && item.customerName ? item.customerName : null,
+    customerPhone: typeof item.customerPhone === 'string' && item.customerPhone ? item.customerPhone : null,
+    playerCount: Number.isFinite(Number(item.playerCount)) && item.playerCount !== null ? Math.round(Number(item.playerCount)) : null,
+    activityKind: typeof item.activityKind === 'string' && item.activityKind ? item.activityKind : null,
+    gameplayAmountInr: Math.max(0, Math.round(Number(item.gameplayAmountInr) || 0)),
+    foodSubtotalInr: Math.max(0, Math.round(Number(item.foodSubtotalInr ?? item.foodAmountInr) || 0)),
+    foodAmountInr: Math.max(0, Math.round(Number(item.foodAmountInr ?? item.foodSubtotalInr) || 0)),
+    totalAmountInr: Math.max(0, Math.round(Number(item.totalAmountInr) || 0)),
+    cashAmountInr: Number.isFinite(Number(item.cashAmountInr)) && item.cashAmountInr !== null ? Math.round(Number(item.cashAmountInr)) : null,
+    upiAmountInr: Number.isFinite(Number(item.upiAmountInr)) && item.upiAmountInr !== null ? Math.round(Number(item.upiAmountInr)) : null,
+    walletAmountInr: Number.isFinite(Number(item.walletAmountInr)) && item.walletAmountInr !== null ? Math.round(Number(item.walletAmountInr)) : null,
+    amountDueInr: Number.isFinite(Number(item.amountDueInr)) && item.amountDueInr !== null ? Math.round(Number(item.amountDueInr)) : null,
+    foodItemsCount: Math.max(0, Math.round(Number(item.foodItemsCount) || 0)),
+    plannedDurationMinutes: Number.isFinite(Number(item.plannedDurationMinutes)) && item.plannedDurationMinutes !== null
+      ? Math.max(0, Math.round(Number(item.plannedDurationMinutes)))
+      : null,
+    actualPlayedSeconds: Number.isFinite(Number(item.actualPlayedSeconds)) && item.actualPlayedSeconds !== null
+      ? Math.max(0, Math.round(Number(item.actualPlayedSeconds)))
+      : null,
+    segmentPlayedSeconds: Number.isFinite(Number(item.segmentPlayedSeconds)) && item.segmentPlayedSeconds !== null
+      ? Math.max(0, Math.round(Number(item.segmentPlayedSeconds)))
+      : null,
+    totalPauseSeconds: Number.isFinite(Number(item.totalPauseSeconds)) && item.totalPauseSeconds !== null
+      ? Math.max(0, Math.round(Number(item.totalPauseSeconds)))
+      : null,
+    extensionMinutes: Number.isFinite(Number(item.extensionMinutes)) && item.extensionMinutes !== null
+      ? Math.max(0, Math.round(Number(item.extensionMinutes)))
+      : null,
+    transferCount: Number.isFinite(Number(item.transferCount)) && item.transferCount !== null
+      ? Math.max(0, Math.round(Number(item.transferCount)))
+      : null,
+    originSessionId: typeof item.originSessionId === 'string' && item.originSessionId ? item.originSessionId : null,
+    parentSessionId: typeof item.parentSessionId === 'string' && item.parentSessionId ? item.parentSessionId : null,
+    actualStartTimeIso: typeof item.actualStartTimeIso === 'string' && item.actualStartTimeIso ? item.actualStartTimeIso : null,
+    scheduledStartTimeIso: typeof item.scheduledStartTimeIso === 'string' && item.scheduledStartTimeIso ? item.scheduledStartTimeIso : null,
+    segmentStartTimeIso: typeof item.segmentStartTimeIso === 'string' && item.segmentStartTimeIso ? item.segmentStartTimeIso : null,
+    actualEndTimeIso: typeof item.actualEndTimeIso === 'string' && item.actualEndTimeIso ? item.actualEndTimeIso : null,
+    plannedEndTimeIso: typeof item.plannedEndTimeIso === 'string' && item.plannedEndTimeIso ? item.plannedEndTimeIso : null,
+    paymentMode: typeof item.paymentMode === 'string' && item.paymentMode ? item.paymentMode : null,
+    paymentStatus:
+      typeof item.paymentStatus === 'string' && item.paymentStatus ? item.paymentStatus : null,
+    status: String(item.status || 'UNKNOWN').trim().toUpperCase(),
+    isVoided: item.isVoided === true,
+    voidReason: typeof item.voidReason === 'string' && item.voidReason ? item.voidReason : null,
+    voidedAtIso: typeof item.voidedAtIso === 'string' && item.voidedAtIso ? item.voidedAtIso : null,
+    refundMethod: typeof item.refundMethod === 'string' && item.refundMethod ? item.refundMethod : null,
+    refundCashInr: Math.max(0, Math.round(Number(item.refundCashInr) || 0)),
+    refundUpiInr: Math.max(0, Math.round(Number(item.refundUpiInr) || 0)),
+    refundWalletInr: Math.max(0, Math.round(Number(item.refundWalletInr) || 0)),
+    advanceRefundStatus: typeof item.advanceRefundStatus === 'string' && item.advanceRefundStatus ? item.advanceRefundStatus : null,
+    advancePaidInr: Number.isFinite(Number(item.advancePaidInr)) && item.advancePaidInr !== null ? Math.round(Number(item.advancePaidInr)) : null,
+    foodItems: Array.isArray(item.foodItems)
+      ? item.foodItems
+          .map((f) => normalizeFoodItemEntry(f))
+          .filter((f): f is import('@rd-dashboard/shared').WalletMemberFoodItem => f !== null)
+      : [],
+    foodOrderEvents: Array.isArray(item.foodOrderEvents)
+      ? item.foodOrderEvents
+          .map((e) => normalizeFoodEventEntry(e))
+          .filter((e): e is import('@rd-dashboard/shared').WalletMemberFoodEventItem => e !== null)
+      : [],
+    posBill: item.posBill && typeof item.posBill === 'object' ? (item.posBill as PosBill) : null,
+    sessionBill: item.sessionBill && typeof item.sessionBill === 'object' ? (item.sessionBill as import('@rd-dashboard/shared').SessionBill) : null,
+    pendingFoodBill: item.pendingFoodBill && typeof item.pendingFoodBill === 'object' ? (item.pendingFoodBill as import('@rd-dashboard/shared').SessionPendingFoodBill) : null,
+    occurredAtIso:
+      typeof item.occurredAtIso === 'string' && item.occurredAtIso
+        ? item.occurredAtIso
+        : typeof item.occurredAt === 'string' && item.occurredAt
+          ? item.occurredAt
+          : new Date(0).toISOString(),
+  };
+}
+
+export function normalizeWalletMemberHistoryResponse(raw: unknown): WalletMemberHistoryResponse {
+  const root = asObject(raw);
+  const items: WalletMemberHistoryItem[] = Array.isArray(root.items)
+    ? root.items
+        .map((entry) => normalizeWalletMemberHistoryItem(entry))
+        .filter((item): item is WalletMemberHistoryItem => item !== null)
+    : [];
+  const totalCount = Math.max(items.length, Math.round(Number(root.totalCount) || 0));
+  const limit = Math.max(1, Math.round(Number(root.limit) || 50));
+  const offset = Math.max(0, Math.round(Number(root.offset) || 0));
+
+  return {
+    ok: root.ok !== false,
+    memberId: String(root.memberId || '').trim(),
+    memberCode: String(root.memberCode || '').trim(),
+    totalCount,
+    limit,
+    offset,
+    hasMore:
+      typeof root.hasMore === 'boolean' ? root.hasMore : offset + items.length < totalCount,
+    items,
   };
 }

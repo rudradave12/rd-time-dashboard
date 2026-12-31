@@ -2214,7 +2214,7 @@ body.rd-dw-dark-body {
 .rd-dw-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1300;
+  z-index: 1400;
   background: rgba(10, 9, 13, 0.8);
   backdrop-filter: blur(8px);
   display: flex;
@@ -2225,6 +2225,8 @@ body.rd-dw-dark-body {
 
 .rd-dw-modal-sheet,
 .rd-dw-modal-card {
+  position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 480px;
   max-height: calc(100dvh - 32px);
@@ -2254,12 +2256,15 @@ body.rd-dw-dark-body {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .rd-dw-modal-head h3 {
   margin: 0;
-  font-size: 17px;
-  font-weight: 700;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 800;
+  color: #ffffff;
 }
 
 .rd-dw-modal-head p {
@@ -3408,6 +3413,17 @@ body.rd-dw-dark-body {
   box-sizing: border-box;
 }
 
+.rd-dw-numpad-screen.is-confirm {
+  overflow-y: auto;
+  justify-content: flex-start;
+}
+
+.rd-dw-numpad-confirm-card {
+  margin: auto 0;
+  gap: 16px;
+  flex-shrink: 0;
+}
+
 @media (max-width: 1023px) {
   .rd-dw-numpad-screen {
     position: fixed;
@@ -3424,6 +3440,12 @@ body.rd-dw-dark-body {
     gap: clamp(6px, 1.3dvh, 12px);
     overflow: hidden;
     overscroll-behavior: none;
+  }
+
+  .rd-dw-numpad-screen.is-confirm {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    justify-content: flex-start;
   }
 }
 
@@ -3973,7 +3995,8 @@ body.rd-dw-dark-body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .rd-dw-pocket-pill-btn {
@@ -3990,6 +4013,13 @@ body.rd-dw-dark-body {
   gap: 6px;
   cursor: pointer;
   transition: background-color 0.14s ease;
+}
+
+@media (max-width: 375px) {
+  .rd-dw-pocket-pill-btn {
+    padding: 7px 11px;
+    font-size: 12px;
+  }
 }
 
 .rd-dw-pocket-pill-btn:hover:not(:disabled) {

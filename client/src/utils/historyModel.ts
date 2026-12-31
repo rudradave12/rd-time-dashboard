@@ -194,6 +194,24 @@ export function deriveSessionFinancialSummary(record: HistoryRecord): SessionFin
 
   if (record.sessionBill) {
     const bill = record.sessionBill;
+    if (bill.isVoided) {
+      return {
+        hasFinalizedBill: false,
+        hasPendingFoodBill: false,
+        hasUnbilledFood: false,
+        billNumber: bill.billNumber,
+        baseGamingInr: null,
+        foodChargesInr: null,
+        finalTotalInr: null,
+        settledAmountInr: 0,
+        remainingBalanceInr: null,
+        paymentStatusLabel: 'Voided',
+        paymentTone: 'cancelled',
+        extensionMinutesTotal,
+        extensionCount: extensions.length,
+        pauseMinutesTotal,
+      };
+    }
     const baseGamingInr =
       typeof bill.gameplayAmountInr === 'number'
         ? bill.gameplayAmountInr

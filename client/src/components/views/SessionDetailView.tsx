@@ -21,6 +21,7 @@ import {
   Plus,
   CalendarPlus,
   CheckCircle2,
+  Trash2,
 } from 'lucide-react';
 import {
   BookingRecord,
@@ -33,7 +34,9 @@ import {
   pauseSessionApi,
   resumeSessionApi,
   fetchUpcomingBookings,
+  deleteUnbilledSessionApi,
 } from '../../services/api.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { getSocket } from '../../services/socket.ts';
 import { getSessionTiming } from '../../utils/sessionTiming.ts';
 import {
@@ -101,6 +104,7 @@ export function SessionDetailView({
   const isPreview = previewSession !== undefined || previewSessions !== undefined;
   const live = useLiveSessions({ enableClockTick: !isPreview, disabled: isPreview });
   const now = isPreview ? (previewNow ?? Date.now()) : live.now;
+  const { isAdmin } = useVerifiedAccountRole();
 
   const [upcomingBookings, setUpcomingBookings] = useState<BookingRecord[]>([]);
   const [isActionLoading, setIsActionLoading] = useState(false);
@@ -112,6 +116,9 @@ export function SessionDetailView({
   const [isEndConfirmOpen, setIsEndConfirmOpen] = useState(false);
   const [isEditStartOpen, setIsEditStartOpen] = useState(false);
   const [isTransferOpen, setIsTransferOpen] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deletingSession, setDeletingSession] = useState(false);
   const [completionToast, setCompletionToast] = useState<SessionCompletionToastPayload | null>(null);
   const [navTrailingSlot, setNavTrailingSlot] = useState<HTMLElement | null>(null);
 
@@ -911,6 +918,79 @@ export function SessionDetailView({
                 </div>
               );
             })()}
+
+            {!isPreview && isAdmin && !session.sessionBill && (
+              <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                {!isDeleteConfirmOpen ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary compact"
+                    style={{ color: '#fda4af', borderColor: 'rgba(253,164,175,0.3)' }}
+                    data-testid="session-detail-delete-unbilled-btn"
+                    onClick={() => {
+                      setActionError(null);
+                      setIsDeleteConfirmOpen(true);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    <span>Delete Unbilled Session</span>
+                  </button>
+                ) : (
+                  <div className="rd-sd-delete-confirm" data-testid="session-detail-delete-panel">
+                    <p style={{ fontSize: 12, marginBottom: 8 }}>
+                      Removes this unbilled session across Sessions, History, Food Orders &amp; Member Details. Audit log is kept.
+                    </p>
+                    <input
+                      type="text"
+                      value={deleteReason}
+                      onChange={(e) => setDeleteReason(e.target.value)}
+                      placeholder="Reason for deleting session (min 3 chars)"
+                      className="input"
+                      style={{ width: '100%', marginBottom: 8 }}
+                      data-testid="session-detail-delete-reason"
+                    />
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary compact"
+                        disabled={deletingSession}
+                        onClick={() => {
+                          setIsDeleteConfirmOpen(false);
+                          setDeleteReason('');
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger compact"
+                        disabled={deletingSession || deleteReason.trim().length < 3}
+                        data-testid="session-detail-delete-confirm"
+                        onClick={async () => {
+                          setDeletingSession(true);
+                          setActionError(null);
+                          try {
+                            await deleteUnbilledSessionApi({
+                              sessionId: session.id,
+                              reason: deleteReason.trim(),
+                              expectedVersion: session.version,
+                            });
+                            live.refreshSessions();
+                            onBack();
+                          } catch (err) {
+                            setActionError(err instanceof Error ? err.message : 'Unable to delete unbilled session.');
+                          } finally {
+                            setDeletingSession(false);
+                          }
+                        }}
+                      >
+                        {deletingSession ? 'Deleting…' : 'Confirm Delete'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         </div>
       </div>

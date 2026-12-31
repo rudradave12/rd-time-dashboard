@@ -47,6 +47,7 @@ import {
 } from './offlineStore.ts';
 import { supabase } from './supabase.ts';
 import { linkRecordWalletMember } from './walletApi.ts';
+import { notifyWalletMembersChanged } from '../utils/walletEvents.ts';
 import { isSessionActiveInOperatingDay } from '../utils/sessionTiming.ts';
 import { evaluateMultiSetupTransferOptions } from '../utils/transferEligibility.ts';
 import {
@@ -420,6 +421,14 @@ function mapBooking(raw: JsonRecord, station?: PhysicalStationInfo): BookingReco
       ? 'PAID'
       : 'UNPAID',
     paidAmountInr: nullableNumber(raw.paidAmountInr ?? raw.paid_amount_inr),
+    cancelledAt: nullableString(raw.cancelledAt ?? raw.cancelled_at),
+    cancellationReason: nullableString(raw.cancellationReason ?? raw.cancellation_reason),
+    advanceRefundStatus: (nullableString(raw.advanceRefundStatus ?? raw.advance_refund_status) as BookingRecord['advanceRefundStatus']) ?? null,
+    refundedCashInr: numberValue(raw.refundedCashInr ?? raw.refunded_cash_inr, 0),
+    refundedUpiInr: numberValue(raw.refundedUpiInr ?? raw.refunded_upi_inr, 0),
+    refundedAtIso: nullableString(raw.refundedAtIso ?? raw.refunded_at),
+    refundedBy: nullableString(raw.refundedBy ?? raw.refunded_by),
+    refundReferenceNote: nullableString(raw.refundReferenceNote ?? raw.refund_reference_note),
     createdAt: stringValue(raw.createdAt ?? raw.created_at ?? raw.scheduledStartTime ?? raw.scheduled_start_time),
     updatedAt: stringValue(raw.updatedAt ?? raw.updated_at ?? raw.scheduledStartTime ?? raw.scheduled_start_time),
   };
@@ -761,6 +770,10 @@ async function sendOperation(
   await removeOptimisticRecords(mutationId);
   await persistOperationResult(result);
   dispatchOperationEvents(operation, result);
+  notifyWalletMembersChanged({
+    memberId: result.session?.memberId ?? result.booking?.memberId ?? null,
+    reason: operation === 'cancel_booking' ? 'BOOKING_CANCELLED' : 'SESSION_UPDATED',
+  });
   return result;
 }
 
@@ -2094,10 +2107,75 @@ export async function updateBookingGroupDetailsApi(
   return updated;
 }
 
-export async function cancelBookingApi(bookingId: string): Promise<BookingRecord> {
-  const result = await applyOperation('cancel_booking', { bookingId });
+export async function cancelBookingApi(
+  bookingId: string,
+  options?: {
+    cancellationReason?: string;
+    advanceRefundStatus?: BookingRecord['advanceRefundStatus'];
+    refundedCashInr?: number;
+    refundedUpiInr?: number;
+    refundReferenceNote?: string;
+  },
+): Promise<BookingRecord> {
+  const payload: JsonRecord = { bookingId };
+  if (options?.cancellationReason) payload.cancellationReason = options.cancellationReason;
+  if (options?.advanceRefundStatus) payload.advanceRefundStatus = options.advanceRefundStatus;
+  if (options?.refundedCashInr !== undefined) payload.refundedCashInr = options.refundedCashInr;
+  if (options?.refundedUpiInr !== undefined) payload.refundedUpiInr = options.refundedUpiInr;
+  if (options?.refundReferenceNote) payload.refundReferenceNote = options.refundReferenceNote;
+  const result = await applyOperation('cancel_booking', payload);
   if (!result.booking) throw new CloudOperationError('Booking cancellation was queued but no local copy is available yet.', { queued: true });
   return result.booking;
+}
+
+export async function deleteUnbilledSessionApi(input: {
+  sessionId: string;
+  reason: string;
+  expectedVersion?: number;
+}): Promise<{ ok: boolean; deletedSessionId: string; stationId: string; auditId: string; deletionReason: string }> {
+  if (isBrowserOffline()) {
+    throw new CloudOperationError('Connect to the internet before deleting an unbilled session.');
+  }
+  const sessionId = input.sessionId.trim();
+  const reason = input.reason.trim();
+  if (!sessionId) throw new CloudOperationError('Session ID is required.');
+  if (reason.length < 3) throw new CloudOperationError('Deletion reason must be at least 3 characters.');
+
+  const mutationId = `sesdel_${identifier()}`;
+  const { data, error } = await supabase.rpc('rd_delete_unbilled_session', {
+    p_session_id: sessionId,
+    p_reason: reason,
+    p_expected_version: input.expectedVersion ?? null,
+    p_mutation_id: mutationId,
+  });
+  if (error) {
+    throw new CloudOperationError(error.message || 'Failed to delete unbilled session.');
+  }
+  snapshotRequest = null;
+
+  const [sessions, history] = await Promise.all([
+    readRecords<GameSession & JsonRecord>('sessions'),
+    readRecords<HistoryRecord & JsonRecord>('history'),
+  ]);
+  await Promise.all([
+    cacheRecords('sessions', sessions.filter((s) => s.id !== sessionId) as unknown as JsonRecord[]),
+    cacheRecords('history', history.filter((h) => h.sessionId !== sessionId && h.id !== sessionId) as unknown as JsonRecord[]),
+  ]);
+
+  const raw = asRecord(data);
+  const stationId = stringValue(raw.stationId);
+  dispatchLocalSocketEvent(SOCKET_EVENTS.SESSION_ENDED, { id: sessionId, stationId, deleted: true });
+  if (stationId) {
+    dispatchLocalSocketEvent(SOCKET_EVENTS.STATION_STATUS_CHANGED, { stationId, status: 'available' });
+  }
+  notifyWalletMembersChanged({ reason: 'SESSION_DELETED' });
+  return {
+    ok: raw.ok !== false,
+    deletedSessionId: stringValue(raw.deletedSessionId, sessionId),
+    stationId,
+    auditId: stringValue(raw.auditId),
+    deletionReason: stringValue(raw.deletionReason, reason),
+  };
 }
 
 export async function startScheduledBookingApi(

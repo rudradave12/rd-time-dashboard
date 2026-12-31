@@ -12,8 +12,9 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import type { GameSession, HistoryRecord, SessionBill } from '@rd-dashboard/shared';
-import { fetchHistoryDetail } from '../../services/api.ts';
-import { manualPrintSessionBill } from '../../services/sessionBillingApi.ts';
+import { deleteUnbilledSessionApi, fetchHistoryDetail } from '../../services/api.ts';
+import { manualPrintSessionBill, voidSessionBill } from '../../services/sessionBillingApi.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { historyRecordToBillingSession } from '../../utils/sessionBilling.ts';
 import type { FullAppRoute } from '../../utils/navigationModel.ts';
 import {
@@ -66,6 +67,13 @@ export function HistorySessionDetailView({
     bill: SessionBill;
     errorMessage?: string | null;
   } | null>(null);
+  const { isAdmin } = useVerifiedAccountRole();
+  const [voidPromptOpen, setVoidPromptOpen] = useState(false);
+  const [voidReason, setVoidReason] = useState('');
+  const [voidingBill, setVoidingBill] = useState(false);
+  const [deleteSessionOpen, setDeleteSessionOpen] = useState(false);
+  const [deleteSessionReason, setDeleteSessionReason] = useState('');
+  const [deletingSession, setDeletingSession] = useState(false);
 
   const loadRecord = useCallback(async () => {
     if (isPreview) {
@@ -245,6 +253,141 @@ export function HistorySessionDetailView({
                 <Printer size={14} />
                 <span>{printing ? 'Printing…' : isReprint ? 'Reprint Bill' : 'Print Bill'}</span>
               </button>
+              {isAdmin && !isPreview && !bill.isVoided && (
+                <button
+                  type="button"
+                  className="rd-hist-secondary-btn"
+                  data-testid="hist-void-session-bill-btn"
+                  onClick={() => {
+                    setPrintFeedback(null);
+                    setVoidPromptOpen((prev) => !prev);
+                  }}
+                >
+                  Void Session Bill
+                </button>
+              )}
+              {bill.isVoided && (
+                <span className="rd-hist-status-text is-voided" data-testid="hist-session-bill-voided-badge">
+                  VOIDED{bill.voidReason ? ` (${bill.voidReason})` : ''}
+                </span>
+              )}
+            </div>
+          )}
+          {voidPromptOpen && bill && !bill.isVoided && isAdmin && !isPreview && (
+            <div className="rd-hist-card" style={{ marginTop: 10 }} data-testid="hist-void-session-bill-panel">
+              <p style={{ fontSize: 12, marginBottom: 8 }}>
+                Voiding <strong>{bill.billNumber}</strong> preserves the bill audit log and removes it from active revenue.
+              </p>
+              <input
+                type="text"
+                className="input"
+                placeholder="Reason to void session bill (min 3 chars)"
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                data-testid="hist-void-session-bill-reason"
+                style={{ width: '100%', marginBottom: 8 }}
+              />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="rd-hist-secondary-btn"
+                  disabled={voidingBill}
+                  onClick={() => {
+                    setVoidPromptOpen(false);
+                    setVoidReason('');
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="rd-hist-primary-btn"
+                  disabled={voidingBill || voidReason.trim().length < 3}
+                  data-testid="hist-void-session-bill-confirm"
+                  onClick={async () => {
+                    setVoidingBill(true);
+                    setError(null);
+                    try {
+                      await voidSessionBill({
+                        billId: bill.id,
+                        reason: voidReason.trim(),
+                      });
+                      setVoidPromptOpen(false);
+                      setVoidReason('');
+                      await loadRecord();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Unable to void session bill.');
+                    } finally {
+                      setVoidingBill(false);
+                    }
+                  }}
+                >
+                  {voidingBill ? 'Voiding…' : `Confirm Void ${bill.billNumber}`}
+                </button>
+              </div>
+            </div>
+          )}
+          {!bill && record.sessionId && isAdmin && !isPreview && (
+            <div className="rd-hist-hero-actions" style={{ marginTop: 8 }}>
+              {!deleteSessionOpen ? (
+                <button
+                  type="button"
+                  className="rd-hist-secondary-btn"
+                  data-testid="hist-delete-unbilled-session-btn"
+                  onClick={() => setDeleteSessionOpen(true)}
+                >
+                  Delete Unbilled Session
+                </button>
+              ) : (
+                <div className="rd-hist-card" style={{ width: '100%' }} data-testid="hist-delete-unbilled-panel">
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="Reason for deleting unbilled session (min 3 chars)"
+                    value={deleteSessionReason}
+                    onChange={(e) => setDeleteSessionReason(e.target.value)}
+                    data-testid="hist-delete-unbilled-reason"
+                    style={{ width: '100%', marginBottom: 8 }}
+                  />
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="rd-hist-secondary-btn"
+                      disabled={deletingSession}
+                      onClick={() => {
+                        setDeleteSessionOpen(false);
+                        setDeleteSessionReason('');
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="rd-hist-primary-btn"
+                      disabled={deletingSession || deleteSessionReason.trim().length < 3}
+                      data-testid="hist-delete-unbilled-confirm"
+                      onClick={async () => {
+                        if (!record.sessionId) return;
+                        setDeletingSession(true);
+                        setError(null);
+                        try {
+                          await deleteUnbilledSessionApi({
+                            sessionId: record.sessionId,
+                            reason: deleteSessionReason.trim(),
+                          });
+                          onNavigate('history');
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Unable to delete unbilled session.');
+                        } finally {
+                          setDeletingSession(false);
+                        }
+                      }}
+                    >
+                      {deletingSession ? 'Deleting…' : 'Confirm Delete Session'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {!bill && record.status === 'COMPLETED' && (fin.hasPendingFoodBill || fin.hasUnbilledFood) && !isPreview && (

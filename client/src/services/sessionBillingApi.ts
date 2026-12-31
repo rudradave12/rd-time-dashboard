@@ -25,6 +25,8 @@ import type {
   SessionFoodOrder,
   SessionPendingFoodBill,
   SessionPendingFoodBillStatus,
+  VoidSessionBillInput,
+  VoidSessionBillResult,
 } from '@rd-dashboard/shared';
 import { SOCKET_EVENTS } from '@rd-dashboard/shared';
 import {
@@ -44,6 +46,7 @@ import {
   type PrinterTicketLine,
 } from './printerService.ts';
 import { hydrateFoodItemWithMedia } from './foodMediaStore.ts';
+import { notifyWalletMembersChanged } from '../utils/walletEvents.ts';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -534,6 +537,17 @@ export function normalizeSessionBill(raw: JsonRecord | null | undefined): Sessio
     printAttempts: Math.max(0, intNum(raw.printAttempts ?? raw.print_attempts, 0)),
     printedAtIso: nullableStr(raw.printedAtIso ?? raw.printed_at),
     lastPrintError: nullableStr(raw.lastPrintError ?? raw.last_print_error),
+    walletMemberId: nullableStr(raw.walletMemberId ?? raw.wallet_member_uuid),
+    walletMemberCode: nullableStr(raw.walletMemberCode ?? raw.wallet_member_code),
+    walletMemberName: nullableStr(raw.walletMemberName ?? raw.wallet_member_name),
+    isVoided: boolVal(raw.isVoided ?? raw.is_voided, false),
+    voidedAtIso: nullableStr(raw.voidedAtIso ?? raw.voided_at),
+    voidedBy: nullableStr(raw.voidedBy ?? raw.voided_by),
+    voidReason: nullableStr(raw.voidReason ?? raw.void_reason),
+    refundMethod: nullableStr(raw.refundMethod ?? raw.refund_method),
+    refundCashInr: Math.max(0, intNum(raw.refundCashInr ?? raw.refund_cash_inr, 0)),
+    refundUpiInr: Math.max(0, intNum(raw.refundUpiInr ?? raw.refund_upi_inr, 0)),
+    refundWalletInr: Math.max(0, intNum(raw.refundWalletInr ?? raw.refund_wallet_inr, 0)),
     createdBy: str(raw.createdBy ?? raw.created_by),
     createdAtIso: str(raw.createdAtIso ?? raw.created_at),
     items: asRecords(raw.items).map(normalizeSessionBillLineItem),
@@ -662,6 +676,7 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
     if (session) {
       emit(SOCKET_EVENTS.SESSION_UPDATED, session);
     }
+    notifyWalletMembersChanged({ memberId: session?.memberId ?? null, reason: 'SESSION_FOOD_UPDATED' });
 
     return {
       sessionId: str(raw.sessionId, input.sessionId.trim()),
@@ -785,6 +800,7 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
       stationId: session.stationId,
       status: 'available',
     });
+    notifyWalletMembersChanged({ memberId: bill.walletMemberId ?? session.memberId ?? null, reason: 'SESSION_BILL_FINALIZED' });
 
     return {
       ok: true,
@@ -838,6 +854,7 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
       stationId: session.stationId,
       status: 'available',
     });
+    notifyWalletMembersChanged({ memberId: session.memberId ?? null, reason: 'SESSION_UPDATED' });
 
     return {
       ok: true,
@@ -1076,6 +1093,51 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
         .filter((item): item is SessionPendingFoodBill => Boolean(item)),
     );
 
+  const voidSessionBill = async (
+    input: VoidSessionBillInput,
+  ): Promise<VoidSessionBillResult> => {
+    if (!input.billId?.trim()) {
+      throw new SessionBillingApiError('Session bill ID is required.');
+    }
+    const reason = input.reason?.trim() || '';
+    if (reason.length < 3) {
+      throw new SessionBillingApiError('Void reason must be at least 3 characters.');
+    }
+
+    await requireStaffOnline('Voiding a session bill requires an active internet connection.');
+
+    const mutationId = input.mutationId?.trim() || `sbvoid_${createUuid()}`;
+    const res = await deps.invokeRpc<JsonRecord>('rd_void_session_bill', {
+      p_bill_id: input.billId.trim(),
+      p_reason: reason,
+      p_refund_method: input.refundMethod ?? 'NONE',
+      p_refund_cash_inr: Math.max(0, Math.round(input.refundCashInr ?? 0)),
+      p_refund_upi_inr: Math.max(0, Math.round(input.refundUpiInr ?? 0)),
+      p_mutation_id: mutationId,
+    });
+    if (res.error) {
+      throw new SessionBillingApiError(res.error.message, res.error.code);
+    }
+    const raw = asRecord(res.data);
+    const bill = normalizeSessionBill(asRecord(raw.bill));
+    const sessionId = str(raw.sessionId);
+    if (sessionId) {
+      emit(SOCKET_EVENTS.HISTORY_RECORD_ADDED, {
+        id: sessionId,
+        sessionId,
+        sessionBill: bill,
+      });
+    }
+    notifyWalletMembersChanged({ memberId: bill?.walletMemberId ?? null, reason: 'SESSION_BILL_VOIDED' });
+    return {
+      ok: raw.ok !== false,
+      billId: str(raw.billId, input.billId.trim()),
+      billNumber: str(raw.billNumber, bill?.billNumber ?? ''),
+      sessionId,
+      bill,
+    };
+  };
+
   return {
     fetchSessionFoodMenu,
     fetchSessionConsolidatedFood,
@@ -1083,6 +1145,7 @@ export function createSessionBillingApi(deps: SessionBillingDependencies) {
     saveSessionBillingDraft,
     finalizeSessionBill,
     closeSessionPendingFoodPricing,
+    voidSessionBill,
     attemptAutoPrintSessionBill,
     manualPrintSessionBill,
     recordPrintResult,
@@ -1143,6 +1206,8 @@ export const finalizeSessionBill = (input: FinalizeSessionBillInput) =>
   defaultSessionBillingApi.finalizeSessionBill(input);
 export const closeSessionPendingFoodPricing = (input: CloseSessionPendingFoodPricingInput) =>
   defaultSessionBillingApi.closeSessionPendingFoodPricing(input);
+export const voidSessionBill = (input: VoidSessionBillInput) =>
+  defaultSessionBillingApi.voidSessionBill(input);
 export const attemptAutoPrintSessionBill = (
   bill: SessionBill,
   options?: { theme?: SessionReceiptThemeId },

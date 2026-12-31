@@ -1,0 +1,37 @@
+import {
+  jsonResponse,
+  type PagesHandler,
+  probeCapabilitiesEdge,
+} from '../_lib/edgeSession';
+
+export const onRequestGet: PagesHandler = async (context) => {
+  const probe = await probeCapabilitiesEdge(context.env);
+  const warnings: string[] = [];
+
+  if (!probe.supabaseBackendConfigured) {
+    warnings.push('SUPABASE_URL or SUPABASE_SECRET_KEY is not configured in Cloudflare Pages.');
+  } else if (!probe.deviceSessionsPersistentReady) {
+    warnings.push(probe.deviceSessionDetail);
+  }
+  if (!probe.revocationConfigured) {
+    warnings.push('Firebase Admin token revocation credentials are not configured on Cloudflare Pages.');
+  }
+
+  const ready = probe.productionReady && probe.revocationConfigured;
+  return jsonResponse(
+    {
+      ready,
+      deviceSessionsPersistent: probe.deviceSessionsPersistent,
+      deviceSessionsPersistentReady: probe.deviceSessionsPersistentReady,
+      deviceSessionsUnavailable: !probe.deviceSessionsPersistent,
+      firebaseAdminRevocationConfigured: probe.revocationConfigured,
+      walletSplitSupported: probe.walletSplitSupported,
+      firebaseAuthEnabled: true,
+      warnings,
+    },
+    ready ? 200 : 503,
+  );
+};
+
+export const onRequest: PagesHandler = async () =>
+  jsonResponse({ code: 'METHOD_NOT_ALLOWED', error: 'Method not allowed.' }, 405);

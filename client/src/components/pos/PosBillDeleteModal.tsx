@@ -272,7 +272,9 @@ export function PosBillDeleteModal({
             >
               <Trash2 size={15} />
               <span>
-                {isDeleting ? 'Deleting...' : `Delete ${bill.billNumber} Permanently`}
+                {isDeleting
+                  ? (isSettledBill ? 'Voiding...' : 'Deleting...')
+                  : (isSettledBill ? `Void & Reverse ${bill.billNumber}` : `Delete ${bill.billNumber} Permanently`)}
               </span>
             </button>
           </div>

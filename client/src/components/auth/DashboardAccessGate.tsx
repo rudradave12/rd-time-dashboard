@@ -28,6 +28,7 @@ import {
   takeoverDeviceSession,
   verifyDeviceSessionHeartbeat,
 } from '../../services/deviceSessionApi.ts';
+import { fetchBackendCapabilities } from '../../services/capabilitiesService.ts';
 import {
   DeviceTakeoverConfirm,
   type DeviceTakeoverConflict,
@@ -233,6 +234,14 @@ function hasAuthenticatedFirebaseClaim(claims: Record<string, unknown>): boolean
   return claims.role === 'authenticated';
 }
 
+async function shouldFailClosedOnUnavailableDeviceSession(): Promise<boolean> {
+  if (String(import.meta.env.VITE_REQUIRE_PERSISTENT_DEVICE_SESSIONS || '').trim().toLowerCase() === 'true') {
+    return true;
+  }
+  const caps = await fetchBackendCapabilities({ forceRefresh: false }).catch(() => null);
+  return Boolean(caps?.deviceSessionsPersistent);
+}
+
 function signInErrorMessage(reason: unknown): string {
   return classifyFirebaseSignInError(reason);
 }
@@ -416,6 +425,18 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
               return;
             }
 
+            if (check.status === 'UNAVAILABLE' && (await shouldFailClosedOnUnavailableDeviceSession())) {
+              lastVerifiedTokenRef.current = null;
+              resetSocket();
+              clearDeviceSessionState();
+              await signOutFromFirebase().catch(() => undefined);
+              setVerifiedRole(null);
+              setAuthState('unauthenticated');
+              setAuthStep('login');
+              setAuthError('Single-active-device session verification is temporarily unavailable. Please try again.');
+              return;
+            }
+
             if (check.status === 'CONFLICT') {
               lastVerifiedTokenRef.current = null;
               resetSocket();
@@ -428,7 +449,12 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
               setAuthState('unauthenticated');
               return;
             }
-            lastVerifiedTokenRef.current = tokenKey;
+            if ((check.status === 'CLAIMED' || check.status === 'ACTIVE_SAME_DEVICE') && check.refreshIdToken) {
+              const refreshedToken = await getFirebaseIdToken(true).catch(() => null);
+              lastVerifiedTokenRef.current = refreshedToken ? `${user.uid}:${refreshedToken}` : tokenKey;
+            } else {
+              lastVerifiedTokenRef.current = tokenKey;
+            }
           }
 
           setTakeoverConflict(null);
@@ -621,6 +647,14 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
         setVerifiedRole(null);
         throw new Error(sessionCheck.reason || 'This account is not approved for dashboard access.');
       }
+      if (sessionCheck.status === 'UNAVAILABLE' && (await shouldFailClosedOnUnavailableDeviceSession())) {
+        lastVerifiedTokenRef.current = null;
+        resetSocket();
+        clearDeviceSessionState();
+        await signOutFromFirebase().catch(() => undefined);
+        setVerifiedRole(null);
+        throw new Error('Single-active-device session verification is temporarily unavailable. Please try again.');
+      }
       if (sessionCheck.status === 'CONFLICT') {
         lastVerifiedTokenRef.current = null;
         resetSocket();
@@ -634,7 +668,12 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
         setAuthState('unauthenticated');
         return;
       }
-      lastVerifiedTokenRef.current = `${user.uid}:${tokenResult.token}`;
+      if ((sessionCheck.status === 'CLAIMED' || sessionCheck.status === 'ACTIVE_SAME_DEVICE') && sessionCheck.refreshIdToken) {
+        const refreshedToken = await getFirebaseIdToken(true).catch(() => null);
+        lastVerifiedTokenRef.current = refreshedToken ? `${user.uid}:${refreshedToken}` : `${user.uid}:${tokenResult.token}`;
+      } else {
+        lastVerifiedTokenRef.current = `${user.uid}:${tokenResult.token}`;
+      }
 
       // Auth successful — redirect to originally intended path (or /dashboard)
       const destination = consumeIntendedPath();

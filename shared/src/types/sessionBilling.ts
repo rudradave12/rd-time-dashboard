@@ -219,10 +219,38 @@ export interface SessionBill {
   readonly printAttempts: number;
   readonly printedAtIso: string | null;
   readonly lastPrintError: string | null;
+  readonly walletMemberId?: string | null;
+  readonly walletMemberCode?: string | null;
+  readonly walletMemberName?: string | null;
+  readonly isVoided?: boolean;
+  readonly voidedAtIso?: string | null;
+  readonly voidedBy?: string | null;
+  readonly voidReason?: string | null;
+  readonly refundMethod?: string | null;
+  readonly refundCashInr?: number;
+  readonly refundUpiInr?: number;
+  readonly refundWalletInr?: number;
   readonly createdBy: string;
   readonly createdAtIso: string;
   readonly items: readonly SessionBillLineItem[];
   readonly printJobs?: readonly SessionBillPrintJob[];
+}
+
+export interface VoidSessionBillInput {
+  readonly billId: string;
+  readonly reason: string;
+  readonly refundMethod?: 'NONE' | 'CASH' | 'UPI' | 'CASH_UPI' | 'WALLET_REVERSAL';
+  readonly refundCashInr?: number;
+  readonly refundUpiInr?: number;
+  readonly mutationId?: string;
+}
+
+export interface VoidSessionBillResult {
+  readonly ok: boolean;
+  readonly billId: string;
+  readonly billNumber: string;
+  readonly sessionId: string;
+  readonly bill: SessionBill | null;
 }
 
 export interface FinalizeSessionBillInput {

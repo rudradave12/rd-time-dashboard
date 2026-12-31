@@ -139,7 +139,14 @@ export interface WalletMemberAuditEntry {
     | 'BALANCE_EXPIRED_LOCKED'
     | 'WALLET_TOPUP'
     | 'WALLET_DEDUCTION'
-    | 'IDEMPOTENT_REPLAY';
+    | 'IDEMPOTENT_REPLAY'
+    | 'RECORD_LINKED'
+    | 'LINK_CONFLICT_RESOLVED'
+    | 'POS_BILL_VOIDED'
+    | 'SESSION_BILL_VOIDED'
+    | 'SESSION_DELETED'
+    | 'BOOKING_CANCELLED'
+    | 'BILL_DEBIT';
   readonly validityMonths?: number | null;
   readonly previousStatus?: WalletStoredStatus | null;
   readonly newStatus?: WalletStoredStatus | null;
@@ -149,15 +156,175 @@ export interface WalletMemberAuditEntry {
   readonly createdAtIso: string;
 }
 
+export type WalletMemberHistoryRecordType = 'POS_BILL' | 'VOIDED_POS_BILL' | 'SESSION' | 'BOOKING';
+
+export interface WalletMemberFoodItem {
+  readonly sourceKind: 'POS_BILL' | 'SESSION_BILL' | 'PENDING_SESSION' | 'PENDING_PRICE_APPROVAL' | 'BOOKING_PENDING' | 'BOOKING_CANCELLED';
+  readonly sourceId: string;
+  readonly sourceLabel: string;
+  readonly sessionId?: string | null;
+  readonly bookingId?: string | null;
+  readonly businessDate?: string | null;
+  readonly stationName?: string | null;
+  readonly foodItemId: string;
+  readonly foodName: string;
+  readonly categoryName: string;
+  readonly itemType: 'FOOD' | 'ADD_ON';
+  readonly sourceType: string;
+  readonly bookingQuantity: number;
+  readonly sessionQuantity: number;
+  readonly quantity: number;
+  readonly unitPriceInr: number | null;
+  readonly lineTotalInr: number | null;
+  readonly isBilled: boolean;
+  readonly isPendingPrice: boolean;
+  readonly timestampIso: string;
+}
+
+export interface WalletMemberFoodEventItem {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly stationName?: string | null;
+  readonly tokenDisplay?: string | null;
+  readonly saveMode: 'SET' | 'ADD';
+  readonly actionKind: 'CREATED' | 'ADDED' | 'REPLACED' | 'REMOVED' | 'UPDATED';
+  readonly submittedItems: readonly Readonly<Record<string, unknown>>[];
+  readonly resultingOrders: readonly Readonly<Record<string, unknown>>[];
+  readonly actorUid: string;
+  readonly createdAtIso: string;
+}
+
+export interface WalletMemberHistoryItem {
+  readonly recordType: WalletMemberHistoryRecordType;
+  readonly recordId: string;
+  readonly referenceCode: string;
+  readonly billNumber?: string | null;
+  readonly bookingId?: string | null;
+  readonly sessionId?: string | null;
+  readonly sessionBillId?: string | null;
+  readonly businessDate?: string | null;
+  readonly tokenDisplay?: string | null;
+  readonly stationLabel?: string | null;
+  readonly stationName?: string | null;
+  readonly setupTitle?: string | null;
+  readonly customerName?: string | null;
+  readonly customerPhone?: string | null;
+  readonly playerCount?: number | null;
+  readonly activityKind?: string | null;
+  readonly gameplayAmountInr: number;
+  readonly foodSubtotalInr: number;
+  readonly foodAmountInr?: number;
+  readonly totalAmountInr: number;
+  readonly cashAmountInr?: number | null;
+  readonly upiAmountInr?: number | null;
+  readonly walletAmountInr?: number | null;
+  readonly amountDueInr?: number | null;
+  readonly foodItemsCount: number;
+  readonly plannedDurationMinutes?: number | null;
+  readonly actualPlayedSeconds?: number | null;
+  readonly segmentPlayedSeconds?: number | null;
+  readonly totalPauseSeconds?: number | null;
+  readonly extensionMinutes?: number | null;
+  readonly transferCount?: number | null;
+  readonly originSessionId?: string | null;
+  readonly parentSessionId?: string | null;
+  readonly actualStartTimeIso?: string | null;
+  readonly scheduledStartTimeIso?: string | null;
+  readonly segmentStartTimeIso?: string | null;
+  readonly actualEndTimeIso?: string | null;
+  readonly plannedEndTimeIso?: string | null;
+  readonly paymentMode?: string | null;
+  readonly paymentStatus?: string | null;
+  readonly status: string;
+  readonly isVoided?: boolean;
+  readonly voidReason?: string | null;
+  readonly voidedAtIso?: string | null;
+  readonly refundMethod?: string | null;
+  readonly refundCashInr?: number;
+  readonly refundUpiInr?: number;
+  readonly refundWalletInr?: number;
+  readonly advanceRefundStatus?: string | null;
+  readonly advancePaidInr?: number | null;
+  readonly foodItems?: readonly WalletMemberFoodItem[];
+  readonly foodOrderEvents?: readonly WalletMemberFoodEventItem[];
+  readonly posBill?: PosBill | null;
+  readonly sessionBill?: import('./sessionBilling.js').SessionBill | null;
+  readonly pendingFoodBill?: import('./sessionBilling.js').SessionPendingFoodBill | null;
+  readonly occurredAtIso: string;
+}
+
+export interface WalletMemberHistoryResponse {
+  readonly ok: boolean;
+  readonly memberId: string;
+  readonly memberCode: string;
+  readonly totalCount: number;
+  readonly limit: number;
+  readonly offset: number;
+  readonly hasMore: boolean;
+  readonly items: readonly WalletMemberHistoryItem[];
+}
+
 export interface WalletMemberLinkedActivity {
   readonly posBillsCount: number;
   readonly sessionsCount: number;
+  readonly completedSessionsCount?: number;
+  readonly activeSessionsCount?: number;
   readonly bookingsCount: number;
+  readonly sessionBillsCount?: number;
   readonly gameMinutesTotal?: number;
   readonly todayGameMinutes?: number;
+  readonly actualPlaySecondsTotal?: number;
+  readonly todayActualPlaySeconds?: number;
+  readonly plannedGameMinutesTotal?: number;
   readonly lastStationLabel?: string | null;
+  readonly sessionGameplayInr?: number;
+  readonly sessionFoodBilledInr?: number;
+  readonly sessionBilledRevenueInr?: number;
+  readonly posBilledRevenueInr?: number;
+  readonly posSetupBilledInr?: number;
+  readonly posFoodBilledInr?: number;
+  readonly totalBilledRevenueInr?: number;
+  readonly billedFoodAmountInr?: number;
+  readonly pendingFoodAmountInr?: number;
+  readonly billedFoodUnitsTotal?: number;
+  readonly pendingFoodUnitsTotal?: number;
+  readonly pendingFoodOrdersCount?: number;
+  readonly pendingFoodPriceCount?: number;
   readonly foodOrdersCount?: number;
   readonly foodSpentInr?: number;
+  readonly totalCashPaidInr?: number;
+  readonly totalUpiPaidInr?: number;
+  readonly totalWalletPaidOnBillsInr?: number;
+  readonly totalDueOnBillsInr?: number;
+  readonly totalTopupsInr?: number;
+  readonly totalWalletDebitsInr?: number;
+  readonly totalWalletReversalsInr?: number;
+  readonly netWalletDebitsInr?: number;
+  readonly voidedPosBillsCount?: number;
+  readonly voidedPosAmountInr?: number;
+  readonly voidedSessionBillsCount?: number;
+  readonly voidedSessionAmountInr?: number;
+}
+
+export interface WalletMemberVoidedBillRecord {
+  readonly billKind: 'POS_BILL' | 'SESSION_BILL';
+  readonly id: string;
+  readonly billNumber: string;
+  readonly businessDate: string;
+  readonly customerName?: string;
+  readonly customerNameSnapshot?: string;
+  readonly totalAmountInr?: number;
+  readonly finalTotalInr?: number;
+  readonly cashAmountInr?: number;
+  readonly upiAmountInr?: number;
+  readonly walletAmountInr?: number;
+  readonly voidedAtIso?: string | null;
+  readonly voidedBy?: string | null;
+  readonly voidReason?: string | null;
+  readonly refundMethod?: string | null;
+  readonly refundCashInr?: number;
+  readonly refundUpiInr?: number;
+  readonly refundWalletInr?: number;
 }
 
 export interface WalletMemberProfileResponse {
@@ -165,6 +332,11 @@ export interface WalletMemberProfileResponse {
   readonly transactions: readonly WalletTransactionRecord[];
   readonly audits: readonly WalletMemberAuditEntry[];
   readonly bills?: readonly PosBill[];
+  readonly sessionBills?: readonly import('./sessionBilling.js').SessionBill[];
+  readonly voidedBills?: readonly WalletMemberVoidedBillRecord[];
+  readonly foodItems?: readonly WalletMemberFoodItem[];
+  readonly foodOrderEvents?: readonly WalletMemberFoodEventItem[];
+  readonly historyItems?: readonly WalletMemberHistoryItem[];
   readonly linkedActivity: WalletMemberLinkedActivity;
 }
 
@@ -276,6 +448,14 @@ export interface DeductWalletMemberInput {
   readonly amountInr: number;
   readonly reason: WalletDeductReason;
   readonly billTotalInr?: number;
+  readonly idempotencyKey?: string;
+  readonly notes?: string | null;
+}
+
+export interface ManualDebitWalletMemberInput {
+  readonly memberId: string;
+  readonly amountInr: number;
+  readonly reason: string;
   readonly idempotencyKey?: string;
   readonly notes?: string | null;
 }

@@ -60,6 +60,7 @@ export function DigitalWalletHomeView({
     membersHasMore,
     loadingMoreMembers,
     expiryQueue,
+    blockedMembers: liveBlockedMembers,
     searchResults,
     searchLoading,
     searchError,
@@ -93,7 +94,7 @@ export function DigitalWalletHomeView({
     reactivateMember,
     updateMemberAvatar,
     topupMember,
-    deductMember,
+    manualDebitMember,
     updateMemberProfile,
     updateMemberStatus,
   } = useDigitalWalletHome(previewAdapter);
@@ -191,6 +192,7 @@ export function DigitalWalletHomeView({
   const switchTab = (nextTab: DigitalWalletTab) => {
     if (subScreen !== 'none') {
       setSubScreen('none');
+      setProfileFlash(null);
       if (subScreen !== 'reg_initial_numpad') {
         setProfileMemberId(null);
         setPendingProfileMember(null);
@@ -205,6 +207,7 @@ export function DigitalWalletHomeView({
     member: WalletMemberPass,
     originTab: DigitalWalletTab = activeTab,
   ) => {
+    setProfileFlash(null);
     setProfileOriginTab(originTab);
     setSelectedMemberId(member.id);
     setProfileMemberId(member.id);
@@ -228,7 +231,7 @@ export function DigitalWalletHomeView({
     switchTab('expiry');
   };
 
-  const blockedMembers = overview.members.filter((m) => m.status === 'BLOCKED');
+  const blockedMembers = liveBlockedMembers;
   const effectiveMemberProfile: WalletMemberProfileResponse | null =
     memberProfile && memberProfile.member.id === profileMemberId
       ? memberProfile
@@ -238,6 +241,7 @@ export function DigitalWalletHomeView({
             transactions: [],
             audits: [],
             bills: [],
+            historyItems: [],
             linkedActivity: {
               posBillsCount: 0,
               sessionsCount: 0,
@@ -509,7 +513,7 @@ export function DigitalWalletHomeView({
           />
         ) : null}
 
-        {/* SUB-SCREEN 5: DEDICATED DEDUCT AMOUNT NUMPAD (Non-negative guard) */}
+        {/* SUB-SCREEN 5: DEDICATED STANDALONE MANUAL DEDUCTION NUMPAD */}
         {subScreen === 'deduct_amount_numpad' && activeProfileMember ? (
           <WalletDedicatedNumpadScreen
             mode="deduct"
@@ -517,15 +521,15 @@ export function DigitalWalletHomeView({
             initialAmountInr={0}
             submitting={deductingMemberId === activeProfileMember.id}
             onClose={() => setSubScreen('profile')}
-            onConfirmDeduct={async ({ amountInr, reason, idempotencyKey, notes }) => {
-              const res = await deductMember({
+            onConfirmManualDebit={async ({ amountInr, reason, idempotencyKey, notes }) => {
+              const res = await manualDebitMember({
                 memberId: activeProfileMember.id,
                 amountInr,
                 reason,
                 idempotencyKey,
-                notes: notes || `Member Wallet Deduction (${reason.replace(/_/g, ' ')})`,
+                notes,
               });
-              return res.member;
+              return res;
             }}
             onCompleted={({ message }) => {
               setProfileFlash({ kind: 'success', text: message });
@@ -538,6 +542,12 @@ export function DigitalWalletHomeView({
           <DigitalWalletMemberBillsView
             member={activeProfileMember}
             bills={memberProfile?.bills ?? []}
+            sessionBills={memberProfile?.sessionBills ?? []}
+            voidedBills={memberProfile?.voidedBills ?? []}
+            foodItems={memberProfile?.foodItems ?? []}
+            foodOrderEvents={memberProfile?.foodOrderEvents ?? []}
+            linkedActivity={memberProfile?.linkedActivity}
+            historyItems={memberProfile?.historyItems ?? []}
             onBackToProfile={() => setSubScreen('profile')}
           />
         ) : null}
@@ -654,34 +664,39 @@ export function DigitalWalletHomeView({
           />
         ) : null}
 
-        {/* TAB 4: REGISTRATION (Draft Preserved Across Numpad Round-Trip) */}
-        {subScreen === 'none' && activeTab === 'registration' ? (
-          <DigitalWalletRegistrationTab
-            existingMembers={overview.members}
-            draft={registrationDraft}
-            onChangeDraft={handlePatchRegistrationDraft}
-            onResetDraft={handleResetRegistrationDraft}
-            onOpenInitialNumpad={() => setSubScreen('reg_initial_numpad')}
-            submitting={submittingRegistration}
-            staffUid={staffUid}
-            isPreviewMode={isPreviewMode}
-            onLookupPhoneMatches={lookupPhoneMatches}
-            onRegister={async (input) => {
-              const result = await registerMember(input);
-              handleResetRegistrationDraft();
-              setProfileFlash({
-                kind: 'success',
-                text:
-                  result.member.balanceInr > 0
-                    ? `Registered ${result.member.fullName} (${result.member.memberCode}) with ₹${result.member.balanceInr.toLocaleString('en-IN')} opening balance.`
-                    : `Registered ${result.member.fullName} (${result.member.memberCode}).`,
-              });
-              handleOpenMemberProfile(result.member, 'members');
-              return result;
-            }}
-            onViewProfile={(createdMember) => handleOpenMemberProfile(createdMember, 'members')}
-            onViewMembers={(createdMemberId) => handleOpenMembers(createdMemberId)}
-          />
+        {/* TAB 4: REGISTRATION (Kept Mounted Across Initial Numpad Round-Trip) */}
+        {activeTab === 'registration' && (subScreen === 'none' || subScreen === 'reg_initial_numpad') ? (
+          <div
+            hidden={subScreen === 'reg_initial_numpad'}
+            style={subScreen === 'reg_initial_numpad' ? { display: 'none' } : undefined}
+          >
+            <DigitalWalletRegistrationTab
+              existingMembers={overview.members}
+              draft={registrationDraft}
+              onChangeDraft={handlePatchRegistrationDraft}
+              onResetDraft={handleResetRegistrationDraft}
+              onOpenInitialNumpad={() => setSubScreen('reg_initial_numpad')}
+              submitting={submittingRegistration}
+              staffUid={staffUid}
+              isPreviewMode={isPreviewMode}
+              onLookupPhoneMatches={lookupPhoneMatches}
+              onRegister={async (input) => {
+                const result = await registerMember(input);
+                handleResetRegistrationDraft();
+                handleOpenMemberProfile(result.member, 'members');
+                setProfileFlash({
+                  kind: 'success',
+                  text:
+                    result.member.balanceInr > 0
+                      ? `Registered ${result.member.fullName} (${result.member.memberCode}) with ₹${result.member.balanceInr.toLocaleString('en-IN')} opening balance.`
+                      : `Registered ${result.member.fullName} (${result.member.memberCode}).`,
+                });
+                return result;
+              }}
+              onViewProfile={(createdMember) => handleOpenMemberProfile(createdMember, 'members')}
+              onViewMembers={(createdMemberId) => handleOpenMembers(createdMemberId)}
+            />
+          </div>
         ) : null}
 
         {/* TAB 5: EXPIRY */}

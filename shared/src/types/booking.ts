@@ -65,6 +65,14 @@ export interface BookingRecord {
   foodItems?: BookingFoodSelection[];
   paymentStatus?: BookingPaymentStatus;
   paidAmountInr?: number | null;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
+  advanceRefundStatus?: 'NOT_APPLICABLE' | 'PENDING_REFUND' | 'REFUNDED_CASH' | 'REFUNDED_UPI' | 'REFUNDED_SPLIT' | 'RETAINED' | null;
+  refundedCashInr?: number;
+  refundedUpiInr?: number;
+  refundedAtIso?: string | null;
+  refundedBy?: string | null;
+  refundReferenceNote?: string | null;
   createdAt: string;
   updatedAt: string;
 }

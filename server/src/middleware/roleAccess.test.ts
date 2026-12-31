@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { requireRole, type RoleScopedRequest, type UserRole } from './auth.js';
-import { parseServerAccountRole } from './dashboardAccess.js';
+
+const origTestNodeEnv = process.env.NODE_ENV;
+const origTestFirebaseAuth = process.env.FIREBASE_AUTH_ENABLED;
+process.env.NODE_ENV = 'test';
+process.env.FIREBASE_AUTH_ENABLED = 'false';
+const { parseServerAccountRole } = await import('./dashboardAccess.js');
+test.after(() => {
+  if (origTestNodeEnv === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = origTestNodeEnv;
+  if (origTestFirebaseAuth === undefined) delete process.env.FIREBASE_AUTH_ENABLED;
+  else process.env.FIREBASE_AUTH_ENABLED = origTestFirebaseAuth;
+});
 
 const APPROVED_ACCOUNT_MAP = new Map<string, UserRole>([
   ['2fLjhPl6w4fFrma1g5pSIH3xepD3', 'admin'], // Main Admin
@@ -116,7 +127,7 @@ test('Express HTTP routes enforce /api/health, /api/ready, public PII-free TV en
   process.env.NODE_ENV = 'test';
   delete process.env.RD_POS_WALLET_SPLIT_MIGRATION_APPLIED;
 
-  const { initDatabase } = await import('@rd-dashboard/database');
+  const { closeDatabase, initDatabase } = await import('@rd-dashboard/database');
   initDatabase();
   const { createApp } = await import('../app.js');
   const app = createApp();
@@ -171,6 +182,7 @@ test('Express HTTP routes enforce /api/health, /api/ready, public PII-free TV en
     assert.equal(writeDisplayRes.status, 403);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    closeDatabase();
     process.env.DATABASE_PATH = prevDbPath;
     process.env.FIREBASE_AUTH_ENABLED = prevFirebaseAuth;
     process.env.NODE_ENV = prevNodeEnv;

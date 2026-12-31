@@ -9,6 +9,7 @@ import {
 } from './api.ts';
 import { firebaseAuth, getFirebaseIdToken } from './firebase.ts';
 import { isSupabaseConfigured, supabase } from './supabase.ts';
+import { notifyWalletMembersChanged } from '../utils/walletEvents.ts';
 
 type EventListener = (...args: any[]) => void;
 type RealtimePayload = {
@@ -109,15 +110,37 @@ class SupabaseSocket implements CloudRealtimeSocket {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'session_food_orders' }, (payload) => {
         void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.SESSION_UPDATED);
+        notifyWalletMembersChanged({ reason: 'SESSION_FOOD_UPDATED' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_food_order_events' }, (payload) => {
+        void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.SESSION_UPDATED);
+        notifyWalletMembersChanged({ reason: 'SESSION_FOOD_UPDATED' });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'session_billing_drafts' }, (payload) => {
         void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.SESSION_UPDATED);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'session_bills' }, (payload) => {
         void this.handleSessionDetail(payload as RealtimePayload, SOCKET_EVENTS.HISTORY_RECORD_ADDED);
+        notifyWalletMembersChanged({ reason: 'WALLET_REALTIME' });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'bookings' }, (payload) => {
         void this.handleBooking(payload as RealtimePayload);
+        notifyWalletMembersChanged({ reason: 'WALLET_REALTIME' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pos_bills' }, () => {
+        notifyWalletMembersChanged({ reason: 'WALLET_REALTIME' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pos_bill_payments' }, () => {
+        notifyWalletMembersChanged({ reason: 'WALLET_REALTIME' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallet_transactions' }, () => {
+        notifyWalletMembersChanged({ reason: 'WALLET_REALTIME' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallet_members' }, () => {
+        notifyWalletMembersChanged({ reason: 'WALLET_REALTIME' });
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'member_wallets' }, () => {
+        notifyWalletMembersChanged({ reason: 'WALLET_REALTIME' });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'display_profiles' }, (payload) => {
         void this.handleDisplayProfile(payload as RealtimePayload);

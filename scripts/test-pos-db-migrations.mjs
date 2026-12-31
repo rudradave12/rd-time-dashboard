@@ -218,10 +218,10 @@ runTest('Isolation: POS migrations never touch sessions, bookings, stations, pri
   assert.doesNotMatch(catalogSearchPathSql, /grant[\s\S]*to anon\b/i);
 
   const persistentSessionSql = fs.readFileSync(
-    path.join(projectRoot, 'supabase', 'migrations', '20261226010000_rd_persistent_device_sessions.sql'),
+    path.join(projectRoot, 'supabase', 'migrations', '20261226162157_rd_persistent_device_sessions.sql'),
     'utf8',
   );
-  assertBalancedSql(persistentSessionSql, '20261226010000_rd_persistent_device_sessions.sql');
+  assertBalancedSql(persistentSessionSql, '20261226162157_rd_persistent_device_sessions.sql');
   assert.doesNotMatch(persistentSessionSql, /grant[\s\S]*to anon\b/i);
   assert.doesNotMatch(persistentSessionSql, /\bauth\.role\s*\(\)/i, 'Deprecated auth.role() must not remain in 20261226010000');
   assert.match(persistentSessionSql, /auth\.jwt\(\)\s*->>\s*'role'/i);
@@ -253,10 +253,10 @@ runTest('Isolation: POS migrations never touch sessions, bookings, stations, pri
   );
 
   const walletSplitSql = fs.readFileSync(
-    path.join(projectRoot, 'supabase', 'migrations', '20261226020000_rd_pos_wallet_split_receivables.sql'),
+    path.join(projectRoot, 'supabase', 'migrations', '20261226162237_rd_pos_wallet_split_receivables.sql'),
     'utf8',
   );
-  assertBalancedSql(walletSplitSql, '20261226020000_rd_pos_wallet_split_receivables.sql');
+  assertBalancedSql(walletSplitSql, '20261226162237_rd_pos_wallet_split_receivables.sql');
   assert.doesNotMatch(walletSplitSql, /grant[\s\S]*to anon\b/i);
   assert.match(walletSplitSql, /v_member\.expires_at\s*<=\s*(?:v_now|(?:pg_catalog\.)?now\(\))/i, '20261226020000 must block expired memberships');
   assert.match(walletSplitSql, /pg_advisory_xact_lock/i, '20261226020000 must acquire mutation advisory lock');
@@ -289,10 +289,10 @@ runTest('Isolation: POS migrations never touch sessions, bookings, stations, pri
   );
 
   const secDefHardeningSql = fs.readFileSync(
-    path.join(projectRoot, 'supabase', 'migrations', '20261226030000_rd_security_definer_search_path_hardening.sql'),
+    path.join(projectRoot, 'supabase', 'migrations', '20261226162252_rd_security_definer_search_path_hardening.sql'),
     'utf8',
   );
-  assertBalancedSql(secDefHardeningSql, '20261226030000_rd_security_definer_search_path_hardening.sql');
+  assertBalancedSql(secDefHardeningSql, '20261226162252_rd_security_definer_search_path_hardening.sql');
   assert.doesNotMatch(secDefHardeningSql, /grant[\s\S]*to anon\b/i);
   assert.match(secDefHardeningSql, /public\.rd_pos_create_bill\(jsonb,\s*text,\s*timestamptz\)/i);
   assert.doesNotMatch(secDefHardeningSql, /'public\.rd_pos_create_bill\(jsonb,\s*text\)'/i);

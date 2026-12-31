@@ -5,6 +5,7 @@ export type DeviceSessionCheckOutcome =
       readonly sessionVersion: number;
       readonly activeDeviceLabel: string;
       readonly lastActiveAtIso: string;
+      readonly refreshIdToken?: boolean;
     }
   | {
       readonly status: 'CONFLICT';
@@ -192,6 +193,7 @@ export async function checkOrClaimDeviceSession(
         sessionVersion: version,
         activeDeviceLabel: String(data.activeDeviceLabel || deviceLabel),
         lastActiveAtIso: String(data.lastActiveAtIso || new Date().toISOString()),
+        ...(data.refreshIdToken === true ? { refreshIdToken: true } : {}),
       };
     }
 

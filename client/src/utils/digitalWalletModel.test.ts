@@ -23,6 +23,8 @@ import {
   mapRegistrationInputToLiveRpcPayload,
   normalizeLiveWalletTopupResult,
   normalizeWalletExpiryQueueResponse,
+  normalizeWalletMemberHistoryItem,
+  normalizeWalletMemberHistoryResponse,
   normalizeWalletMemberMutationResult,
   normalizeWalletMemberProfileResponse,
   normalizeWalletMembersListResponse,
@@ -926,4 +928,181 @@ test('canonical live wallet_transactions and wallet_member_audit payloads normal
   assert.equal(breakdown.debitsInr, 150);
   assert.equal(breakdown.categories.find((c) => c.id === 'upi_topup')?.amountInr, 300);
   assert.equal(breakdown.categories.find((c) => c.id === 'gaming')?.amountInr, 150);
+});
+
+test('optional UPI reference validation allows blank and 4-100 chars while rejecting 1-3 chars', () => {
+  const blankUpi = validateWalletTopupDraft(
+    {
+      memberId: 'mem-1',
+      amountInr: 500,
+      paymentMethod: 'UPI',
+      paymentReference: '   ',
+    },
+    { allowSplit: false, requireUpiReference: false },
+  );
+  assert.equal(blankUpi.valid, true);
+  assert.equal(blankUpi.sanitized.paymentReference, null);
+
+  const shortUpi = validateWalletTopupDraft(
+    {
+      memberId: 'mem-1',
+      amountInr: 500,
+      paymentMethod: 'UPI',
+      paymentReference: '123',
+    },
+    { allowSplit: false, requireUpiReference: false },
+  );
+  assert.equal(shortUpi.valid, false);
+  assert.match(shortUpi.firstError || '', /4 and 100/);
+
+  const validUpi = validateWalletTopupDraft(
+    {
+      memberId: 'mem-1',
+      amountInr: 500,
+      paymentMethod: 'UPI',
+      paymentReference: 'UTR445566',
+    },
+    { allowSplit: false, requireUpiReference: false },
+  );
+  assert.equal(validUpi.valid, true);
+  assert.equal(validUpi.sanitized.paymentReference, 'UTR445566');
+});
+
+test('rd_get_wallet_member_history and profile historyItems normalize linked POS/session/booking activity', () => {
+  const item = normalizeWalletMemberHistoryItem({
+    recordType: 'SESSION',
+    recordId: 'sess-99',
+    referenceCode: 'TKN-09',
+    sessionId: 'sess-99',
+    stationLabel: '50-C',
+    setupTitle: '50" TV · PS5',
+    gameplayAmountInr: 220,
+    foodSubtotalInr: 80,
+    totalAmountInr: 300,
+    foodItemsCount: 2,
+    plannedDurationMinutes: 60,
+    status: 'COMPLETED',
+    occurredAtIso: '2026-12-26T10:00:00.000Z',
+  });
+  assert.ok(item);
+  assert.equal(item.recordType, 'SESSION');
+  assert.equal(item.setupTitle, '50" TV · PS5');
+  assert.equal(item.totalAmountInr, 300);
+
+  const history = normalizeWalletMemberHistoryResponse({
+    ok: true,
+    memberId: '11111111-1111-4111-8111-111111111111',
+    memberCode: 'RD-000101',
+    totalCount: 1,
+    limit: 50,
+    offset: 0,
+    hasMore: false,
+    items: [item],
+  });
+  assert.equal(history.totalCount, 1);
+  assert.equal(history.hasMore, false);
+  assert.equal(history.items[0]?.recordId, 'sess-99');
+
+  const profile = normalizeWalletMemberProfileResponse({
+    member: {
+      memberUuid: '11111111-1111-4111-8111-111111111111',
+      memberId: 'RD-000101',
+      fullName: 'Vikram Rao',
+      membershipStatus: 'ACTIVE',
+      walletBalanceInr: 500,
+      expiresAt: '2027-06-30T18:29:59.000Z',
+    },
+    transactions: [],
+    audits: [],
+    bills: [],
+    historyItems: [item],
+    linkedActivity: {
+      posBillsCount: 1,
+      sessionsCount: 1,
+      bookingsCount: 0,
+      sessionBillsCount: 1,
+      gameMinutesTotal: 60,
+      todayGameMinutes: 60,
+      lastStationLabel: '50-C',
+      sessionGameplayInr: 220,
+      foodOrdersCount: 1,
+      foodSpentInr: 80,
+    },
+  });
+  assert.equal(profile.historyItems?.length, 1);
+  assert.equal(profile.linkedActivity.sessionBillsCount, 1);
+  assert.equal(profile.linkedActivity.sessionGameplayInr, 220);
+});
+
+test('validateWalletManualDebitDraft validates standalone manual adjustment inputs strictly and avoids food/POS inflation', async () => {
+  const { validateWalletManualDebitDraft, computeMemberTransactionBreakdown, normalizeWalletMemberProfileResponse } =
+    await import('./digitalWalletModel.ts');
+
+  const okDraft = validateWalletManualDebitDraft({
+    memberId: 'RD-000001',
+    amountInr: 250,
+    reason: '  Counter   Adjustment ',
+    notes: 'Desk correction',
+    currentBalanceInr: 1000,
+  });
+  assert.equal(okDraft.valid, true);
+  assert.equal(okDraft.sanitized.reason, 'Counter Adjustment');
+  assert.equal(okDraft.sanitized.amountInr, 250);
+
+  const shortReason = validateWalletManualDebitDraft({
+    memberId: 'RD-000001',
+    amountInr: 100,
+    reason: 'x',
+    currentBalanceInr: 1000,
+  });
+  assert.equal(shortReason.valid, false);
+  assert.match(shortReason.firstError || '', /reason/i);
+
+  const overBalance = validateWalletManualDebitDraft({
+    memberId: 'RD-000001',
+    amountInr: 1500,
+    reason: 'Valid reason',
+    currentBalanceInr: 1000,
+  });
+  assert.equal(overBalance.valid, false);
+  assert.match(overBalance.firstError || '', /exceeds available wallet balance/i);
+
+  const adjProfile = normalizeWalletMemberProfileResponse({
+    member: {
+      id: '33333333-3333-4333-8333-333333333333',
+      memberId: 'RD-000201',
+      fullName: 'Manual Debit Check',
+      membershipStatus: 'ACTIVE',
+      walletBalanceInr: 750,
+    },
+    transactions: [
+      {
+        id: 'tx-md-1',
+        memberUuid: '33333333-3333-4333-8333-333333333333',
+        memberId: 'RD-000201',
+        memberName: 'Manual Debit Check',
+        direction: 'DEBIT',
+        transactionType: 'MANUAL_ADJUSTMENT',
+        paymentMethod: 'ADJUSTMENT',
+        sourceType: 'MANUAL_ADJUSTMENT',
+        amountInr: 250,
+        previousBalanceInr: 1000,
+        resultingBalanceInr: 750,
+        createdAt: '2026-12-26T12:00:00.000Z',
+      },
+    ],
+  });
+  assert.equal(adjProfile.transactions[0]?.txType, 'ADJUSTMENT_DEBIT');
+  assert.equal(adjProfile.transactions[0]?.paymentMethod, 'ADJUSTMENT');
+  const bd = computeMemberTransactionBreakdown(adjProfile.transactions);
+  assert.equal(bd.debitsInr, 250);
+  assert.equal(bd.categories.find((c) => c.id === 'food_pos')?.amountInr, 0);
+  assert.equal(bd.categories.find((c) => c.id === 'split_topup')?.amountInr, 250);
+
+  // Exact Phase 1B boundary enforcement (amount 1..50000, reason 3..120, notes <= 200)
+  assert.equal(validateWalletManualDebitDraft({ memberId: 'RD-1', amountInr: 0, reason: 'Valid', currentBalanceInr: 1000 }).valid, false);
+  assert.equal(validateWalletManualDebitDraft({ memberId: 'RD-1', amountInr: 50001, reason: 'Valid', currentBalanceInr: 60000 }).valid, false);
+  assert.equal(validateWalletManualDebitDraft({ memberId: 'RD-1', amountInr: 50000, reason: 'R'.repeat(120), notes: 'N'.repeat(200), currentBalanceInr: 50000 }).valid, true);
+  assert.equal(validateWalletManualDebitDraft({ memberId: 'RD-1', amountInr: 100, reason: 'R'.repeat(121), currentBalanceInr: 1000 }).valid, false);
+  assert.equal(validateWalletManualDebitDraft({ memberId: 'RD-1', amountInr: 100, reason: 'Valid reason', notes: 'N'.repeat(201), currentBalanceInr: 1000 }).valid, false);
 });
