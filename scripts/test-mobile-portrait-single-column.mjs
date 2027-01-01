@@ -497,6 +497,24 @@ async function buildHarness() {
   });
 
   const bundleJs = result.outputFiles[0].text;
+  const clockJs = `
+    (() => {
+      const OrigDate = globalThis.Date;
+      const bootRealMs = OrigDate.now();
+      const targetStartMs = OrigDate.parse('2027-01-01T14:00:00+05:30');
+      const nowMs = () => targetStartMs + Math.max(0, OrigDate.now() - bootRealMs);
+      class QaClockDate extends OrigDate {
+        constructor(...args) {
+          super(...(args.length === 0 ? [nowMs()] : args));
+        }
+        static now() {
+          return nowMs();
+        }
+      }
+      globalThis.Date = QaClockDate;
+    })();
+  `;
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -507,10 +525,11 @@ async function buildHarness() {
 </head>
 <body>
   <div id="root"></div>
+  <script src="/clock.js"></script>
   <script type="module" src="/app.js"></script>
 </body>
 </html>`;
-  return { html, bundleJs, combinedCss };
+  return { html, clockJs, bundleJs, combinedCss };
 }
 
 console.log('\n====================================================================');
@@ -518,9 +537,14 @@ console.log('  RD TIME DASHBOARD — MOBILE PORTRAIT SINGLE-COLUMN CHROMIUM QA')
 console.log('====================================================================\n');
 
 const exePath = findBrowserExecutable();
-const { html, bundleJs, combinedCss } = await buildHarness();
+const { html, clockJs, bundleJs, combinedCss } = await buildHarness();
 
 const server = http.createServer((req, res) => {
+  if (req.url === '/clock.js') {
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+    res.end(clockJs);
+    return;
+  }
   if (req.url === '/app.js') {
     res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
     res.end(bundleJs);

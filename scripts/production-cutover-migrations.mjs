@@ -394,6 +394,21 @@ export async function runIsolatedCutoverReplay(encPath) {
   }
 }
 
+function parsePostgresUrlToEnv(dbUrl) {
+  const parsed = new URL(dbUrl);
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new Error('RD_CUTOVER_PG_URL must use postgres:// or postgresql:// scheme');
+  }
+  return {
+    PGHOST: decodeURIComponent(parsed.hostname),
+    PGPORT: parsed.port || '5432',
+    PGUSER: decodeURIComponent(parsed.username || 'postgres'),
+    PGPASSWORD: decodeURIComponent(parsed.password || ''),
+    PGDATABASE: decodeURIComponent((parsed.pathname || '/postgres').replace(/^\//, '') || 'postgres'),
+    PGSSLMODE: parsed.searchParams.get('sslmode') || 'require',
+  };
+}
+
 async function applyRemoteMigrationsControlled() {
   const confirm = getArgValue('--confirm-production=');
   const backupSha = getArgValue('--backup-sha256=');
@@ -413,7 +428,8 @@ async function applyRemoteMigrationsControlled() {
 
   verifyCutoverArtifacts();
   const pgBin = resolvePgBin();
-  const head = runPsql(pgBin, [dbUrl, '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-c', "SELECT json_build_object('count', count(*), 'head', max(version))::text FROM supabase_migrations.schema_migrations;"]).trim();
+  const remotePgEnv = parsePostgresUrlToEnv(dbUrl);
+  const head = runPsql(pgBin, ['-t', '-A', '-v', 'ON_ERROR_STOP=1', '-c', "SELECT json_build_object('count', count(*), 'head', max(version))::text FROM supabase_migrations.schema_migrations;"], { env: remotePgEnv }).trim();
   const pre = JSON.parse(head);
   assert.equal(pre.count, 81, `Expected 81 live migrations before cutover, saw ${pre.count}`);
   assert.equal(pre.head, '20261226172557', `Expected live head 20261226172557, saw ${pre.head}`);
@@ -421,10 +437,10 @@ async function applyRemoteMigrationsControlled() {
   const applied = [];
   for (const spec of APPROVED_CUTOVER_MIGRATIONS) {
     const fp = path.join(MIGRATIONS_DIR, spec.file);
-    runPsql(pgBin, [dbUrl, '-v', 'ON_ERROR_STOP=1', '-f', fp]);
+    runPsql(pgBin, ['-v', 'ON_ERROR_STOP=1', '-f', fp], { env: remotePgEnv });
     const version = spec.file.split('_')[0];
     const name = spec.file.replace(/^\d+_/, '').replace(/\.sql$/, '');
-    runPsql(pgBin, [dbUrl, '-v', 'ON_ERROR_STOP=1', '-c', `INSERT INTO supabase_migrations.schema_migrations(version, name, statements) VALUES ('${version}', '${name}', ARRAY['-- applied via Stage 11 deterministic cutover']) ON CONFLICT (version) DO NOTHING;`]);
+    runPsql(pgBin, ['-v', 'ON_ERROR_STOP=1', '-c', `INSERT INTO supabase_migrations.schema_migrations(version, name, statements) VALUES ('${version}', '${name}', ARRAY['-- applied via deterministic cutover']) ON CONFLICT (version) DO NOTHING;`], { env: remotePgEnv });
     applied.push({ order: spec.order, file: spec.file, status: 'APPLIED' });
   }
   return { status: 'PASS', applied };

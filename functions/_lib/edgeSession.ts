@@ -605,10 +605,45 @@ export async function revokeAndUpdateFirebaseSessionClaimEdge(
   }
 }
 
-export function isServiceAccountConfiguredEdge(env: PagesEnv): boolean {
+export function parseStaffRolePayload(
+  raw: unknown,
+): { readonly status: 'VALID'; readonly role: 'admin' | 'staff' } | { readonly status: 'INACTIVE' } | { readonly status: 'UNLISTED' } {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if (obj.active === false) {
+      return { status: 'INACTIVE' };
+    }
+    const roleVal = typeof obj.role === 'string' ? obj.role.trim().toLowerCase() : '';
+    if (roleVal === 'admin' || roleVal === 'staff') {
+      return { status: 'VALID', role: roleVal };
+    }
+    return { status: 'UNLISTED' };
+  }
+
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (normalized === 'admin' || normalized === 'staff') {
+    return { status: 'VALID', role: normalized };
+  }
+  return { status: 'UNLISTED' };
+}
+
+export function getRevocationConfigurationStatus(env: PagesEnv): {
+  readonly configured: boolean;
+  readonly reason: 'READY' | 'ADMIN_SDK_NOT_CONFIGURED' | 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH';
+} {
   const cfg = resolveBackendConfig(env);
-  if (!cfg.revocationEnabled) return false;
-  return resolveServiceAccountCredentials(env, cfg.firebaseProjectId).ok;
+  if (!cfg.revocationEnabled) {
+    return { configured: false, reason: 'ADMIN_SDK_NOT_CONFIGURED' };
+  }
+  const sa = resolveServiceAccountCredentials(env, cfg.firebaseProjectId);
+  if (!sa.ok) {
+    return { configured: false, reason: sa.reason };
+  }
+  return { configured: true, reason: 'READY' };
+}
+
+export function isServiceAccountConfiguredEdge(env: PagesEnv): boolean {
+  return getRevocationConfigurationStatus(env).configured;
 }
 
 export async function callServiceRoleRpc<T>(
@@ -826,8 +861,20 @@ export async function authenticateStaffRequestEdge(
       };
     }
 
-    const normalizedRole = typeof rolePayload === 'string' ? rolePayload.trim().toLowerCase() : '';
-    if (normalizedRole !== 'admin' && normalizedRole !== 'staff') {
+    const parsedRole = parseStaffRolePayload(rolePayload);
+    if (parsedRole.status === 'INACTIVE') {
+      return {
+        ok: false,
+        response: jsonResponse(
+          {
+            code: 'ACCOUNT_INACTIVE',
+            error: 'This staff account is currently inactive.',
+          },
+          403,
+        ),
+      };
+    }
+    if (parsedRole.status !== 'VALID') {
       return {
         ok: false,
         response: jsonResponse(
@@ -840,7 +887,7 @@ export async function authenticateStaffRequestEdge(
       };
     }
 
-    return { ok: true, uid: identity.uid, role: normalizedRole, sessionVerClaim: identity.sessionVerClaim };
+    return { ok: true, uid: identity.uid, role: parsedRole.role, sessionVerClaim: identity.sessionVerClaim };
   } catch {
     return {
       ok: false,
@@ -888,7 +935,8 @@ export async function readJsonObjectBody(
 export async function probeCapabilitiesEdge(env: PagesEnv) {
   const cfg = resolveBackendConfig(env);
   const supabaseBackendConfigured = Boolean(cfg.supabaseUrl && cfg.serviceRoleKey);
-  const revocationConfigured = isServiceAccountConfiguredEdge(env);
+  const revocationStatus = getRevocationConfigurationStatus(env);
+  const revocationConfigured = revocationStatus.configured;
 
   let deviceSessionsPersistentReady = false;
   let deviceSessionDetail = 'SUPABASE_URL or SUPABASE_SECRET_KEY is not configured.';
@@ -982,6 +1030,7 @@ export async function probeCapabilitiesEdge(env: PagesEnv) {
     deviceSessionsPersistentReady,
     deviceSessionDetail,
     revocationConfigured,
+    revocationReason: revocationStatus.reason,
     supabaseBackendConfigured,
     walletSplitSupported,
     productionReady,

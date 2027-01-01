@@ -14,7 +14,15 @@ export const onRequestGet: PagesHandler = async (context) => {
     warnings.push(probe.deviceSessionDetail);
   }
   if (!probe.revocationConfigured) {
-    warnings.push('Firebase Admin token revocation credentials are not configured on Cloudflare Pages.');
+    if (probe.revocationReason === 'PROJECT_MISMATCH') {
+      warnings.push(
+        `Firebase Admin service-account credentials belong to a different GCP project than ${probe.cfg.firebaseProjectId}.`,
+      );
+    } else if (probe.revocationReason === 'ADMIN_SDK_NOT_CONFIGURED') {
+      warnings.push('FIREBASE_ADMIN_REVOCATION_ENABLED is not enabled on Cloudflare Pages.');
+    } else {
+      warnings.push('Firebase Admin token revocation credentials are not configured on Cloudflare Pages.');
+    }
   }
 
   const ready = probe.productionReady && probe.revocationConfigured;

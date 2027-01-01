@@ -266,9 +266,14 @@ function captureFreshEncryptedBackup(ref, label) {
       [
         '-NoProfile',
         '-Command',
-        `Add-Type -AssemblyName System.Security; $k=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($k); $enc=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [IO.File]::WriteAllBytes('${keyPath.replace(/\\/g, '\\\\')}',$enc)`,
+        `Add-Type -AssemblyName System.Security; $k=[Console]::In.ReadToEnd().Trim(); $b=[Convert]::FromBase64String($k); $enc=[Security.Cryptography.ProtectedData]::Protect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [IO.File]::WriteAllBytes($env:RD_KEY_OUT_PATH,$enc)`,
       ],
-      { input: keyB64, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true },
+      {
+        input: keyB64,
+        env: { ...process.env, RD_KEY_OUT_PATH: keyPath },
+        stdio: ['pipe', 'ignore', 'ignore'],
+        windowsHide: true,
+      },
     );
 
     const sha256 = crypto.createHash('sha256').update(archiveBytes).digest('hex');

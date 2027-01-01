@@ -901,6 +901,47 @@ try {
   });
 } finally {
   if (pagesWalletSplit) await pagesWalletSplit.stop();
+}
+
+// Phase 5: Wrong-project GOOGLE_SERVICE_ACCOUNT_JSON fails closed on /api/ready without leaking credentials
+let pagesProjectMismatch = null;
+try {
+  const mismatchJson = JSON.stringify({
+    type: 'service_account',
+    project_id: 'unrelated-sheets-gcp-project',
+    client_email: 'sheets-sa@unrelated-sheets-gcp-project.iam.gserviceaccount.com',
+    private_key: keys.saPrivatePem,
+  });
+  pagesProjectMismatch = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'true',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    RD_FIREBASE_JWKS_URL: `${mockBackend.baseUrl}/jwks`,
+    RD_IDENTITY_TOOLKIT_BASE_URL: `${mockBackend.baseUrl}/v1`,
+    RD_OAUTH2_TOKEN_URL: `${mockBackend.baseUrl}/oauth2/token`,
+    GOOGLE_SERVICE_ACCOUNT_JSON: mismatchJson,
+  });
+
+  await runTest('19. Wrong-project GOOGLE_SERVICE_ACCOUNT_JSON fails closed with 503 PROJECT_MISMATCH warning & blocks takeover without leaking keys', async () => {
+    const readyRes = await fetch(`${pagesProjectMismatch.baseUrl}/api/ready`);
+    assert.equal(readyRes.status, 503);
+    const readyJson = await readyRes.json();
+    assert.equal(readyJson.ready, false);
+    assert.equal(readyJson.firebaseAdminRevocationConfigured, false);
+    assert.ok(
+      Array.isArray(readyJson.warnings)
+      && readyJson.warnings.some((w) => String(w).includes('different GCP project')),
+      `Expected PROJECT_MISMATCH warning, got: ${JSON.stringify(readyJson.warnings)}`,
+    );
+    const serialized = JSON.stringify(readyJson);
+    assert.equal(serialized.includes('BEGIN PRIVATE KEY'), false);
+    assert.equal(serialized.includes('unrelated-sheets-gcp-project'), false);
+  });
+} finally {
+  if (pagesProjectMismatch) await pagesProjectMismatch.stop();
   await mockBackend.close();
 }
 
