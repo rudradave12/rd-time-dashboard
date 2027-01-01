@@ -158,6 +158,12 @@ async function startAuthEmulatorRs256Gateway(emuHostPort) {
   }
   const allowedOrigin = loopbackBase.origin;
 
+  const ALLOWED_EMU_ROUTES = new Map([
+    ['/v1/accounts:lookup', `${allowedOrigin}/identitytoolkit.googleapis.com/v1/accounts:lookup?key=fake`],
+    ['/v1/accounts:signInWithPassword', `${allowedOrigin}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake`],
+    ['/v1/token', `${allowedOrigin}/securetoken.googleapis.com/v1/token?key=fake`],
+  ]);
+
   const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', '*');
@@ -175,29 +181,20 @@ async function startAuthEmulatorRs256Gateway(emuHostPort) {
       return;
     }
 
+    const fixedTargetUrl = ALLOWED_EMU_ROUTES.get(reqUrl.pathname);
+    if (!fixedTargetUrl) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unsupported emulator route' }));
+      return;
+    }
+
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', async () => {
       const bodyBuf = Buffer.concat(chunks);
-      const safePath = /^\/[a-zA-Z0-9._\-\/:~%]*$/.test(reqUrl.pathname) && !reqUrl.pathname.includes('..')
-        ? reqUrl.pathname
-        : '/';
-      const upstreamSuffix = safePath.startsWith('/v1/token')
-        ? `/securetoken.googleapis.com${safePath}`
-        : safePath.startsWith('/v1/')
-          ? `/identitytoolkit.googleapis.com${safePath}`
-          : safePath;
-      const upstreamUrl = new URL(upstreamSuffix, allowedOrigin);
-      upstreamUrl.search = reqUrl.search;
-      if (upstreamUrl.origin !== allowedOrigin) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Invalid upstream origin' }));
-        return;
-      }
-
       const fwdHeaders = {};
       if (req.headers['content-type']) fwdHeaders['content-type'] = req.headers['content-type'];
-      const up = await fetch(upstreamUrl, {
+      const up = await fetch(fixedTargetUrl, {
         method: req.method,
         headers: fwdHeaders,
         body: req.method === 'GET' || req.method === 'HEAD' ? undefined : bodyBuf,
@@ -419,29 +416,6 @@ class RbacCdpClient {
     });
   }
 
-  async evalExpr(expr) {
-    const res = await this.send('Runtime.evaluate', {
-      expression: `(async () => { return (${expr}); })()`,
-      returnByValue: true,
-      awaitPromise: true,
-    });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || expr);
-    }
-    return res.result?.value;
-  }
-
-  async waitFor(predicateJs, description, timeoutMs = 18000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const ok = await this.evalExpr(`Boolean(${predicateJs})`).catch(() => false);
-      if (ok) return true;
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 500)').catch(() => '');
-    throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
-  }
-
   async callFn(fn, ...args) {
     const win = await this.send('Runtime.evaluate', {
       expression: 'globalThis',
@@ -467,7 +441,7 @@ class RbacCdpClient {
       if (ok) return true;
       await new Promise((r) => setTimeout(r, 80));
     }
-    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 500)').catch(() => '');
+    const snippet = await this.callFn(() => document.body?.innerText?.slice(0, 500)).catch(() => '');
     throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
   }
 
@@ -637,18 +611,21 @@ async function runSuite() {
     await cdp.send('Page.navigate', { url: wranglerServer.baseUrl });
 
     async function uiSignIn(email) {
-      await cdp.waitFor(
-        'document.querySelector("#dashboard-access-email") || Array.from(document.querySelectorAll("button")).some(b => b.textContent?.trim() === "Sign In")',
+      await cdp.waitForFn(
+        () => Boolean(
+          document.querySelector('#dashboard-access-email')
+          || Array.from(document.querySelectorAll('button')).some((b) => b.textContent?.trim() === 'Sign In')
+        ),
         'login/welcome view',
         25000,
       );
-      await cdp.evalExpr(`(() => {
+      await cdp.callFn(() => {
         if (!document.querySelector('#dashboard-access-email')) {
-          const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Sign In');
+          const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Sign In');
           if (btn) btn.click();
         }
-      })()`);
-      await cdp.waitFor('document.querySelector("#dashboard-access-email")', '#dashboard-access-email');
+      });
+      await cdp.waitForFn(() => Boolean(document.querySelector('#dashboard-access-email')), '#dashboard-access-email');
       await cdp.setInput('#dashboard-access-email', email);
       await cdp.setInput('#dashboard-access-password', PASS_FIXTURE);
       await cdp.click('button[type="submit"]');
@@ -656,10 +633,13 @@ async function runSuite() {
 
     async function uiSignOut() {
       await cdp.click('#nav-settings');
-      await cdp.waitFor('document.querySelector("#settings-row-signout")', '#settings-row-signout');
+      await cdp.waitForFn(() => Boolean(document.querySelector('#settings-row-signout')), '#settings-row-signout');
       await cdp.click('#settings-row-signout');
-      await cdp.waitFor(
-        'document.querySelector("#dashboard-access-email") || Array.from(document.querySelectorAll("button")).some(b => b.textContent?.trim() === "Sign In")',
+      await cdp.waitForFn(
+        () => Boolean(
+          document.querySelector('#dashboard-access-email')
+          || Array.from(document.querySelectorAll('button')).some((b) => b.textContent?.trim() === 'Sign In')
+        ),
         'returned to Sign In',
         20000,
       );
@@ -681,8 +661,8 @@ async function runSuite() {
 
     await test('1. Public /display loads unauthenticated and contains zero PII', async () => {
       await cdp.send('Page.navigate', { url: `${wranglerServer.baseUrl}/display` });
-      await cdp.waitFor('Boolean(document.body.innerText && document.body.innerText.length > 10)', '/display rendered', 15000);
-      const bodyText = await cdp.evalExpr('document.body.innerText');
+      await cdp.waitForFn(() => Boolean(document.body.innerText && document.body.innerText.length > 10), '/display rendered', 15000);
+      const bodyText = await cdp.callFn(() => document.body.innerText);
       assert.doesNotMatch(bodyText, /Sign In|rdgamezone\.test/i);
       await cdp.send('Page.navigate', { url: wranglerServer.baseUrl });
     });
@@ -690,7 +670,7 @@ async function runSuite() {
     await test('2. Admin login renders full nav, management routes, Analytics, Food Menu, Setup Rates, Display Settings & saves display profile', async () => {
       cdp.supabaseCalls.length = 0;
       await uiSignIn('rbac-admin@rdgamezone.test');
-      await cdp.waitFor('document.querySelector("#nav-dashboard")', 'Admin Dashboard open', 25000);
+      await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Admin Dashboard open', 25000);
 
       for (const navId of ['#nav-dashboard', '#nav-sessions', '#nav-availability', '#nav-bookings', '#nav-analytics', '#nav-pos-bills', '#nav-food-menu', '#nav-settings-hardware', '#nav-history', '#nav-settings', '#nav-display']) {
         const exists = await cdp.callFn((id) => Boolean(document.querySelector(id)), navId);
@@ -698,11 +678,20 @@ async function runSuite() {
       }
 
       await cdp.click('#nav-settings');
-      await cdp.waitFor('document.querySelector("#settings-row-setups") && document.querySelector("#settings-row-analytics") && document.querySelector("#settings-row-pos-financials") && document.querySelector("#btn-open-tv-settings") && document.querySelector("#btn-open-food-menu-manager")', 'Admin settings rows visible');
+      await cdp.waitForFn(
+        () => Boolean(
+          document.querySelector('#settings-row-setups')
+          && document.querySelector('#settings-row-analytics')
+          && document.querySelector('#settings-row-pos-financials')
+          && document.querySelector('#btn-open-tv-settings')
+          && document.querySelector('#btn-open-food-menu-manager')
+        ),
+        'Admin settings rows visible',
+      );
 
       // Navigate to Display Settings and verify Admin can open/save display profile
       await cdp.click('#nav-display');
-      await cdp.waitFor('document.body.innerText.includes("TV Display")', 'Display Settings rendered');
+      await cdp.waitForFn(() => document.body.innerText.includes('TV Display'), 'Display Settings rendered');
       const token = await getAuthIdToken('rbac-admin@rdgamezone.test');
       const dispSave = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_apply_mutation`, {
         method: 'POST',
@@ -725,7 +714,7 @@ async function runSuite() {
     await test('3. Staff login hides Admin UI/nav/analytics/setups/food-menu and avoids forbidden API calls', async () => {
       cdp.supabaseCalls.length = 0;
       await uiSignIn('rbac-staff@rdgamezone.test');
-      await cdp.waitFor('document.querySelector("#nav-dashboard")', 'Staff Dashboard open', 25000);
+      await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Staff Dashboard open', 25000);
 
       for (const hiddenNav of ['#nav-analytics', '#nav-food-menu', '#nav-display']) {
         const exists = await cdp.callFn((id) => Boolean(document.querySelector(id)), hiddenNav);
@@ -738,7 +727,7 @@ async function runSuite() {
 
       // Open POS Bills as Staff and confirm zero rd_pos_get_financials calls
       await cdp.click('#nav-pos-bills');
-      await cdp.waitFor('document.body.innerText.includes("Add Sale") || document.body.innerText.includes("POS")', 'POS Bills opened for Staff');
+      await cdp.waitForFn(() => document.body.innerText.includes('Add Sale') || document.body.innerText.includes('POS'), 'POS Bills opened for Staff');
       await new Promise((r) => setTimeout(r, 300));
       const financialsCalls = cdp.supabaseCalls.filter((c) => c.path.includes('rd_pos_get_financials'));
       assert.equal(financialsCalls.length, 0, 'Staff session must never fire rd_pos_get_financials');
@@ -746,27 +735,27 @@ async function runSuite() {
       // Check Settings hides Analytics, POS Financials, TV Display, Food Menu & Setup/Rates rows,
       // while Hardware Settings, Digital Wallet, and Payment Methods remain visible
       await cdp.click('#nav-settings');
-      await cdp.waitFor('document.querySelector("#settings-row-digital-wallet")', 'Staff settings loaded');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#settings-row-analytics"))'), false, '#settings-row-analytics hidden for Staff');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#settings-row-pos-financials"))'), false, '#settings-row-pos-financials hidden for Staff');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#settings-row-setups"))'), false, '#settings-row-setups hidden for Staff');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#btn-open-tv-settings"))'), false, '#btn-open-tv-settings hidden for Staff');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#btn-open-food-menu-manager"))'), false, '#btn-open-food-menu-manager hidden for Staff');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#btn-open-hardware-settings"))'), true, '#btn-open-hardware-settings visible for Staff');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#settings-row-payments"))'), true, '#settings-row-payments visible for Staff');
+      await cdp.waitForFn(() => Boolean(document.querySelector('#settings-row-digital-wallet')), 'Staff settings loaded');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-analytics'))), false, '#settings-row-analytics hidden for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-pos-financials'))), false, '#settings-row-pos-financials hidden for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-setups'))), false, '#settings-row-setups hidden for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#btn-open-tv-settings'))), false, '#btn-open-tv-settings hidden for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#btn-open-food-menu-manager'))), false, '#btn-open-food-menu-manager hidden for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#btn-open-hardware-settings'))), true, '#btn-open-hardware-settings visible for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-payments'))), true, '#settings-row-payments visible for Staff');
 
       await cdp.click('#settings-row-payments');
-      await cdp.waitFor('document.body.innerText.includes("Payment")', 'Payment methods loaded');
-      const hasAnalyticsBtn = await cdp.evalExpr('Array.from(document.querySelectorAll("button")).some(b => /analytics/i.test(b.textContent || ""))');
+      await cdp.waitForFn(() => document.body.innerText.includes('Payment'), 'Payment methods loaded');
+      const hasAnalyticsBtn = await cdp.callFn(() => Array.from(document.querySelectorAll('button')).some((b) => /analytics/i.test(b.textContent || '')));
       assert.equal(hasAnalyticsBtn, false, 'Staff Payment Methods must hide Analytics button');
 
       await cdp.click('#nav-dashboard');
-      await cdp.waitFor('document.querySelector(".rd-home-page, #nav-dashboard")', 'Returned to Home Dashboard');
+      await cdp.waitForFn(() => Boolean(document.querySelector('.rd-home-page, #nav-dashboard')), 'Returned to Home Dashboard');
     });
 
     await test('4. Staff direct URL, refresh, pushState & browser Back on all Admin routes block synchronously with zero flash and exact toast', async () => {
       // Install MutationObserver checking zero Admin screen flash while hitting all Admin routes
-      await cdp.evalExpr(`(() => {
+      await cdp.callFn(() => {
         window.__rdFlashSeen = [];
         const forbiddenMarkers = ['Setup Pricing', 'Financials & Exports', 'Revenue Analytics', 'Food Menu Manager'];
         const obs = new MutationObserver(() => {
@@ -776,49 +765,56 @@ async function runSuite() {
           }
         });
         obs.observe(document.body, { childList: true, subtree: true });
-      })()`);
+      });
 
+      const deniedToastMsg = "You don't have permission to access this page.";
       for (const route of ADMIN_ROUTES) {
-        await cdp.evalExpr(`(() => {
+        await cdp.callFn(() => {
           const existing = document.querySelector('[data-testid="permission-denied-toast"]');
           if (existing) existing.click();
-        })()`).catch(() => {});
+        }).catch(() => {});
         await cdp.callFn((targetRoute) => {
           window.history.pushState({}, '', targetRoute);
           window.dispatchEvent(new PopStateEvent('popstate'));
         }, route);
-        await cdp.waitFor(
-          `window.location.pathname === '/' && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes("You don't have permission to access this page."))`,
+        await cdp.waitForFn(
+          (msg) => window.location.pathname === '/'
+            && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes(msg)),
           `Blocked popstate on ${route}`,
           8000,
+          deniedToastMsg,
         );
       }
 
-      const flashesAfterPopstate = await cdp.evalExpr('window.__rdFlashSeen');
+      const flashesAfterPopstate = await cdp.callFn(() => window.__rdFlashSeen);
       assert.deepEqual(flashesAfterPopstate, [], `Zero admin flash expected on popstate, saw: ${JSON.stringify(flashesAfterPopstate)}`);
 
       // Hard reload / direct URL on representative Admin routes
       for (const directRoute of ['/analytics', '/pos/financials/exports', '/settings/food-menu', '/tv-display', '/settings/setups']) {
         await cdp.send('Page.navigate', { url: `${wranglerServer.baseUrl}${directRoute}` });
-        await cdp.waitFor(
-          `window.location.pathname === '/' && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes("You don't have permission to access this page."))`,
+        await cdp.waitForFn(
+          (msg) => window.location.pathname === '/'
+            && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes(msg)),
           `Hard reload blocked on ${directRoute}`,
           20000,
+          deniedToastMsg,
         );
       }
 
       // Browser history Back attempt to admin route
-      await cdp.evalExpr(`(() => {
+      await cdp.callFn(() => {
         const existing = document.querySelector('[data-testid="permission-denied-toast"]');
         if (existing) existing.click();
         window.history.replaceState({}, '', '/analytics');
         window.history.pushState({}, '', '/');
         window.history.back();
-      })()`);
-      await cdp.waitFor(
-        `window.location.pathname === '/' && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes("You don't have permission to access this page."))`,
+      });
+      await cdp.waitForFn(
+        (msg) => window.location.pathname === '/'
+          && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes(msg)),
         'History back to /analytics blocked at /',
         8000,
+        deniedToastMsg,
       );
     });
 
@@ -951,7 +947,7 @@ async function runSuite() {
       await uiSignOut();
       try {
         await uiSignIn('rbac-admin@rdgamezone.test');
-        await cdp.waitFor('document.querySelector("#nav-dashboard")', 'Admin re-authenticated', 25000);
+        await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Admin re-authenticated', 25000);
 
         await cdp.click('#nav-pos-bills');
         await cdp.waitForFn(
@@ -963,18 +959,18 @@ async function runSuite() {
 
         if (istHour < 22) {
           await cdp.click('#nav-bookings');
-          await cdp.waitFor(
-            'document.body.innerText.includes("Staff Booking Guest")',
+          await cdp.waitForFn(
+            () => document.body.innerText.includes('Staff Booking Guest'),
             'Admin Bookings view shows staff booking',
             15000,
           );
         }
 
         await cdp.click('#nav-settings');
-        await cdp.waitFor('document.querySelector("#settings-row-digital-wallet")', 'Admin settings loaded');
+        await cdp.waitForFn(() => Boolean(document.querySelector('#settings-row-digital-wallet')), 'Admin settings loaded');
         await cdp.click('#settings-row-digital-wallet');
-        await cdp.waitFor(
-          'document.body.innerText.includes("Staff Saved Gamer") && document.body.innerText.includes("550")',
+        await cdp.waitForFn(
+          () => document.body.innerText.includes('Staff Saved Gamer') && document.body.innerText.includes('550'),
           'Admin Digital Wallet shows Staff Saved Gamer with ₹550 balance',
           15000,
         );
@@ -1002,8 +998,8 @@ async function runSuite() {
     await test('6. Unlisted and inactive accounts fail closed without dashboard access', async () => {
       for (const blockedEmail of ['rbac-unlisted@rdgamezone.test', 'rbac-inactive@rdgamezone.test']) {
         await uiSignIn(blockedEmail);
-        await cdp.waitFor('Boolean(document.querySelector(".apple-error-banner"))', `Error banner for ${blockedEmail}`);
-        assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#nav-dashboard"))'), false, `${blockedEmail} must never open dashboard`);
+        await cdp.waitForFn(() => Boolean(document.querySelector('.apple-error-banner')), `Error banner for ${blockedEmail}`);
+        assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-dashboard'))), false, `${blockedEmail} must never open dashboard`);
       }
     });
 
