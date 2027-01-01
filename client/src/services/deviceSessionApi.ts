@@ -323,6 +323,8 @@ export async function releaseDeviceSession(idToken: string | null): Promise<void
   const sessionId = getOrCreateDeviceSessionId();
   clearDeviceSessionState();
   if (!idToken) return;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 2500) : null;
   try {
     await fetch('/api/auth/session/signout', {
       method: 'POST',
@@ -331,8 +333,11 @@ export async function releaseDeviceSession(idToken: string | null): Promise<void
         Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({ sessionId }),
+      ...(controller ? { signal: controller.signal } : {}),
     });
   } catch {
     // non-fatal cleanup
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
   }
 }

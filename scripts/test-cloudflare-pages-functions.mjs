@@ -176,6 +176,22 @@ async function startMockBackendServer(keys) {
         return;
       }
 
+      if (reqUrl === '/rest/v1/rpc/is_rd_firebase_admin') {
+        const uid = decodeSubUnverified(req.headers.authorization);
+        const role = uid ? state.allowlist.get(uid) || null : null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(role === 'admin'));
+        return;
+      }
+
+      if (reqUrl === '/rest/v1/rpc/is_rd_firebase_staff') {
+        const uid = decodeSubUnverified(req.headers.authorization);
+        const role = uid ? state.allowlist.get(uid) || null : null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(role === 'staff'));
+        return;
+      }
+
       if (reqUrl === '/rest/v1/rpc/rd_backend_check_or_claim_staff_session') {
         const uid = String(jsonBody.p_firebase_uid || '');
         if (!state.allowlist.has(uid)) {
@@ -447,10 +463,17 @@ const makeJwt = (uid, opts = {}) => {
   );
 };
 
-// Phase 1: Unconfigured Secrets Fail-Closed Verification
+// Phase 1: Unconfigured Secrets Fail-Closed Verification (explicitly clear any developer .env values)
 let pagesUnconfigured = null;
 try {
-  pagesUnconfigured = await startWranglerPagesDev({});
+  pagesUnconfigured = await startWranglerPagesDev({
+    SUPABASE_URL: '',
+    SUPABASE_PUBLISHABLE_KEY: '',
+    SUPABASE_SECRET_KEY: '',
+    SUPABASE_SERVICE_ROLE_KEY: '',
+    VITE_SUPABASE_URL: '',
+    VITE_SUPABASE_PUBLISHABLE_KEY: '',
+  });
   await runTest('1. Unconfigured /api/health reports deviceSessionsPersistent=false & walletSplitSupported=false', async () => {
     const res = await fetch(`${pagesUnconfigured.baseUrl}/api/health`);
     assert.equal(res.status, 200);
@@ -704,8 +727,113 @@ try {
     })).json();
     assert.equal(activeOut.released, true);
   });
+
+  await runTest('16. Same-origin /api/auth/role endpoint validates body & JWT, resolves admin/staff roles, and rejects missing/invalid/unlisted tokens', async () => {
+    const missingAuth = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(missingAuth.status, 401);
+    assert.equal((await missingAuth.json()).code, 'AUTH_TOKEN_MISSING');
+
+    const badJson = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1')}` },
+      body: '{invalid-json',
+    });
+    assert.equal(badJson.status, 400);
+    assert.equal((await badJson.json()).code, 'VALIDATION_ERROR');
+
+    const wrongAudRole = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1', { aud: 'other-project' })}` },
+      body: '{}',
+    });
+    assert.equal(wrongAudRole.status, 401);
+    assert.equal((await wrongAudRole.json()).code, 'TOKEN_INVALID_OR_EXPIRED');
+
+    const expiredRole = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1', { exp: Math.floor(Date.now() / 1000) - 300 })}` },
+      body: '{}',
+    });
+    assert.equal(expiredRole.status, 401);
+    assert.equal((await expiredRole.json()).backendCode, 'PGRST303');
+
+    const adminRoleRes = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1')}` },
+      body: '{}',
+    });
+    assert.equal(adminRoleRes.status, 200);
+    assert.deepEqual(await adminRoleRes.json(), { allowed: true, role: 'admin' });
+
+    const staffRoleRes = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-staff-1')}` },
+      body: '{}',
+    });
+    assert.equal(staffRoleRes.status, 200);
+    assert.deepEqual(await staffRoleRes.json(), { allowed: true, role: 'staff' });
+
+    const unlistedRoleRes = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-unlisted-99')}` },
+      body: '{}',
+    });
+    assert.equal(unlistedRoleRes.status, 403);
+    assert.equal((await unlistedRoleRes.json()).code, 'ACCOUNT_NOT_AUTHORIZED');
+  });
 } finally {
   if (pagesConfigured) await pagesConfigured.stop();
+}
+
+// Phase 3: Public VITE_* Config Fallback Without Secret Keys (matches live Cloudflare rd-dashboard-web env)
+let pagesPublicViteOnly = null;
+try {
+  pagesPublicViteOnly = await startWranglerPagesDev({
+    SUPABASE_URL: '',
+    SUPABASE_PUBLISHABLE_KEY: '',
+    SUPABASE_SECRET_KEY: '',
+    SUPABASE_SERVICE_ROLE_KEY: '',
+    VITE_SUPABASE_URL: mockBackend.baseUrl,
+    VITE_SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    VITE_FIREBASE_PROJECT_ID: projectId,
+    RD_FIREBASE_JWKS_URL: `${mockBackend.baseUrl}/jwks`,
+  });
+
+  await runTest('17. Same-origin /api/auth/role works with public VITE_SUPABASE_* bindings when SUPABASE_SECRET_KEY is absent', async () => {
+    const health = await (await fetch(`${pagesPublicViteOnly.baseUrl}/api/health`)).json();
+    assert.equal(health.capabilities.supabaseBackendConfigured, false);
+    assert.equal(health.capabilities.deviceSessionsPersistent, false);
+
+    const adminRes = await fetch(`${pagesPublicViteOnly.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1')}` },
+      body: '{}',
+    });
+    assert.equal(adminRes.status, 200);
+    assert.deepEqual(await adminRes.json(), { allowed: true, role: 'admin' });
+
+    const staffRes = await fetch(`${pagesPublicViteOnly.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-staff-1')}` },
+      body: '{}',
+    });
+    assert.equal(staffRes.status, 200);
+    assert.deepEqual(await staffRes.json(), { allowed: true, role: 'staff' });
+
+    const unlistedRes = await fetch(`${pagesPublicViteOnly.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-unlisted-99')}` },
+      body: '{}',
+    });
+    assert.equal(unlistedRes.status, 403);
+    assert.equal((await unlistedRes.json()).code, 'ACCOUNT_NOT_AUTHORIZED');
+  });
+} finally {
+  if (pagesPublicViteOnly) await pagesPublicViteOnly.stop();
   await mockBackend.close();
 }
 

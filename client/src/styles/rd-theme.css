@@ -18555,6 +18555,135 @@ table td,
   margin-top: 0.35rem;
 }
 
+/* TV Display Settings View — Light Warm Glassmorphism Polish */
+.display-settings-hero h2 {
+  color: var(--rd-ink);
+  font-family: var(--rd-font-display);
+  font-weight: 850;
+}
+
+.display-settings-hero p {
+  color: var(--rd-ink-muted);
+}
+
+.display-settings-panel-heading > span,
+.display-settings-panel-heading > div:first-child > span {
+  color: var(--rd-primary);
+}
+
+.display-settings-panel-heading h3 {
+  color: var(--rd-ink);
+  font-family: var(--rd-font-display);
+  font-weight: 800;
+}
+
+.display-settings-panel-heading p {
+  color: var(--rd-ink-muted);
+}
+
+.display-settings-layout:hover:not(:disabled) {
+  border-color: var(--rd-brand-orange) !important;
+  background: rgba(255, 255, 255, 0.94) !important;
+  transform: translateY(-1px);
+}
+
+.display-settings-layout-icon {
+  background: rgba(241, 107, 54, 0.08);
+  border: 1px solid var(--rd-outline-soft);
+  color: var(--rd-ink-muted);
+}
+
+.display-settings-layout.is-selected .display-settings-layout-icon {
+  background: rgba(241, 107, 54, 0.16);
+  border-color: rgba(241, 107, 54, 0.42);
+  color: var(--rd-primary);
+}
+
+.display-settings-layout strong {
+  color: var(--rd-ink);
+}
+
+.display-settings-layout small {
+  color: var(--rd-ink-muted);
+}
+
+.display-settings-layout-check {
+  color: var(--rd-primary);
+}
+
+.display-settings-stations-panel .display-settings-selection-actions button {
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--rd-outline);
+  border-radius: 10px;
+  color: var(--rd-ink);
+  box-shadow: 0 2px 6px rgba(169, 56, 0, 0.06);
+}
+
+.display-settings-stations-panel .display-settings-selection-actions button:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: var(--rd-brand-orange);
+  color: var(--rd-primary);
+}
+
+.display-station-group {
+  background: rgba(255, 248, 242, 0.65);
+  border: 1px solid var(--rd-outline-soft);
+}
+
+.display-station-group legend {
+  background: #fffbf7;
+  border: 1px solid var(--rd-outline-soft);
+  border-radius: 999px;
+  color: var(--rd-primary);
+}
+
+.display-station-option:hover {
+  border-color: rgba(241, 107, 54, 0.48) !important;
+  background: rgba(255, 255, 255, 0.94) !important;
+}
+
+.display-station-option input[type='checkbox'] {
+  color-scheme: light;
+  accent-color: var(--rd-brand-orange);
+}
+
+.display-station-option > span {
+  color: var(--rd-ink);
+}
+
+.display-station-option.is-selected > span {
+  color: var(--rd-on-primary-container);
+}
+
+.display-station-option > svg {
+  color: var(--rd-primary);
+}
+
+.display-station-option:focus-within {
+  outline: 2px solid var(--rd-brand-orange);
+  outline-offset: 2px;
+}
+
+.display-settings-privacy {
+  color: var(--rd-ink-muted);
+}
+
+.display-settings-privacy > svg {
+  color: var(--rd-primary);
+}
+
+.display-settings-privacy strong {
+  color: var(--rd-ink);
+}
+
+.display-settings-privacy small {
+  color: var(--rd-ink-muted);
+}
+
+.display-settings-loading {
+  color: var(--rd-ink-muted);
+}
+
 /* Reduced Motion Respect */
 @media (prefers-reduced-motion: reduce) {
   *,

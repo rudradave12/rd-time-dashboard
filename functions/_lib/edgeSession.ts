@@ -80,13 +80,20 @@ export function normalizeSupabaseUrl(raw: string | undefined): string {
 }
 
 export function resolveBackendConfig(env: PagesEnv) {
-  const supabaseUrl = normalizeSupabaseUrl(env.SUPABASE_URL);
+  const publicEnv = env as unknown as {
+    readonly VITE_SUPABASE_URL?: string;
+    readonly VITE_SUPABASE_PUBLISHABLE_KEY?: string;
+    readonly VITE_FIREBASE_PROJECT_ID?: string;
+  };
+  const supabaseUrl = normalizeSupabaseUrl(env.SUPABASE_URL || publicEnv.VITE_SUPABASE_URL);
   const serviceRoleKey = String(
     env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '',
   ).trim();
-  const publishableKey = String(env.SUPABASE_PUBLISHABLE_KEY || '').trim();
+  const publishableKey = String(
+    env.SUPABASE_PUBLISHABLE_KEY || publicEnv.VITE_SUPABASE_PUBLISHABLE_KEY || '',
+  ).trim();
   const firebaseProjectId = String(
-    env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID,
+    env.FIREBASE_PROJECT_ID || publicEnv.VITE_FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID,
   ).trim();
   const ttlRaw = Number(env.DEVICE_SESSION_TTL_HOURS);
   const ttlHours = Number.isFinite(ttlRaw) ? Math.max(1, Math.min(Math.round(ttlRaw), 168)) : 12;
@@ -222,7 +229,10 @@ export async function verifyFirebaseJwtEdge(
   token: string,
   projectId: string,
   jwksUrl: string,
-): Promise<{ readonly ok: true; readonly identity: VerifiedFirebaseJwt } | { readonly ok: false; readonly expired: boolean }> {
+): Promise<
+  | { readonly ok: true; readonly identity: VerifiedFirebaseJwt }
+  | { readonly ok: false; readonly expired: boolean; readonly unavailable?: boolean }
+> {
   const parts = token.split('.');
   if (parts.length !== 3) {
     return { ok: false, expired: false };
@@ -276,11 +286,21 @@ export async function verifyFirebaseJwtEdge(
     return { ok: false, expired: true };
   }
 
+  let keys: Map<string, JsonWebKey>;
   try {
-    let keys = await fetchJwksForUrl(jwksUrl, false);
+    keys = await fetchJwksForUrl(jwksUrl, false);
+  } catch {
+    return { ok: false, expired: false, unavailable: true };
+  }
+
+  try {
     let jwk = keys.get(header.kid);
     if (!jwk) {
-      keys = await fetchJwksForUrl(jwksUrl, true);
+      try {
+        keys = await fetchJwksForUrl(jwksUrl, true);
+      } catch {
+        return { ok: false, expired: false, unavailable: true };
+      }
       jwk = keys.get(header.kid);
     }
     if (!jwk || !jwk.n || !jwk.e) {
@@ -951,4 +971,88 @@ export async function probeCapabilitiesEdge(env: PagesEnv) {
     walletSplitSupported,
     productionReady,
   };
+}
+
+export async function callSupabaseRpcWithCallerToken<T>(
+  rpcName: string,
+  callerIdToken: string,
+  env: PagesEnv,
+): Promise<
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly code: string;
+      readonly backendCode: string | null;
+      readonly error: string;
+    }
+> {
+  const cfg = resolveBackendConfig(env);
+  if (!cfg.supabaseUrl || !cfg.publishableKey) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'SUPABASE_NOT_CONFIGURED',
+      backendCode: 'SUPABASE_NOT_CONFIGURED',
+      error: 'Supabase configuration is missing.',
+    };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/${rpcName}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: cfg.publishableKey,
+        Authorization: `Bearer ${callerIdToken}`,
+      },
+      body: '{}',
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'NETWORK_ERROR',
+      backendCode: 'NETWORK_ERROR',
+      error: err instanceof Error ? err.message : 'Role verification request failed.',
+    };
+  }
+
+  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!response.ok) {
+    const pgCode =
+      payload && typeof payload === 'object' && typeof payload.code === 'string'
+        ? payload.code.trim()
+        : `HTTP_${response.status}`;
+    const pgMessage =
+      payload && typeof payload === 'object' && typeof payload.message === 'string'
+        ? payload.message
+        : `HTTP ${response.status}`;
+
+    const code =
+      pgCode === 'PGRST301' || pgCode === 'PGRST303'
+        ? 'TOKEN_INVALID_OR_EXPIRED'
+        : pgCode === '42501'
+          ? 'PERMISSION_DENIED'
+          : pgCode === 'PGRST202' || pgCode === '42883' || pgCode === '42P01' || pgCode === '42703' || response.status === 404 || response.status === 405
+            ? 'SCHEMA_OR_RPC_MISSING'
+            : response.status === 401
+              ? 'TOKEN_INVALID_OR_EXPIRED'
+              : response.status === 403
+                ? 'PERMISSION_DENIED'
+                : response.status >= 500 || response.status === 429
+                  ? 'SERVER_UNAVAILABLE'
+                  : 'ROLE_CHECK_FAILED';
+
+    return {
+      ok: false,
+      status: response.status,
+      code,
+      backendCode: pgCode,
+      error: pgMessage,
+    };
+  }
+
+  return { ok: true, data: payload as T };
 }

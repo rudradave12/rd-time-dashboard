@@ -17,7 +17,8 @@ import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
 import { useLiveSessions } from './hooks/useLiveSessions.ts';
 import { fetchConflictsApi } from './services/api.ts';
 import { DashboardAccessGate } from './components/auth/DashboardAccessGate.tsx';
-import { firebaseAuth, signOutFromFirebase } from './services/firebase.ts';
+import { firebaseAuth, getFirebaseIdToken, signOutFromFirebase } from './services/firebase.ts';
+import { releaseDeviceSession } from './services/deviceSessionApi.ts';
 import { useOverlayScrollLock } from './hooks/useOverlayScrollLock.ts';
 import { printerService } from './services/printerService.ts';
 import { SessionCompletionToast } from './components/session/SessionCompletionToast.tsx';
@@ -414,6 +415,8 @@ function DashboardWorkspace() {
     } catch {
       // ignore storage access errors
     }
+    const token = await getFirebaseIdToken(false).catch(() => null);
+    await releaseDeviceSession(token).catch(() => undefined);
     resetSocket();
     await signOutFromFirebase();
   };

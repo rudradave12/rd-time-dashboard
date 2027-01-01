@@ -409,3 +409,155 @@ test('resolveVerifiedAccountRoleFromRpc does not retry PGRST301/42501/PGRST202 a
   assert.equal(timeoutRes.code, 'NETWORK_ERROR');
   assert.equal(timeoutRes.httpStatus, 0);
 });
+
+test('resolveVerifiedAccountRoleFromRpc retries transient network failures when enabled and uses same-origin edge fallback safely', async () => {
+  let attemptCount = 0;
+  const recoveredOnRetry = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'secret-transient-retry',
+    maxTransientRetries: 2,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      attemptCount += 1;
+      if (attemptCount < 3) {
+        throw new TypeError('Failed to fetch');
+      }
+      return jsonResponse('admin', 200);
+    },
+    onDiagnostic: () => undefined,
+  });
+  assert.equal(recoveredOnRetry.allowed, true);
+  assert.equal(recoveredOnRetry.role, 'admin');
+  assert.equal(attemptCount, 3);
+
+  const seenUrls: string[] = [];
+  const recoveredViaEdgeFallback = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'secret-edge-fallback',
+    maxTransientRetries: 1,
+    retryDelayMs: 0,
+    sameOriginFallbackPath: '/api/auth/role',
+    fetchImpl: async (url) => {
+      const s = String(url);
+      seenUrls.push(s);
+      if (s === '/api/auth/role') {
+        return jsonResponse({ allowed: true, role: 'staff' }, 200);
+      }
+      throw new TypeError('Failed to fetch');
+    },
+    onDiagnostic: () => undefined,
+  });
+  assert.equal(recoveredViaEdgeFallback.allowed, true);
+  assert.equal(recoveredViaEdgeFallback.role, 'staff');
+  assert.equal(seenUrls.filter((u) => u === '/api/auth/role').length, 1);
+
+  const deniedViaEdgeFallback = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'secret-edge-denied',
+    maxTransientRetries: 0,
+    sameOriginFallbackPath: '/api/auth/role',
+    fetchImpl: async (url) => {
+      if (String(url) === '/api/auth/role') {
+        return jsonResponse({ allowed: false, code: 'ACCOUNT_NOT_AUTHORIZED' }, 403);
+      }
+      throw new TypeError('Failed to fetch');
+    },
+    onDiagnostic: () => undefined,
+  });
+  assert.equal(deniedViaEdgeFallback.allowed, false);
+  assert.equal(deniedViaEdgeFallback.code, 'ACCOUNT_NOT_AUTHORIZED');
+});
+
+test('resolveVerifiedAccountRoleFromRpc avoids browser Illegal invocation when fetch receiver is checked and classifies fallback errors cleanly', async () => {
+  function strictWindowStyleFetch(this: unknown, url: string | URL | Request): Promise<Response> {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+    }
+    if (String(url).includes('/rest/v1/rpc/rd_get_current_firebase_role')) {
+      return Promise.resolve(jsonResponse('admin', 200));
+    }
+    return Promise.resolve(jsonResponse({ allowed: true, role: 'staff' }, 200));
+  }
+
+  const directOk = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'secret-strict-receiver-ok',
+    fetchImpl: strictWindowStyleFetch as unknown as typeof fetch,
+    onDiagnostic: () => undefined,
+  });
+  assert.equal(directOk.allowed, true);
+  assert.equal(directOk.role, 'admin');
+
+  const configMissingDiag: unknown[] = [];
+  const configMissingRes = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'secret-edge-unconfigured',
+    maxTransientRetries: 0,
+    sameOriginFallbackPath: '/api/auth/role',
+    fetchImpl: async (url) => {
+      if (String(url) === '/api/auth/role') {
+        return jsonResponse({ code: 'SUPABASE_NOT_CONFIGURED', error: 'Supabase role verification backend is not configured.' }, 503);
+      }
+      throw new TypeError('Failed to fetch');
+    },
+    onDiagnostic: (d) => configMissingDiag.push(d),
+  });
+  assert.equal(configMissingRes.allowed, false);
+  assert.equal(configMissingRes.code, 'CONFIG_MISSING');
+  assert.equal(configMissingRes.httpStatus, 503);
+
+  const nonJsonDiag: Array<{ backendCode: string | null; httpStatus: number | null; category: string }> = [];
+  const nonJsonFallbackRes = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'secret-edge-404',
+    maxTransientRetries: 0,
+    sameOriginFallbackPath: '/api/auth/role',
+    fetchImpl: async (url) => {
+      if (String(url) === '/api/auth/role') {
+        return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+      }
+      throw new TypeError('Failed to fetch');
+    },
+    onDiagnostic: (d) => nonJsonDiag.push({ backendCode: d.backendCode, httpStatus: d.httpStatus, category: d.category }),
+  });
+  assert.equal(nonJsonFallbackRes.allowed, false);
+  assert.equal(nonJsonFallbackRes.code, 'SCHEMA_OR_RPC_MISSING');
+  assert.equal(nonJsonFallbackRes.httpStatus, 404);
+  assert.match(nonJsonFallbackRes.error || '', /HTTP 404/i);
+  assert.ok(nonJsonDiag.some((d) => d.backendCode === 'EDGE_ENDPOINT_NOT_ROUTED_HTTP_404' && d.httpStatus === 404));
+
+  const edge500Res = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'secret-edge-500',
+    maxTransientRetries: 0,
+    sameOriginFallbackPath: '/api/auth/role',
+    fetchImpl: async (url) => {
+      if (String(url) === '/api/auth/role') {
+        return jsonResponse({ code: 'INTERNAL_FUNCTION_ERROR', error: 'Unexpected error' }, 500);
+      }
+      throw new TypeError('Failed to fetch');
+    },
+    onDiagnostic: () => undefined,
+  });
+  assert.equal(edge500Res.allowed, false);
+  assert.equal(edge500Res.code, 'SERVER_UNAVAILABLE');
+  assert.equal(edge500Res.httpStatus, 500);
+  assert.equal(edge500Res.retryable, false);
+  assert.match(edge500Res.error || '', /HTTP 500/i);
+
+  const direct404Res = classifyRoleVerificationError({}, 404);
+  assert.equal(direct404Res.code, 'SCHEMA_OR_RPC_MISSING');
+  assert.match(direct404Res.message, /HTTP 404/i);
+
+  const direct500Res = classifyRoleVerificationError({}, 500);
+  assert.equal(direct500Res.code, 'SERVER_UNAVAILABLE');
+  assert.equal(direct500Res.retryable, false);
+  assert.match(direct500Res.message, /HTTP 500/i);
+});
