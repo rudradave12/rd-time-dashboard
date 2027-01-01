@@ -21,6 +21,7 @@ const commands = [
   ['node', ['scripts/test-history-integrity.mjs']],
   ['node', ['scripts/test-next-available-mode.mjs', '--unit-only']],
   ['node', ['scripts/test-upgrade-regressions.mjs']],
+  ['node', ['scripts/test-production-cutover-migrations.mjs']],
   ['node', ['scripts/security-audit-gate.mjs']],
   [
     npmCmd,
@@ -57,4 +58,4 @@ for (const [cmd, args] of commands) {
   }
 }
 
-console.log('\nAll 16 test suite commands PASSED.\n');
+console.log(`\nAll ${commands.length} test suite commands PASSED.\n`);
