@@ -487,6 +487,7 @@ async function runSuite() {
     '20261227120000_rd_device_session_postgrest_enforcement.sql',
     '20261227150000_rd_member_activity_ledger_and_void_integrity.sql',
     '20270101120000_rd_security_gate_hardening.sql',
+    '20270101140000_rd_production_security_remediation.sql',
   ];
 
   const adminApp = initAdminApp({ projectId: PROJECT_ID }, 'e2e-login-admin');

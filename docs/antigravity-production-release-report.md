@@ -812,3 +812,35 @@ Remaining external blockers required before marking `READY`:
   - Built-in Cloudflare Pages Git auto-deploy is STILL enabled (`source.config.production_deployments_enabled: true`, `preview_deployment_setting: "none"`). Once the PR merges into `main`, both Cloudflare Git Integration and `.github/workflows/deploy-cloudflare-pages.yml` would race to deploy `main` unless Git production auto-deploys are disabled in Cloudflare Pages settings.
   - Only the 9 `VITE_*` variables exist in Cloudflare `rd-dashboard-web` env (`prod_env_keys` & `preview_env_keys`). Server-side `SUPABASE_SECRET_KEY`, `FIREBASE_ADMIN_REVOCATION_ENABLED`, and `GOOGLE_SERVICE_ACCOUNT_JSON` remain absent: `/api/auth/role` (`200 OK` via `VITE_SUPABASE_*`) and fallback `DashboardAccessGate` (`deviceSessionsPersistent: false`) allow standard counter login once deployed, while `/api/ready` and `/api/auth/session/*` remain `503` until `SUPABASE_SECRET_KEY` is bound.
 - **Supabase Production (`dlswlqfmxmcbqtdzsfjf`):** Confirmed untouched at `81` applied migrations (`20261226172557`). Pending local migrations `20261227120000`, `20261227150000`, and `20270101120000` remain unapplied per release boundary rules.
+
+---
+
+## K. Supabase Production Security Audit & Forward-Only Remediation (`20270101140000`)
+
+### 1. Live Production Read-Only Baseline (`dlswlqfmxmcbqtdzsfjf`)
+- **Project & Engine:** `rd-time-webapp` (`dlswlqfmxmcbqtdzsfjf`, `ap-south-1`, `ACTIVE_HEALTHY`, PostgreSQL `17.6.1.166`).
+- **Applied Migrations:** `81` migrations verified in `supabase_migrations.schema_migrations` up to head `20261226172557`; live database and data remain 100% unmodified (`pos_bills`: 5, `session_bills`: 13, `wallet_members`: 1, `sessions`: 1,423, `bookings`: 171 — zero orphaned/unbalanced/negative/drift rows).
+- **Backup Status Check (`npx supabase backups list --project-ref dlswlqfmxmcbqtdzsfjf`):** Reports `walg_enabled: true`, `pitr_enabled: false`, `backups: []`. Physical/PITR backups are not provisioned via CLI — a manual logical backup (`pg_dump` or verified Supabase Dashboard backup) is an explicit mandatory gate before operator cutover.
+- **Supabase Security Advisor BEFORE Baseline:**
+  - `anon_security_definer_function_executable`: `1` `WARN` (`public.get_public_display()` — intentional anonymous `/display` TV feed returning anonymized labels `'Customer'` / `'Booking'` and zero PII/wallet/financial fields).
+  - `authenticated_security_definer_function_executable`: `67` `WARN` (including direct client session-lifecycle bypasses `rd_check_or_claim_staff_session`, `rd_verify_staff_session`, `rd_takeover_staff_session`, `rd_release_staff_session`, deprecated `rd_get_food_menu_role`, unlocked `rd_reschedule_booking_group`, alongside legitimate Firebase-gated staff/admin POS, session billing, wallet, history, and food-menu RPCs).
+  - `extension_in_public`: `1` `WARN` (`pg_net`, `extrelocatable = false`; actively used by `pg_cron` job #1 `rd_trigger_scheduled_edge_jobs()` — retained intentionally).
+  - `rls_enabled_no_policy`: `16` `INFO` across Category A service-role/RPC-only tables (`12` in `public` + `4` in `rd_internal`, plus `rd_internal.staff_device_auth_watermarks` introduced by pending `20261227120000` for `17` total).
+  - Additional code audit finding: `rd_internal.current_firebase_account_role()` omitted explicit rejection of Firebase anonymous tokens (`sign_in_provider = 'anonymous'`), and `postgres` role default privileges (`pg_default_acl`) lacked global function-execute revocation from `PUBLIC`.
+
+### 2. Pending Cutover Order (4 Forward-Only Migrations)
+| Order | Migration File | SHA-256 |
+|---|---|---|
+| 1 | `20261227120000_rd_device_session_postgrest_enforcement.sql` | `f8e1dedb383a8010b6bacba3efca2d4c688387e0978a202b074d21b9adf755ad` |
+| 2 | `20261227150000_rd_member_activity_ledger_and_void_integrity.sql` | `3848c5811a9151d7522e295d7b6f9823279cf7cbacb28750c17ccca23e868a07` |
+| 3 | `20270101120000_rd_security_gate_hardening.sql` | `89e05948b35f19724b2948f4587dffdca4304e7a11104d5d2120fefded0e9ffd` |
+| 4 | `20270101140000_rd_production_security_remediation.sql` | `3726fdc1c12efb329fa4b5e49d58dc255f4cb999dd9238cc09a8fc1c581c66d4` |
+
+### 3. Remediation Summary (`20270101140000_rd_production_security_remediation.sql`)
+1. **Anonymous Firebase Rejection in `rd_internal.current_firebase_account_role()`:** Enforces `coalesce(auth.jwt()->'firebase'->>'sign_in_provider', '') <> 'anonymous'` while keeping step-1 login compatibility before device-session claim.
+2. **Closed Direct PostgREST Bypass & Deprecated/Unlocked RPCs (`service_role` only):** Revoked `PUBLIC`, `anon`, and `authenticated` `EXECUTE` from `rd_check_or_claim_staff_session`, `rd_verify_staff_session`, `rd_takeover_staff_session`, `rd_release_staff_session`, `rd_get_food_menu_role`, and `rd_reschedule_booking_group` (runtime callers use `/api/auth/session/*` -> `rd_backend_*` and `rd_apply_mutation('reschedule_booking_group', ...)`).
+3. **Immutable Empty `search_path` Pinning:** Pinned `SET search_path TO ''` on all `19` previously mutable `authenticated`-exposed `SECURITY DEFINER` RPCs (including `rd_reschedule_booking_group` above), `26` internal `SECURITY DEFINER` helpers, and `9` `INVOKER`/trigger functions (`54` pinned to `''` plus `rd_trigger_scheduled_edge_jobs()` pinned to `'pg_catalog', 'vault', 'net'`; `55` `ALTER FUNCTION` updates total).
+4. **Explicit Deny-All RLS Policies Across All `17` Category A Tables:** Added `FOR ALL USING (false) WITH CHECK (false)` policies alongside `REVOKE ALL ... FROM PUBLIC, anon, authenticated` across all `12` internal/wallet/audit/receipt tables in `public` and all `5` tables in `rd_internal` (`rls_enabled_no_policy` reduced from `16` -> `0`).
+5. **Default Function Privilege Hardening:** Added `ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, anon, authenticated` globally and per schema (`public`, `rd_internal`), blocking un-granted execution on newly created functions unless explicitly allowed.
+6. **Verified Intentional Exceptions Retained:** `public.get_public_display()` remains `anon`-executable (no PII/phone/payment fields); remaining `authenticated` `SECURITY DEFINER` RPCs enforce verified Firebase allowlist, role separation, and active device-session watermarks over a read-restricted table model; `pg_net` remains in `public` because `extrelocatable = false`.
+

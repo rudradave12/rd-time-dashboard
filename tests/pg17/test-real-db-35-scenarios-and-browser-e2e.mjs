@@ -312,6 +312,7 @@ async function runSuiteInsideEmulator() {
     '20261227120000_rd_device_session_postgrest_enforcement.sql',
     '20261227150000_rd_member_activity_ledger_and_void_integrity.sql',
     '20270101120000_rd_security_gate_hardening.sql',
+    '20270101140000_rd_production_security_remediation.sql',
   ];
 
   const adminApp = initAdminApp({ projectId: PROJECT_ID }, 'm35-admin');
@@ -565,7 +566,7 @@ async function runSuiteInsideEmulator() {
       await signOutViaUi(cdp1);
     });
 
-    // Helper for real `@supabase/supabase-js` clients authenticated via real Firebase Auth Emulator
+    // Helper for real `@supabase/supabase-js` clients authenticated via real Firebase Auth Emulator + PG17 device session
     async function createRealSupabaseClientFor(email) {
       const appName = `node-cli-${email}-${Math.random().toString(36).slice(2, 7)}`;
       const fbApp = initClientApp(
@@ -575,12 +576,47 @@ async function runSuiteInsideEmulator() {
       fbClientApps.push(fbApp);
       const auth = getClientAuth(fbApp);
       connectAuthEmulator(auth, emuOrigin, { disableWarnings: true });
-      const cred = await signInWithEmailAndPassword(auth, email, PASS_FIXTURE);
+      let cred = await signInWithEmailAndPassword(auth, email, PASS_FIXTURE);
+      const sessionId = `node_sess_${crypto.randomUUID().replace(/-/g, '')}`;
+      const claimSession = async () => {
+        const tok = await cred.user.getIdToken(true);
+        const chk = await fetch(`${bridge.baseUrl}/api/auth/session/check`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tok}`,
+          },
+          body: JSON.stringify({ sessionId, deviceLabel: `Node ${email}` }),
+        });
+        const chkJson = await chk.json().catch(() => ({}));
+        if (!chk.ok || (chkJson.status !== 'CLAIMED' && chkJson.status !== 'ACTIVE_SAME_DEVICE')) {
+          throw new Error(`Node session claim failed for ${email}: HTTP ${chk.status} ${JSON.stringify(chkJson)}`);
+        }
+        await cred.user.getIdToken(true);
+      };
+      const releaseSession = async () => {
+        const tok = await cred.user.getIdToken(false).catch(() => null);
+        if (!tok) return;
+        await fetch(`${bridge.baseUrl}/api/auth/session/signout`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tok}`,
+          },
+          body: JSON.stringify({ sessionId }),
+        });
+        await auth.signOut().catch(() => {});
+      };
+      const reSignInAndClaim = async () => {
+        cred = await signInWithEmailAndPassword(auth, email, PASS_FIXTURE);
+        await claimSession();
+      };
+      await claimSession();
       const client = createClient(bridge.baseUrl, 'pg17-bridge-publishable-key', {
         auth: { persistSession: false, autoRefreshToken: false },
         accessToken: async () => cred.user.getIdToken(false),
       });
-      return { auth, cred, client };
+      return { auth, cred, client, claimSession, releaseSession, reSignInAndClaim };
     }
 
     const nodeAdmin1 = await createRealSupabaseClientFor('emu-admin1@rdgamezone.test');
@@ -1233,6 +1269,9 @@ async function runSuiteInsideEmulator() {
     const splitBill = globalThis.__M35_SPLIT_BILL__;
 
     // Now test S29, S30, S31, S32, S33, S34, S35 INSIDE REAL MULTI-TAB CHROMIUM + PG17!!
+    // Release Node Admin 1 session cleanly so single-device enforcement lets Chromium UI claim Admin 1 without conflict
+    await nodeAdmin1.releaseSession();
+    await new Promise((r) => setTimeout(r, 1100));
     await signInViaUi(cdp1, 'emu-admin1@rdgamezone.test', PASS_FIXTURE);
     await cdp1.waitFor('document.querySelector("#nav-dashboard")', 'Admin 1 logged into real dashboard');
 
@@ -1263,19 +1302,19 @@ async function runSuiteInsideEmulator() {
         db,
         `SELECT void_mutation_id FROM public.pos_bills WHERE id = '${splitBill.billId}'::uuid;`,
       );
-      const { data: idemReplay, error: idemErr } = await nodeAdmin1.client.rpc('rd_pos_delete_bill', {
+      const { data: idemReplay, error: idemErr } = await nodeAdmin2.client.rpc('rd_pos_delete_bill', {
         p_payload: { billId: splitBill.billId, expectedVersion: 1, acknowledged: true },
         p_mutation_id: voidMut,
       });
       assert.equal(idemErr, null, idemErr?.message);
       assert.equal(idemReplay.ok, true);
-      const { error: mismatchPayloadErr } = await nodeAdmin1.client.rpc('rd_pos_delete_bill', {
+      const { error: mismatchPayloadErr } = await nodeAdmin2.client.rpc('rd_pos_delete_bill', {
         p_payload: { billId: splitBill.billId, acknowledged: true, deletionReason: 'Different replay payload' },
         p_mutation_id: voidMut,
       });
       assert.ok(mismatchPayloadErr);
       assert.equal(mismatchPayloadErr.code, '23505');
-      const { error: dupVoidErr } = await nodeAdmin1.client.rpc('rd_pos_delete_bill', {
+      const { error: dupVoidErr } = await nodeAdmin2.client.rpc('rd_pos_delete_bill', {
         p_payload: { billId: splitBill.billId, acknowledged: true, deletionReason: 'Second void attempt' },
         p_mutation_id: 'm35-pos-dup-void',
       });
@@ -1378,6 +1417,10 @@ async function runSuiteInsideEmulator() {
     });
 
     console.log('\n--- SECTION C: PART I INDEPENDENT SQL RECONCILIATION & CONCURRENCY INTEGRITY ---');
+
+    // Release Chromium Admin 1 UI session and freshly authenticate nodeAdmin1 for concurrent dual-admin race checks
+    await signOutViaUi(cdp1);
+    await nodeAdmin1.reSignInAndClaim();
 
     await check('I01', 'Independent SQL reconciliation matches rd_get_wallet_member_profile across all 16 metrics for RD-770001', async () => {
       // Refresh Admin 2 token for clean SQL-vs-RPC comparison
