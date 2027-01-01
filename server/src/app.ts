@@ -1,4 +1,5 @@
 import express, { Express } from 'express';
+import rateLimit from 'express-rate-limit';
 import cors from 'cors';
 import path from 'path';
 import fs from 'fs';
@@ -26,34 +27,16 @@ function createRateLimiter(options: {
   readonly code: string;
   readonly message: string;
 }) {
-  const buckets = new Map<string, { count: number; resetAt: number }>();
-  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const now = Date.now();
-    if (buckets.size > 2000) {
-      for (const [k, v] of buckets.entries()) {
-        if (v.resetAt <= now) buckets.delete(k);
-      }
-    }
-    const key = req.ip || req.socket.remoteAddress || 'unknown';
-    const current = buckets.get(key);
-    if (!current || current.resetAt <= now) {
-      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
-      next();
-      return;
-    }
-    current.count += 1;
-    if (current.count > options.maxRequests) {
-      const retryAfterSeconds = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
-      res.setHeader('Retry-After', String(retryAfterSeconds));
-      res.status(429).json({
-        error: options.message,
-        code: options.code,
-        retryAfterSeconds,
-      });
-      return;
-    }
-    next();
-  };
+  return rateLimit({
+    windowMs: options.windowMs,
+    limit: options.maxRequests,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: options.message,
+      code: options.code,
+    },
+  });
 }
 
 export function createApp(): Express {
@@ -70,6 +53,12 @@ export function createApp(): Express {
     maxRequests: 300,
     code: 'API_RATE_LIMITED',
     message: 'Too many API requests from this client. Please slow down briefly.',
+  });
+  const staticRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 600,
+    code: 'STATIC_RATE_LIMITED',
+    message: 'Too many page requests from this client. Please slow down briefly.',
   });
 
   // Cloudflare Tunnel terminates public HTTPS at Cloudflare and forwards a
@@ -123,7 +112,7 @@ export function createApp(): Express {
   if (fs.existsSync(clientDistPath)) {
     app.use(express.static(clientDistPath));
 
-    app.get('*', (req, res, next) => {
+    app.get('*', staticRateLimiter, (req, res, next) => {
       if (req.path.startsWith('/api')) {
         return next();
       }

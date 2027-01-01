@@ -73,7 +73,8 @@ historyRouter.get('/:id', (req: Request, res: Response) => {
     const record = getHistoryDetailFromDb(String(req.params.id));
     res.json(record);
   } catch (error: any) {
-    console.error(`[API] Error fetching history detail for ${req.params.id}:`, error);
+    const safeId = String(req.params.id || '').slice(0, 80);
+    console.error('[API] Error fetching history detail:', safeId, error instanceof Error ? error.message : 'Unknown error');
     res.status(404).json({ error: error.message || 'History record not found' });
   }
 });

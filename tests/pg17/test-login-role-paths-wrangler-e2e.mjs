@@ -140,6 +140,12 @@ async function startAuthEmulatorRs256Gateway(emuHostPort) {
     return payload;
   }
 
+  const loopbackBase = new URL(`http://${emuHostPort}`);
+  if (!['127.0.0.1', 'localhost', '::1'].includes(loopbackBase.hostname)) {
+    throw new Error(`Refusing non-loopback emulator host: ${loopbackBase.hostname}`);
+  }
+  const allowedOrigin = loopbackBase.origin;
+
   const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', '*');
@@ -161,16 +167,25 @@ async function startAuthEmulatorRs256Gateway(emuHostPort) {
     req.on('data', (c) => chunks.push(c));
     req.on('end', async () => {
       const bodyBuf = Buffer.concat(chunks);
-      const upstreamHost =
-        reqUrl.pathname.startsWith('/v1/token')
-          ? `http://${emuHostPort}/securetoken.googleapis.com${reqUrl.pathname}${reqUrl.search}`
-          : reqUrl.pathname.startsWith('/v1/')
-            ? `http://${emuHostPort}/identitytoolkit.googleapis.com${reqUrl.pathname}${reqUrl.search}`
-            : `http://${emuHostPort}${reqUrl.pathname}${reqUrl.search}`;
+      const safePath = /^\/[a-zA-Z0-9._\-\/:~%]*$/.test(reqUrl.pathname) && !reqUrl.pathname.includes('..')
+        ? reqUrl.pathname
+        : '/';
+      const upstreamSuffix = safePath.startsWith('/v1/token')
+        ? `/securetoken.googleapis.com${safePath}`
+        : safePath.startsWith('/v1/')
+          ? `/identitytoolkit.googleapis.com${safePath}`
+          : safePath;
+      const upstreamUrl = new URL(upstreamSuffix, allowedOrigin);
+      upstreamUrl.search = reqUrl.search;
+      if (upstreamUrl.origin !== allowedOrigin) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid upstream origin' }));
+        return;
+      }
 
       const fwdHeaders = {};
       if (req.headers['content-type']) fwdHeaders['content-type'] = req.headers['content-type'];
-      const up = await fetch(upstreamHost, {
+      const up = await fetch(upstreamUrl, {
         method: req.method,
         headers: fwdHeaders,
         body: req.method === 'GET' || req.method === 'HEAD' ? undefined : bodyBuf,
@@ -368,7 +383,18 @@ class InterceptingCdpClient {
         fwdHeaders[k] = String(v);
       }
 
-      const upstream = await fetch(`${targetBase}${reqUrl.pathname}${reqUrl.search}`, {
+      const targetOrigin = new URL(targetBase).origin;
+      const safeProxyPath = /^\/[a-zA-Z0-9._\-\/:~%]*$/.test(reqUrl.pathname) && !reqUrl.pathname.includes('..')
+        ? reqUrl.pathname
+        : '/';
+      const proxyUrl = new URL(safeProxyPath, targetOrigin);
+      proxyUrl.search = reqUrl.search;
+      if (proxyUrl.origin !== targetOrigin) {
+        await this.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        return;
+      }
+
+      const upstream = await fetch(proxyUrl, {
         method: request.method,
         headers: fwdHeaders,
         body: request.postData !== undefined ? request.postData : undefined,
@@ -436,26 +462,55 @@ class InterceptingCdpClient {
     throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
   }
 
+  async callFn(fn, ...args) {
+    const win = await this.send('Runtime.evaluate', {
+      expression: 'globalThis',
+      returnByValue: false,
+    });
+    const res = await this.send('Runtime.callFunctionOn', {
+      objectId: win.result.objectId,
+      functionDeclaration: fn.toString(),
+      arguments: args.map((v) => ({ value: v })),
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'CDP callFn error');
+    }
+    return res.result?.value;
+  }
+
+  async waitForFn(predicateFn, description, timeoutMs = 18000, ...args) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const ok = await this.callFn(predicateFn, ...args).catch(() => false);
+      if (ok) return true;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 450)').catch(() => '');
+    throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
+  }
+
   async click(selector) {
-    await this.waitFor(`document.querySelector(${JSON.stringify(selector)})`, `selector ${selector}`);
-    await this.evalExpr(`(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
+    await this.waitForFn((sel) => Boolean(document.querySelector(sel)), `selector ${selector}`, 18000, selector);
+    await this.callFn((sel) => {
+      const el = document.querySelector(sel);
       el.scrollIntoView({ block: 'center', inline: 'center' });
       el.click();
-    })()`);
+    }, selector);
   }
 
   async setInput(selector, value) {
-    await this.waitFor(`document.querySelector(${JSON.stringify(selector)})`, `input ${selector}`);
-    await this.evalExpr(`(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
+    await this.waitForFn((sel) => Boolean(document.querySelector(sel)), `input ${selector}`, 18000, selector);
+    await this.callFn((sel, val) => {
+      const el = document.querySelector(sel);
       const proto = HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, ${JSON.stringify(value)});
-      else el.value = ${JSON.stringify(value)};
+      if (setter) setter.call(el, val);
+      else el.value = val;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    }, selector, value);
   }
 
   close() {
@@ -667,7 +722,7 @@ async function runSuite() {
 
         // Verify Settings page renders authoritative role label
         await cdp.click('#nav-settings');
-        await cdp.waitFor(`document.body.innerText.includes(${JSON.stringify(acc.expectedRoleLabel)})`, `${acc.expectedRoleLabel} label visible`);
+        await cdp.waitForFn((lbl) => document.body.innerText.includes(lbl), `${acc.expectedRoleLabel} label visible`, 18000, acc.expectedRoleLabel);
 
         // Verify protected RPC vs admin-only RBAC from authenticated session token in browser
         const rbacCheck = await cdp.evalExpr(`(async () => {
@@ -723,7 +778,7 @@ async function runSuite() {
         assert.equal(roleFallbackCall.status, 200);
 
         await cdp.click('#nav-settings');
-        await cdp.waitFor(`document.body.innerText.includes(${JSON.stringify(acc.expectedRoleLabel)})`, `${acc.expectedRoleLabel} label visible on Path 2`);
+        await cdp.waitForFn((lbl) => document.body.innerText.includes(lbl), `${acc.expectedRoleLabel} label visible on Path 2`, 18000, acc.expectedRoleLabel);
         await uiSignOut();
       }
     });
@@ -871,7 +926,7 @@ async function runSuite() {
         assert.equal(checkCall?.status, 200, `Expected 200 /api/auth/session/check for ${acc.email}`);
 
         await cdp.click('#nav-settings');
-        await cdp.waitFor(`document.body.innerText.includes(${JSON.stringify(acc.expectedRoleLabel)})`, `${acc.expectedRoleLabel} label visible in full session test`);
+        await cdp.waitForFn((lbl) => document.body.innerText.includes(lbl), `${acc.expectedRoleLabel} label visible in full session test`, 18000, acc.expectedRoleLabel);
 
         cdp.observedRequests.length = 0;
         await uiSignOut();

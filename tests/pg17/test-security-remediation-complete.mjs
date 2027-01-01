@@ -357,13 +357,12 @@ await runTestRunner('SUPABASE PRODUCTION SECURITY REMEDIATION SUITE (PG17)', asy
     await test('5. All 19 newly pinned (search_path="") RPCs execute cleanly at runtime without schema resolution errors', async () => {
       const bizDate = execSql(afterDb, `SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text;`).split('\n').pop();
 
-      // Seed setup, station, food category/item, active sessions & bookings cleanly via service_role
+      // Seed setup, station, food category/item, active sessions & bookings cleanly as test fixture owner
       execSql(
         afterDb,
         `
         BEGIN;
         SELECT set_config('request.jwt.claims', '{"role":"service_role"}', true);
-        SET LOCAL ROLE service_role;
         INSERT INTO public.setup_types (id, title, platform, display_size, allowed_player_counts)
         VALUES ('tv32_ps4', '32" TV • PS4', 'PS4', '32"', ARRAY[1,2]::smallint[])
         ON CONFLICT (id) DO NOTHING;

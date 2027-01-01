@@ -1,3 +1,5 @@
+import { cryptoRandomHex } from '../utils/cryptoRandom.ts';
+
 export type DeviceSessionCheckOutcome =
   | {
       readonly status: 'CLAIMED' | 'ACTIVE_SAME_DEVICE';
@@ -47,11 +49,7 @@ const DEVICE_SESSION_ID_KEY = 'rd_device_session_id';
 const DEVICE_SESSION_VERSION_KEY = 'rd_device_session_version';
 
 function createSessionId(): string {
-  const rand =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID().replace(/-/g, '')
-      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 18)}`;
-  return `sess_${rand}`;
+  return `sess_${cryptoRandomHex(16)}`;
 }
 
 export function getOrCreateDeviceSessionId(): string {

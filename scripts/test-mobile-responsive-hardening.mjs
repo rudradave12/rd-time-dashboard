@@ -546,6 +546,24 @@ class CdpClient {
     return r.result?.value;
   }
 
+  async callFn(fn, ...args) {
+    const win = await this.send('Runtime.evaluate', {
+      expression: 'globalThis',
+      returnByValue: false,
+    });
+    const r = await this.send('Runtime.callFunctionOn', {
+      objectId: win.result.objectId,
+      functionDeclaration: fn.toString(),
+      arguments: args.map((v) => ({ value: v })),
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (r.exceptionDetails) {
+      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'CDP callFn error');
+    }
+    return r.result?.value;
+  }
+
   async setDeviceMetrics(width, height, isMobile, isLandscape) {
     await this.send('Emulation.setDeviceMetricsOverride', {
       width,
@@ -560,15 +578,15 @@ class CdpClient {
   }
 
   async navigateTo(routePath, readySelector) {
-    await this.eval(`
-      window.history.pushState({}, '', ${JSON.stringify(routePath)});
+    await this.callFn(async (targetRoute, marker) => {
+      window.history.pushState({}, '', targetRoute);
       window.dispatchEvent(new PopStateEvent('popstate'));
       for (let i = 0; i < 300; i++) {
-        if (document.querySelector(${JSON.stringify(readySelector)})) break;
+        if (document.querySelector(marker)) break;
         await new Promise((r) => setTimeout(r, 50));
       }
       await new Promise((r) => setTimeout(r, 80));
-    `);
+    }, routePath, readySelector);
   }
 
   close() {
@@ -811,18 +829,18 @@ async function run() {
       for (const page of PAGES_TO_TEST) {
         await cdp.navigateTo(page.path, page.readySelector);
 
-        const metrics = await cdp.eval(`
+        const metrics = await cdp.callFn((readySelector) => {
           const sidebar = document.querySelector('.sidebar');
           const mobileNav = document.querySelector('.mobile-nav-dock');
           const rootEl = document.documentElement;
           return {
-            ready: Boolean(document.querySelector(${JSON.stringify(page.readySelector)})),
+            ready: Boolean(document.querySelector(readySelector)),
             innerWidth: window.innerWidth,
             scrollWidth: rootEl.scrollWidth,
             sidebarVisible: Boolean(sidebar && getComputedStyle(sidebar).display !== 'none'),
             mobileNavVisible: Boolean(mobileNav && getComputedStyle(mobileNav).display !== 'none'),
           };
-        `);
+        }, page.readySelector);
 
         check(metrics.ready, `${vp.name} · ${page.name}: screen rendered cleanly`);
         check(
@@ -966,11 +984,16 @@ async function run() {
     await cdp.navigateTo('/availability', '[data-testid="live-availability-view"]');
 
     const availCheck = await cdp.eval(`
-      const viewText = document.querySelector('[data-testid="live-availability-view"]')?.textContent || '';
+      let viewText = '';
+      for (let i = 0; i < 60; i++) {
+        viewText = document.querySelector('[data-testid="live-availability-view"]')?.textContent || '';
+        if (viewText.includes('OPEN TIMER') && viewText.includes('ACTIVE')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
       const overflow390 = document.documentElement.scrollWidth - window.innerWidth;
       return {
         hasAllKeySetups: viewText.includes('50 A PS5') && viewText.includes('PC-01') && viewText.includes('50 C PS4'),
-        hasOccupiedState: viewText.includes('Rohan Fixed Guest') || viewText.includes('OPEN TIMER') || viewText.includes('Occupied'),
+        hasOccupiedState: viewText.includes('ACTIVE') && viewText.includes('OPEN TIMER'),
         overflow390,
       };
     `);

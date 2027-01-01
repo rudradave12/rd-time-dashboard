@@ -77,6 +77,7 @@ import {
   GamingSetupIcon,
   PlayersCountSvg,
 } from '../gaming/GamingPlatformIcons.tsx';
+import { cryptoRandomHex } from '../../utils/cryptoRandom.ts';
 import '../../styles/gaming-rates.css';
 
 interface SubPageHeaderProps {
@@ -727,7 +728,7 @@ export function GamingSetupsManageView({
     setDurationDrafts((prev) => [
       ...prev,
       {
-        id: createDurationOptionId(nextMins, Math.random().toString(36).slice(2, 6)),
+        id: createDurationOptionId(nextMins, cryptoRandomHex(3)),
         label: nextLabel,
         durationMinutesStr: String(nextMins),
         priceStr: String(suggestedPrice),

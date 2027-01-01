@@ -37,15 +37,12 @@ import {
   type SwipeGestureState,
 } from '../../utils/swipeGesture.ts';
 import { MemberAvatar } from './MemberAvatar.tsx';
+import { cryptoRandomHex, cryptoRandomUuid } from '../../utils/cryptoRandom.ts';
 
 export type WalletNumpadMode = 'add' | 'deduct' | 'initial';
 
 function createWalletOpIdempotencyKey(prefix: 'topup' | 'deduct', memberUuid: string): string {
-  const rand =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-  return `${prefix}_${memberUuid.slice(0, 8)}_${rand}`;
+  return `${prefix}_${memberUuid.slice(0, 8)}_${cryptoRandomUuid() || cryptoRandomHex(6)}`;
 }
 
 interface WalletDedicatedNumpadScreenProps {

@@ -159,33 +159,62 @@ class CdpClient {
     });
   }
 
+  async callFn(fn, ...args) {
+    const win = await this.send('Runtime.evaluate', {
+      expression: 'globalThis',
+      returnByValue: false,
+    });
+    const res = await this.send('Runtime.callFunctionOn', {
+      objectId: win.result.objectId,
+      functionDeclaration: fn.toString(),
+      arguments: args.map((v) => ({ value: v })),
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'CDP callFn error');
+    }
+    return res.result?.value;
+  }
+
+  async waitForFn(predicateFn, description, timeoutMs = 15000, ...args) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const ok = await this.callFn(predicateFn, ...args).catch(() => false);
+      if (ok) return true;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 500)').catch(() => '');
+    throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
+  }
+
   async click(selector) {
-    await this.waitFor(`document.querySelector(${JSON.stringify(selector)})`, `selector ${selector}`);
-    await this.evalExpr(`(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
+    await this.waitForFn((sel) => Boolean(document.querySelector(sel)), `selector ${selector}`, 15000, selector);
+    await this.callFn((sel) => {
+      const el = document.querySelector(sel);
       el.scrollIntoView({ block: 'center', inline: 'center' });
       el.click();
-    })()`);
+    }, selector);
   }
 
   async setInput(selector, value) {
-    await this.waitFor(`document.querySelector(${JSON.stringify(selector)})`, `input ${selector}`);
-    await this.evalExpr(`(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
+    await this.waitForFn((sel) => Boolean(document.querySelector(sel)), `input ${selector}`, 15000, selector);
+    await this.callFn((sel, val) => {
+      const el = document.querySelector(sel);
       const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, ${JSON.stringify(value)});
-      else el.value = ${JSON.stringify(value)};
+      if (setter) setter.call(el, val);
+      else el.value = val;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    }, selector, value);
   }
 
   async navigateSpa(pathName) {
-    await this.evalExpr(`(() => {
-      window.history.pushState({}, '', ${JSON.stringify(pathName)});
+    await this.callFn((targetPath) => {
+      window.history.pushState({}, '', targetPath);
       window.dispatchEvent(new PopStateEvent('popstate'));
-    })()`);
+    }, pathName);
   }
 
   async reload(timeoutMs = 15000) {
@@ -1368,9 +1397,15 @@ async function runSuiteInsideEmulator() {
       await cdp1.click('[data-testid="dw-profile-view-bills-btn"]');
       await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-member-bills-view\\"]")', 'Member Activity & Bills Ledger loaded');
       await cdp1.click('[data-testid="dw-ledger-tab-bookings_void"]');
-      await cdp1.waitFor(
-        `document.querySelector('[data-testid="dw-member-voided-audit-list"]')?.innerText?.includes(${JSON.stringify(splitBill.billNumber)}) && document.querySelector('[data-testid="dw-member-voided-audit-list"]')?.innerText?.includes(${JSON.stringify(finalizedSbNum)})`,
+      await cdp1.waitForFn(
+        (posNum, sbNum) => {
+          const txt = document.querySelector('[data-testid="dw-member-voided-audit-list"]')?.innerText || '';
+          return txt.includes(posNum) && txt.includes(sbNum);
+        },
         'Voided audit shows both POS & Session voided bills',
+        15000,
+        splitBill.billNumber,
+        finalizedSbNum,
       );
 
       // Hard reload Tab 1 directly on /settings/digital-wallet
@@ -1636,6 +1671,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[REAL PG17 SUITE FATAL]', err);
+  console.error('[REAL PG17 SUITE FATAL]', err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

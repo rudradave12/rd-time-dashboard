@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { cryptoRandomHex, cryptoRandomPrefixedId } from '../../utils/cryptoRandom.ts';
 import { resolvePosWalletSplitCapability } from '../../services/capabilitiesService.ts';
 import { createPortal } from 'react-dom';
 import {
@@ -116,10 +117,7 @@ function isConfiguredFoodPrice(priceInr: number | null | undefined): priceInr is
 }
 
 function generateDraftMutationId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `posbill_${crypto.randomUUID()}`;
-  }
-  return `posbill_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  return cryptoRandomPrefixedId('posbill');
 }
 
 function PosSidebarCategoryIcon({ id }: { readonly id: PosSidebarCategoryId }) {
@@ -2075,7 +2073,7 @@ export function PosBillBuilder({
           submitLabel="Confirm Top-Up"
           onClose={() => setTopupModalOpen(false)}
           onApply={async ({ amountInr, paymentMethod }) => {
-            const idempotencyKey = `postopup_${selectedMember.id}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+            const idempotencyKey = `postopup_${selectedMember.id}_${cryptoRandomHex(6)}`;
             const res = await (onTopupMember
               ? onTopupMember({
                   memberId: selectedMember.id,

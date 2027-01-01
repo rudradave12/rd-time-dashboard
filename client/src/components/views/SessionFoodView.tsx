@@ -54,6 +54,7 @@ import {
   hydrateFoodItemsWithMedia,
   subscribeFoodCatalogChanged,
 } from '../../services/foodMediaStore.ts';
+import { cryptoRandomHex } from '../../utils/cryptoRandom.ts';
 import '../../styles/session-billing.css';
 import '../../styles/food-catalogue.css';
 
@@ -81,7 +82,7 @@ function formatDraftTimestamp(iso: string | null | undefined): string | null {
 }
 
 function createIdempotencyMutationId(prefix: string, sessionId: string): string {
-  return `${prefix}_${sessionId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${sessionId}_${Date.now().toString(36)}_${cryptoRandomHex(4)}`;
 }
 
 export function SessionFoodView({

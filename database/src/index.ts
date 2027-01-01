@@ -1,8 +1,13 @@
 import { formatClockTime12, formatSlot12, formatDurationHuman, getOperatingDayLimits, validateBookingOperatingHours, isShopClosed } from '@rd-dashboard/shared';
 import Database from 'better-sqlite3';
+import { randomBytes } from 'node:crypto';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+
+function legacyRandId(prefix: string, byteLength = 3): string {
+  return `${prefix}_${Date.now()}_${randomBytes(byteLength).toString('hex')}`;
+}
 import { 
   GameSession, 
   CreateSessionDTO, 
@@ -477,7 +482,7 @@ export function startSessionInDb(dto: CreateSessionDTO): GameSession {
     }
   }
 
-  const sessionId = `ses_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const sessionId = legacyRandId('ses', 4);
 
   const insert = db.prepare(`
     INSERT INTO sessions (
@@ -543,7 +548,7 @@ export function pauseSessionInDb(sessionId: string): GameSession {
   if (session.is_paused === 1) return buildSessionObject(session, db);
 
   const nowIso = new Date().toISOString();
-  const intervalId = `psi_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const intervalId = legacyRandId('psi');
 
   const insertInterval = db.prepare(`
     INSERT INTO session_pause_intervals (id, session_id, paused_at, created_at)
@@ -662,7 +667,7 @@ export function extendSessionInDb(sessionId: string, addedMinutes: number, overr
   }
 
   const nowIso = new Date().toISOString();
-  const extId = `ext_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const extId = legacyRandId('ext');
   const newDuration = (session.planned_duration_minutes || session.duration_minutes || 60) + addedMinutes;
 
   const insertExt = db.prepare(`
@@ -708,7 +713,7 @@ export function addPlayerToSessionInDb(sessionId: string, countToAdd: number): G
   }
 
   const nowIso = new Date().toISOString();
-  const changeId = `spc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const changeId = legacyRandId('spc');
 
   const insertChange = db.prepare(`
     INSERT INTO session_player_changes (id, session_id, delta, new_player_count, timestamp, created_at)
@@ -746,7 +751,7 @@ export function removePlayerFromSessionInDb(sessionId: string, countToRemove: nu
 
   const actualDelta = newCount - session.player_count;
   const nowIso = new Date().toISOString();
-  const changeId = `spc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const changeId = legacyRandId('spc');
 
   const insertChange = db.prepare(`
     INSERT INTO session_player_changes (id, session_id, delta, new_player_count, timestamp, created_at)
@@ -832,7 +837,7 @@ export function transferSessionInDb(
   }
 
   const nowIso = new Date().toISOString();
-  const transferId = `sxf_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const transferId = legacyRandId('sxf');
   const currentStation = db.prepare('SELECT name FROM stations WHERE id = ?').get(session.station_id) as any;
   const fromStationName = currentStation?.name || session.station_id;
 
@@ -1216,7 +1221,7 @@ function mapBookingRecord(r: any): BookingRecord {
 export function createBookingGroupInDb(dto: CreateBookingGroupDTO): BookingRecord[] {
   const db = getDatabase();
   const customerName = dto.customerName.trim() || 'Customer';
-  const groupId = `grp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const groupId = legacyRandId('grp');
   const startTime = new Date(dto.scheduledStartTime);
   const endTime = new Date(startTime.getTime() + dto.durationMinutes * 60000);
   const nowIso = new Date().toISOString();
@@ -1263,7 +1268,7 @@ export function createBookingGroupInDb(dto: CreateBookingGroupDTO): BookingRecor
   const txn = db.transaction(() => {
     for (const item of dto.stations) {
       const station = db.prepare('SELECT s.*, t.platform, t.title as setup_title FROM stations s JOIN setup_types t ON s.setup_type_id = t.id WHERE s.id = ?').get(item.stationId) as any;
-      const bId = `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const bId = legacyRandId('bk');
       insert.run(
         bId,
         groupId,
@@ -1354,7 +1359,7 @@ export function startScheduledBookingInDb(
     throw new Error(`Station ${station.name} is currently occupied by an active session.`);
   }
 
-  const sessionId = `ses_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const sessionId = legacyRandId('ses', 4);
 
   const insertSession = db.prepare(`
     INSERT INTO sessions (
@@ -1675,7 +1680,7 @@ function buildGoogleSheetsSyncJob(row: any): GoogleSheetsSyncJob {
 export function queueGoogleSheetsSyncInDb(reason: string): GoogleSheetsSyncJob {
   const db = getDatabase();
   const now = new Date().toISOString();
-  const id = `sync_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  const id = legacyRandId('sync', 4);
   const payload = JSON.stringify({ reason: reason.slice(0, 120), queuedAt: now });
 
   const enqueue = db.transaction(() => {

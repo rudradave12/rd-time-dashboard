@@ -1,18 +1,32 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Safety guard: never allow targeting production Supabase project.
 const FORBIDDEN_HOST_FRAGMENTS = ['dlswlqfmxmcbqtdzsfjf', '.supabase.co', 'pooler.supabase.com'];
+const isWin = process.platform === 'win32';
 
-const pgHost = process.env.RD_PG17_HOST || '/tmp/pg17/sock';
-const pgPort = process.env.RD_PG17_PORT || '55432';
+const defaultPgBinDir =
+  isWin && fs.existsSync('C:\\Program Files\\PostgreSQL\\17\\bin')
+    ? 'C:\\Program Files\\PostgreSQL\\17\\bin'
+    : '/tmp/pg17/root/usr/lib/postgresql/17/bin';
+const pgBinDir = process.env.RD_PG17_BIN_DIR || defaultPgBinDir;
+const pgLdPath = process.env.RD_PG17_LD_LIBRARY_PATH || '/tmp/pg17/root/usr/lib/x86_64-linux-gnu';
+
+function resolvePgTool(name) {
+  const fileName = isWin ? `${name}.exe` : name;
+  const fullPath = path.join(pgBinDir, fileName);
+  return fs.existsSync(fullPath) ? fullPath : fileName;
+}
+
+const pgHost = process.env.RD_PG17_HOST || (fs.existsSync('/tmp/pg17/sock') && !isWin ? '/tmp/pg17/sock' : '127.0.0.1');
+let pgPort = process.env.RD_PG17_PORT || '55432';
 const pgUser = process.env.RD_PG17_USER || 'postgres';
 const pgAdminDb = process.env.RD_PG17_ADMIN_DB || 'postgres';
-const pgBinDir = process.env.RD_PG17_BIN_DIR || '/tmp/pg17/root/usr/lib/postgresql/17/bin';
-const pgLdPath = process.env.RD_PG17_LD_LIBRARY_PATH || '/tmp/pg17/root/usr/lib/x86_64-linux-gnu';
 
 for (const frag of FORBIDDEN_HOST_FRAGMENTS) {
   if (pgHost.toLowerCase().includes(frag)) {
@@ -21,12 +35,97 @@ for (const frag of FORBIDDEN_HOST_FRAGMENTS) {
   }
 }
 
-const psqlBin = fs.existsSync(path.join(pgBinDir, 'psql')) ? path.join(pgBinDir, 'psql') : 'psql';
+const psqlBin = resolvePgTool('psql');
+const initdbBin = resolvePgTool('initdb');
+const postgresBin = resolvePgTool('postgres');
+const pgCtlBin = resolvePgTool('pg_ctl');
 const childEnv = {
   ...process.env,
   ...(pgLdPath && fs.existsSync(pgLdPath) ? { LD_LIBRARY_PATH: pgLdPath } : {}),
   PGCONNECT_TIMEOUT: '10',
 };
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+  });
+}
+
+async function ensurePg17Reachable() {
+  try {
+    execFileSync(psqlBin, ['-h', pgHost, '-p', String(pgPort), '-U', pgUser, '-d', pgAdminDb, '-X', '-q', '-At', '-c', 'select 1'], {
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return null;
+  } catch {
+    if (process.env.RD_PG17_PORT) {
+      throw new Error(`Configured PG17 instance ${pgHost}:${pgPort} is unreachable.`);
+    }
+  }
+
+  const freePort = await getFreePort();
+  pgPort = String(freePort);
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-schema-usage-pg17-'));
+  const dataDir = path.join(tempRoot, 'data');
+  const logFile = path.join(tempRoot, 'postgres.log');
+  execFileSync(initdbBin, ['-D', dataDir, '-U', pgUser, '-A', 'trust', '--encoding=UTF8', '--locale=C'], {
+    env: childEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  fs.appendFileSync(
+    path.join(dataDir, 'postgresql.conf'),
+    `\nport = ${pgPort}\nlisten_addresses = '127.0.0.1'\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n`,
+  );
+  const logFd = fs.openSync(logFile, 'a');
+  const pgProc = spawn(postgresBin, ['-D', dataDir], {
+    env: childEnv,
+    stdio: ['ignore', logFd, logFd],
+    windowsHide: true,
+  });
+  fs.closeSync(logFd);
+
+  const deadline = Date.now() + 20000;
+  let ready = false;
+  while (Date.now() < deadline) {
+    try {
+      execFileSync(psqlBin, ['-h', pgHost, '-p', String(pgPort), '-U', pgUser, '-d', pgAdminDb, '-X', '-q', '-At', '-c', 'select 1'], {
+        env: childEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      ready = true;
+      break;
+    } catch {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  if (!ready) {
+    try { pgProc.kill('SIGKILL'); } catch {}
+    const logTail = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(-600) : '';
+    try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
+    throw new Error(`Failed to boot temporary PG17 cluster: ${logTail}`);
+  }
+
+  return {
+    stop: async () => {
+      try {
+        execFileSync(pgCtlBin, ['-D', dataDir, '-m', 'immediate', 'stop'], {
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch {}
+      try { pgProc.kill('SIGKILL'); } catch {}
+      await new Promise((r) => setTimeout(r, 250));
+      try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
+    },
+  };
+}
 
 const basePsqlArgs = (db) => [
   '-h', pgHost,
@@ -126,6 +225,7 @@ async function main() {
   console.log('RD_INTERNAL SCHEMA USAGE REGRESSION TEST (POSTGRESQL 17)');
   console.log('============================================================');
 
+  const tempCluster = await ensurePg17Reachable();
   execSql(pgAdminDb, `create database "${testDb}";`);
 
   try {
@@ -453,7 +553,12 @@ async function main() {
       }
     });
   } finally {
-    execSql(pgAdminDb, `drop database if exists "${testDb}" with (force);`);
+    try {
+      execSql(pgAdminDb, `drop database if exists "${testDb}" with (force);`);
+    } catch {}
+    if (tempCluster) {
+      await tempCluster.stop();
+    }
   }
 
   console.log('============================================================');

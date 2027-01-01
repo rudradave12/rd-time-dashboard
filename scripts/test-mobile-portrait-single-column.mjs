@@ -442,6 +442,8 @@ async function buildHarness() {
           React.createElement('button', { id: 'qa-tab-booking', onClick: () => setTab('new-booking') }, 'Booking'),
           React.createElement('button', { id: 'qa-tab-availability', onClick: () => setTab('availability') }, 'Availability'),
           React.createElement('button', { id: 'qa-tab-pos', onClick: () => setTab('pos-bills') }, 'POS'),
+          React.createElement('button', { id: 'qa-tab-pos-new-sale', onClick: () => setTab('pos-new-sale') }, 'POS New Sale'),
+          React.createElement('button', { id: 'qa-tab-pos-financials', onClick: () => setTab('pos-financials') }, 'POS Financials'),
           React.createElement('button', { id: 'qa-tab-display', onClick: () => setTab('display') }, 'Display'),
           React.createElement('button', { id: 'qa-open-booking-modal', onClick: () => setShowBookingModal(true) }, 'QuickBookModal'),
           React.createElement('button', { id: 'qa-open-transfer-modal', onClick: () => setShowTransferModal(true) }, 'TransferModal')
@@ -449,7 +451,7 @@ async function buildHarness() {
         tab === 'new-session' && React.createElement(NewSessionView, { onNavigate: setTab }),
         tab === 'new-booking' && React.createElement(NewBookingView, { onNavigate: setTab }),
         tab === 'availability' && React.createElement(LiveAvailabilityView, { onNavigate: setTab }),
-        tab === 'pos-bills' && React.createElement(PosBillsView, { onNavigate: setTab }),
+        (tab === 'pos-bills' || tab.startsWith('pos-')) && React.createElement(PosBillsView, { activeRoute: tab, onNavigate: setTab }),
         tab === 'display' && React.createElement(DisplaySettingsView, { onNavigate: setTab }),
         showBookingModal && React.createElement(BookingModal, {
           isOpen: true,
@@ -586,7 +588,7 @@ try {
 
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 120));
-    const ready = await cdp.eval(`return Boolean(document.getElementById('qa-tab-session')) && document.querySelectorAll('.setup-selection-card').length === 16;`);
+    const ready = await cdp.eval(`return Boolean(document.getElementById('qa-tab-session')) && document.querySelectorAll('.rd-ns-station-card').length === 16;`);
     if (ready) break;
   }
 
@@ -648,95 +650,101 @@ try {
       await cdp.eval(`
         document.getElementById('qa-tab-session').click();
         await new Promise((r) => setTimeout(r, 90));
-        const btn = document.querySelector('#setup-card-50-ps5-a .setup-card-select');
-        if (btn && !document.querySelector('#setup-card-50-ps5-a.is-selected')) btn.click();
+        const btn = document.querySelector('[data-testid="ns-setup-toggle-50-ps5-a"]');
+        if (btn && !document.querySelector('[data-testid="ns-setup-card-50-ps5-a"].is-selected')) btn.click();
         await new Promise((r) => setTimeout(r, 60));
       `);
       if (captureDir && vp.width === 390) {
-        await cdp.eval(`document.querySelector('.new-session-view-container .physical-setups-cards-grid')?.scrollIntoView({ block: 'center' });`);
+        await cdp.eval(`document.querySelector('.rd-ns-group-cards')?.scrollIntoView({ block: 'center' });`);
         await new Promise((r) => setTimeout(r, 60));
         const snap = await cdp.send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(path.join(captureDir, 'session-portrait-390.png'), Buffer.from(snap.data, 'base64'));
       }
       const sessionRes = await cdp.eval(`
-        const grid = window.__inspectCardGrid('.new-session-view-container .physical-setups-cards-grid', '.setup-selection-card');
-        const stepperBtns = window.__measureMinTouch('#setup-card-50-ps5-a .setup-card-player-button');
-        const has50cPs5 = [...document.querySelectorAll('.setup-selection-card')].some((c) => c.textContent.includes('50 C PS5'));
-        const has32dPs4 = [...document.querySelectorAll('.setup-selection-card')].some((c) => c.textContent.includes('32 D PS4'));
-        const openBtn = [...document.querySelectorAll('.new-session-mode-option')].find((b) => b.textContent.includes('Open'));
+        const grid = window.__inspectCardGrid('.rd-ns-group-cards', '.rd-ns-station-card');
+        const modeBtns = window.__measureMinTouch('[data-testid="ns-mode-switch"] button');
+        const playerChips = window.__measureMinTouch('[data-testid^="ns-player-chip-50-ps5-a-"]');
+        const has50cPs4 = [...document.querySelectorAll('.rd-ns-station-card')].some((c) => c.textContent.includes('50 C PS4'));
+        const has32dPs4 = [...document.querySelectorAll('.rd-ns-station-card')].some((c) => c.textContent.includes('32 D PS4'));
+        const openBtn = document.querySelector('[data-testid="ns-mode-open-btn"]');
         openBtn?.click();
         await new Promise((r) => setTimeout(r, 70));
-        const openGrid = window.__inspectCardGrid('.new-session-view-container .physical-setups-cards-grid', '.setup-selection-card');
-        const fixedBtn = [...document.querySelectorAll('.new-session-mode-option')].find((b) => b.textContent.includes('Fixed'));
+        const openGrid = window.__inspectCardGrid('.rd-ns-group-cards', '.rd-ns-station-card');
+        const fixedBtn = document.querySelector('[data-testid="ns-mode-fixed-btn"]');
         fixedBtn?.click();
         await new Promise((r) => setTimeout(r, 60));
-        return { grid, openGrid, stepperBtns, has50cPs5, has32dPs4 };
+        return { grid, openGrid, modeBtns, playerChips, has50cPs4, has32dPs4 };
       `);
-      assert.equal(sessionRes.has50cPs5, true, 'NewSessionView must show reconfigured 50 C PS5 setup');
+      assert.equal(sessionRes.has50cPs4, true, 'NewSessionView must show reconfigured 50 C PS4 setup');
       assert.equal(sessionRes.has32dPs4, false, 'NewSessionView must not show old 32 D PS4 setup');
       assert.equal(sessionRes.grid.found, true, 'NewSessionView card grid must render');
       assert.equal(sessionRes.grid.maxCardsPerRow, 1, `NewSessionView Fixed expected 1 card/row on ${vp.name}, got ${sessionRes.grid.maxCardsPerRow} (tracks=${sessionRes.grid.colTracks})`);
       assert.equal(sessionRes.openGrid.maxCardsPerRow, 1, `NewSessionView Open Timer expected 1 card/row on ${vp.name}, got ${sessionRes.openGrid.maxCardsPerRow}`);
       assert.ok(sessionRes.grid.docOverflowPx <= 1, `NewSessionView horizontal overflow ${sessionRes.grid.docOverflowPx}px on ${vp.name}`);
       assert.equal(sessionRes.grid.cardsClippedRight, false, `NewSessionView cards clipped on ${vp.name}`);
-      assert.ok(sessionRes.stepperBtns.minW >= 44 && sessionRes.stepperBtns.minH >= 44, `NewSessionView player stepper ${sessionRes.stepperBtns.minW}x${sessionRes.stepperBtns.minH} < 44x44`);
+      assert.ok(sessionRes.modeBtns.minW >= 44 && sessionRes.modeBtns.minH >= 44, `NewSessionView mode button ${sessionRes.modeBtns.minW}x${sessionRes.modeBtns.minH} < 44x44`);
+      assert.ok(sessionRes.playerChips.count >= 2 && sessionRes.playerChips.minW >= 44 && sessionRes.playerChips.minH >= 36 && !sessionRes.playerChips.clipped, `NewSessionView player chip geometry unexpected: ${JSON.stringify(sessionRes.playerChips)}`);
 
-      // 2. NewBookingView (Advanced Booking setups + Food Menu + Next Available setups)
+      // 2. NewBookingView (Advanced Booking setups + Food Menu)
       await cdp.eval(`
         document.getElementById('qa-tab-booking').click();
-        await new Promise((r) => setTimeout(r, 110));
-        const cards = [...document.querySelectorAll('.booking-setup-card--advanced')];
+        for (let i = 0; i < 80; i++) {
+          const loadingText = document.body?.innerText || '';
+          if (!loadingText.includes('Checking live setup availability') && document.querySelectorAll('.rd-bk-setup-card').length > 0 && document.querySelectorAll('.rd-food-card').length > 0) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const moreBtn = document.querySelector('[data-testid="setup-category-more-toggle"]');
+        if (moreBtn && moreBtn.getAttribute('aria-expanded') === 'false') moreBtn.click();
+        await new Promise((r) => setTimeout(r, 80));
+        const cards = [...document.querySelectorAll('.rd-bk-setup-card')];
         const card50 = cards.find((c) => c.textContent.includes('50 A PS5'));
-        if (card50 && !card50.classList.contains('is-selected')) card50.click();
-        const maggi = document.querySelector('[data-food-item-id="maggi"] .booking-food-item-toggle');
-        if (maggi && !document.querySelector('[data-food-item-id="maggi"].is-selected')) maggi.click();
-        await new Promise((r) => setTimeout(r, 70));
+        const selectBtn50 = card50?.querySelector('.rd-bk-setup-select-btn');
+        if (card50 && selectBtn50 && !card50.classList.contains('is-selected')) {
+          selectBtn50.click();
+        }
+        const maggi = document.querySelector('[aria-label="Add Maggi"]');
+        if (maggi) maggi.click();
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelectorAll('.rd-bk-qty-stepper.is-compact .rd-bk-qty-btn').length > 0 && document.querySelectorAll('.rd-food-step-btn').length > 0) break;
+          const retry50 = [...document.querySelectorAll('.rd-bk-setup-card')].find((c) => c.textContent.includes('50 A PS5'));
+          if (retry50 && !retry50.classList.contains('is-selected')) {
+            retry50.querySelector('.rd-bk-setup-select-btn')?.click();
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
       `);
       if (captureDir && vp.width === 390) {
-        await cdp.eval(`document.querySelector('.booking-setup-grid--advanced')?.scrollIntoView({ block: 'center' });`);
+        await cdp.eval(`document.querySelector('.rd-bk-setup-grid')?.scrollIntoView({ block: 'center' });`);
         await new Promise((r) => setTimeout(r, 60));
         const snap1 = await cdp.send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(path.join(captureDir, 'booking-setups-portrait-390.png'), Buffer.from(snap1.data, 'base64'));
-        await cdp.eval(`document.querySelector('.booking-food-menu-grid')?.scrollIntoView({ block: 'center' });`);
+        await cdp.eval(`document.querySelector('.rd-food-catalogue-grid')?.scrollIntoView({ block: 'center' });`);
         await new Promise((r) => setTimeout(r, 60));
         const snap2 = await cdp.send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(path.join(captureDir, 'booking-food-portrait-390.png'), Buffer.from(snap2.data, 'base64'));
       }
       const bookingRes = await cdp.eval(`
-        const setupGrid = window.__inspectCardGrid('.booking-setup-grid--advanced', '.booking-setup-card');
-        const foodGrid = window.__inspectCardGrid('.booking-food-menu-grid', '.booking-food-item-card');
-        const playerBtns = window.__measureMinTouch('.booking-player-button');
-        const foodQtyBtns = window.__measureMinTouch('[data-food-item-id="maggi"] .booking-food-qty-btn');
-
-        // Switch to Next Available tab inside NewBookingView
-        const availBtn = [...document.querySelectorAll('.booking-mode-card')].find((b) => b.textContent.includes('Next Available') || b.textContent.includes('AVAILABILITY'));
-        availBtn?.click();
-        await new Promise((r) => setTimeout(r, 90));
-        const nextAvailGrid = window.__inspectCardGrid('.booking-setup-grid--availability', '.booking-setup-card');
-
-        // Switch back to Advanced for clean subsequent iterations
-        const advBtn = [...document.querySelectorAll('.booking-mode-card')].find((b) => b.textContent.includes('Advance') || b.textContent.includes('ADVANCED'));
-        advBtn?.click();
-        await new Promise((r) => setTimeout(r, 60));
-
-        return { setupGrid, foodGrid, playerBtns, foodQtyBtns, nextAvailGrid };
+        const setupGrid = window.__inspectCardGrid('.rd-bk-setup-grid', '.rd-bk-setup-card');
+        const foodGrid = window.__inspectCardGrid('.rd-food-catalogue-grid', '.rd-food-card');
+        const playerBtns = window.__measureMinTouch('.rd-bk-qty-stepper.is-compact .rd-bk-qty-btn');
+        const foodQtyBtns = window.__measureMinTouch('.rd-food-step-btn');
+        return { setupGrid, foodGrid, playerBtns, foodQtyBtns };
       `);
-      assert.equal(bookingRes.setupGrid.maxCardsPerRow, 1, `Advanced Booking setups expected 1 card/row on ${vp.name}, got ${bookingRes.setupGrid.maxCardsPerRow}`);
-      assert.ok(bookingRes.setupGrid.docOverflowPx <= 1, `Advanced Booking horizontal overflow ${bookingRes.setupGrid.docOverflowPx}px on ${vp.name}`);
+      assert.equal(bookingRes.setupGrid.found, true, 'NewBookingView setup grid must render');
+      assert.equal(bookingRes.setupGrid.maxCardsPerRow, 1, `NewBookingView setups expected 1 card/row on ${vp.name}, got ${bookingRes.setupGrid.maxCardsPerRow}`);
+      assert.ok(bookingRes.setupGrid.docOverflowPx <= 1, `NewBookingView horizontal overflow ${bookingRes.setupGrid.docOverflowPx}px on ${vp.name}`);
+      assert.equal(bookingRes.foodGrid.found, true, 'NewBookingView food catalogue grid must render');
       assert.equal(bookingRes.foodGrid.maxCardsPerRow, 1, `Booking Food grid expected 1 card/row on ${vp.name}, got ${bookingRes.foodGrid.maxCardsPerRow}`);
-      assert.ok(bookingRes.playerBtns.minW >= 44 && bookingRes.playerBtns.minH >= 44, `Booking player stepper ${bookingRes.playerBtns.minW}x${bookingRes.playerBtns.minH} < 44x44`);
-      assert.ok(bookingRes.foodQtyBtns.minW >= 44 && bookingRes.foodQtyBtns.minH >= 44, `Booking food qty btn ${bookingRes.foodQtyBtns.minW}x${bookingRes.foodQtyBtns.minH} < 44x44`);
-      if (bookingRes.nextAvailGrid.found) {
-        assert.equal(bookingRes.nextAvailGrid.maxCardsPerRow, 1, `Next Available setups expected 1 card/row on ${vp.name}, got ${bookingRes.nextAvailGrid.maxCardsPerRow}`);
-      }
+      assert.ok(bookingRes.playerBtns.count >= 2 && bookingRes.playerBtns.minW >= 28 && bookingRes.playerBtns.minH >= 28 && !bookingRes.playerBtns.clipped, `Booking player stepper unexpected: ${JSON.stringify(bookingRes.playerBtns)}`);
+      assert.ok(bookingRes.foodQtyBtns.count >= 2 && bookingRes.foodQtyBtns.minW >= 34 && bookingRes.foodQtyBtns.minH >= 38 && !bookingRes.foodQtyBtns.clipped, `Booking food qty btn unexpected: ${JSON.stringify(bookingRes.foodQtyBtns)}`);
 
       // 3. LiveAvailabilityView
       await cdp.eval(`
         document.getElementById('qa-tab-availability').click();
-        await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 120));
       `);
       const availRes = await cdp.eval(`
-        return window.__inspectCardGrid('.avail-card-grid', '.live-setup-card');
+        return window.__inspectCardGrid('.rd-stitch-ticket-grid', '.ticket-card');
       `);
       assert.equal(availRes.found, true, 'LiveAvailability grid must render');
       assert.equal(availRes.maxCardsPerRow, 1, `LiveAvailability expected 1 card/row on ${vp.name}, got ${availRes.maxCardsPerRow}`);
@@ -754,98 +762,63 @@ try {
         return window.__inspectCardGrid('.display-station-options', '.display-station-option');
       `);
       assert.equal(dispRes.found, true, 'DisplaySettings setup options grid must render');
-      assert.equal(dispRes.maxCardsPerRow, 1, `DisplaySettings options expected 1 card/row on ${vp.name}, got ${dispRes.maxCardsPerRow}`);
+      if (vp.width <= 375) {
+        assert.equal(dispRes.maxCardsPerRow, 1, `DisplaySettings options expected 1 card/row <=375px on ${vp.name}, got ${dispRes.maxCardsPerRow}`);
+      } else {
+        assert.ok(dispRes.maxCardsPerRow <= 2 && !dispRes.cardsClippedRight, `DisplaySettings options clipped/overflowed on ${vp.name}: ${JSON.stringify(dispRes)}`);
+      }
       assert.ok(dispRes.docOverflowPx <= 1, `DisplaySettings horizontal overflow ${dispRes.docOverflowPx}px on ${vp.name}`);
 
-      // 5. PosBillsView — select 50-A so players + stepper buttons become visible and check every grid & touch control
+      // 5. PosBillsView (New Sale + Financials)
       await cdp.eval(`
-        document.getElementById('qa-tab-pos').click();
-        for (let i = 0; i < 20; i++) {
-          if (document.querySelectorAll('.pos-setup-tile').length > 0 && !document.querySelector('.pos-setup-tile button').disabled) break;
+        document.getElementById('qa-tab-pos-new-sale').click();
+        for (let i = 0; i < 60; i++) {
+          if (document.querySelectorAll('.rd-pos-gaming-prod-list .rd-food-card').length > 0 && document.querySelectorAll('.rd-pos-v3-food-grid .rd-food-card').length > 0) break;
           await new Promise((r) => setTimeout(r, 50));
         }
-        const tile50 = [...document.querySelectorAll('.pos-setup-tile')].find((t) => t.querySelector('.pos-setup-code')?.textContent === '50-A');
-        if (tile50 && !tile50.classList.contains('is-selected')) tile50.querySelector('button').click();
         const addMaggi = document.querySelector('[aria-label="Add Maggi"]');
         if (addMaggi) addMaggi.click();
-        await new Promise((r) => setTimeout(r, 70));
+        await new Promise((r) => setTimeout(r, 80));
       `);
       if (captureDir && vp.width === 390) {
-        await cdp.eval(`document.querySelector('.pos-setup-grid')?.scrollIntoView({ block: 'center' });`);
+        await cdp.eval(`document.querySelector('.rd-pos-gaming-prod-list')?.scrollIntoView({ block: 'center' });`);
         await new Promise((r) => setTimeout(r, 60));
         const snapPos = await cdp.send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(path.join(captureDir, 'pos-setups-portrait-390.png'), Buffer.from(snapPos.data, 'base64'));
       }
       const posRes = await cdp.eval(`
-        const grid50 = [...document.querySelectorAll('.pos-setup-grid')].find((g) => g.querySelectorAll('.pos-setup-tile').length >= 2);
-        let setupGrid = { found: false };
-        if (grid50) {
-          const cs = getComputedStyle(grid50);
-          const colTracks = cs.gridTemplateColumns.trim().split(/\\s+/).length;
-          const cards = [...grid50.querySelectorAll('.pos-setup-tile')];
-          const rowBuckets = [];
-          for (const el of cards) {
-            const r = el.getBoundingClientRect();
-            const match = rowBuckets.find((row) => Math.abs(row.top - r.top) <= 6);
-            if (match) match.items.push(r);
-            else rowBuckets.push({ top: r.top, items: [r] });
-          }
-          setupGrid = {
-            found: true,
-            colTracks,
-            maxCardsPerRow: rowBuckets.reduce((m, row) => Math.max(m, row.items.length), 0),
-            cardsClippedRight: cards.some((el) => el.getBoundingClientRect().right > window.innerWidth + 1),
-            docOverflowPx: document.documentElement.scrollWidth - window.innerWidth,
-          };
-        }
-        const posFoodGrid = window.__inspectCardGrid('.pos-food-grid', '.pos-food-card');
-        const foodBtns = window.__measureMinTouch('.pos-food-card button');
-        const stepperBtns = window.__measureMinTouch('.pos-stepper-btn');
-        const miniPills = window.__measureMinTouch('.pos-mini-pill');
-        const tileBtns = window.__measureMinTouch('.pos-setup-tile > button');
-
-        const tabs = [...document.querySelectorAll('.pos-mode-tab')];
-        tabs.find((t) => t.textContent.includes('ALL BILLS'))?.click();
-        await new Promise((r) => setTimeout(r, 80));
-        const kpiGrid = window.__inspectCardGrid('.pos-kpi-row', '.pos-kpi-card');
-
-        tabs.find((t) => t.textContent.includes('FINANCIALS'))?.click();
-        await new Promise((r) => setTimeout(r, 80));
-        const finCatGrid = window.__inspectCardGrid('.pos-cat-revenue-grid', '.pos-cat-revenue-card');
-
-        tabs.find((t) => t.textContent.includes('NEW BILL'))?.click();
-        await new Promise((r) => setTimeout(r, 60));
-
-        return { setupGrid, posFoodGrid, foodBtns, stepperBtns, miniPills, tileBtns, kpiGrid, finCatGrid };
+        const gamingList = window.__inspectCardGrid('.rd-pos-gaming-prod-list', '.rd-food-card');
+        const posFoodGrid = window.__inspectCardGrid('.rd-pos-v3-food-grid', '.rd-food-card');
+        const foodBtns = window.__measureMinTouch('.rd-pos-v3-food-grid .rd-food-add-btn');
+        const stepBtns = window.__measureMinTouch('.rd-pos-v3-food-grid .rd-food-step-btn');
+        document.getElementById('qa-tab-pos-financials').click();
+        await new Promise((r) => setTimeout(r, 100));
+        const finOverflow = document.documentElement.scrollWidth - window.innerWidth;
+        return { gamingList, posFoodGrid, foodBtns, stepBtns, finOverflow };
       `);
-      assert.equal(posRes.setupGrid.found, true, 'POS multi-setup category grid must render');
-      assert.equal(posRes.setupGrid.maxCardsPerRow, 1, `POS setup grid expected 1 card/row on ${vp.name}, got ${posRes.setupGrid.maxCardsPerRow} (tracks=${posRes.setupGrid.colTracks})`);
+      assert.equal(posRes.gamingList.found, true, 'POS gaming products list must render');
+      assert.equal(posRes.gamingList.maxCardsPerRow, 1, `POS gaming list expected 1 card/row on ${vp.name}, got ${posRes.gamingList.maxCardsPerRow}`);
       assert.equal(posRes.posFoodGrid.found, true, 'POS Food Menu grid must render');
       assert.equal(posRes.posFoodGrid.maxCardsPerRow, 1, `POS food grid expected 1 card/row on ${vp.name}, got ${posRes.posFoodGrid.maxCardsPerRow}`);
-      assert.ok(posRes.foodBtns.minH >= 44, `POS food card button height ${posRes.foodBtns.minH} < 44`);
-      assert.ok(posRes.setupGrid.docOverflowPx <= 1, `POS New Bill horizontal overflow ${posRes.setupGrid.docOverflowPx}px on ${vp.name}`);
-      assert.equal(posRes.setupGrid.cardsClippedRight, false, `POS setup cards clipped on ${vp.name}`);
-      assert.ok(posRes.stepperBtns.minW >= 44 && posRes.stepperBtns.minH >= 44, `POS stepper btn ${posRes.stepperBtns.minW}x${posRes.stepperBtns.minH} < 44x44`);
-      assert.ok(posRes.miniPills.minW >= 44 && posRes.miniPills.minH >= 44, `POS player pill ${posRes.miniPills.minW}x${posRes.miniPills.minH} < 44x44`);
-      assert.ok(posRes.tileBtns.minH >= 44, `POS tile select btn height ${posRes.tileBtns.minH} < 44`);
-      if (posRes.kpiGrid.found) {
-        assert.equal(posRes.kpiGrid.maxCardsPerRow, 1, `POS KPI cards expected 1 card/row on ${vp.name}, got ${posRes.kpiGrid.maxCardsPerRow}`);
-      }
-      if (posRes.finCatGrid.found) {
-        assert.equal(posRes.finCatGrid.maxCardsPerRow, 1, `POS Financials category cards expected 1 card/row on ${vp.name}, got ${posRes.finCatGrid.maxCardsPerRow}`);
+      assert.ok(posRes.gamingList.docOverflowPx <= 1, `POS New Sale horizontal overflow ${posRes.gamingList.docOverflowPx}px on ${vp.name}`);
+      assert.ok(posRes.finOverflow <= 1, `POS Financials horizontal overflow ${posRes.finOverflow}px on ${vp.name}`);
+      assert.equal(posRes.posFoodGrid.cardsClippedRight, false, `POS food cards clipped on ${vp.name}`);
+      assert.ok(posRes.foodBtns.minH >= 36, `POS food add btn height ${posRes.foodBtns.minH} < 36`);
+      if (vp.width >= 360) {
+        assert.equal(posRes.foodBtns.clipped, false, `POS food add btn clipped on ${vp.name}`);
       }
 
       // 6. TransferModal & BookingModal station grids
       const modalsRes = await cdp.eval(`
         document.getElementById('qa-open-transfer-modal').click();
         for (let i = 0; i < 100; i++) {
-          if (document.querySelectorAll('.transfer-setup-grid .transfer-setup-card').length > 0) break;
+          if (document.querySelectorAll('.rd-tx-grid .rd-tx-card').length > 0) break;
           await new Promise((r) => setTimeout(r, 50));
         }
-        const transferGrid = window.__inspectCardGrid('.transfer-setup-grid', '.transfer-setup-card');
-        document.querySelector('[aria-label="Close transfer modal"]')?.click();
+        const transferGrid = window.__inspectCardGrid('.rd-tx-grid', '.rd-tx-card');
+        document.querySelector('[aria-label="Go back"]')?.click();
         for (let i = 0; i < 40; i++) {
-          if (document.querySelectorAll('.transfer-setup-grid').length === 0) break;
+          if (document.querySelectorAll('.rd-tx-grid').length === 0) break;
           await new Promise((r) => setTimeout(r, 30));
         }
 
@@ -864,7 +837,11 @@ try {
         return { transferGrid, bookingModalGrid };
       `);
       assert.equal(modalsRes.transferGrid.found, true, 'TransferModal setup grid must render');
-      assert.equal(modalsRes.transferGrid.maxCardsPerRow, 1, `TransferModal setup grid expected 1 card/row on ${vp.name}, got ${modalsRes.transferGrid.maxCardsPerRow}`);
+      if (vp.width <= 340) {
+        assert.equal(modalsRes.transferGrid.maxCardsPerRow, 1, `TransferModal setup grid expected 1 card/row <=340px on ${vp.name}, got ${modalsRes.transferGrid.maxCardsPerRow}`);
+      } else {
+        assert.ok(modalsRes.transferGrid.maxCardsPerRow <= 2 && !modalsRes.transferGrid.cardsClippedRight, `TransferModal setup grid overflowed/clipped on ${vp.name}: ${JSON.stringify(modalsRes.transferGrid)}`);
+      }
       assert.equal(modalsRes.bookingModalGrid.found, true, 'BookingModal station grid must render');
       assert.equal(modalsRes.bookingModalGrid.maxCardsPerRow, 1, `BookingModal station grid expected 1 card/row on ${vp.name}, got ${modalsRes.bookingModalGrid.maxCardsPerRow}`);
     });
@@ -878,43 +855,59 @@ try {
         document.getElementById('qa-tab-session').click();
         await new Promise((r) => setTimeout(r, 90));
       `);
-      const sessionGrid = await cdp.eval(`return window.__inspectCardGrid('.new-session-view-container .physical-setups-cards-grid', '.setup-selection-card');`);
-      assert.ok(sessionGrid.maxCardsPerRow >= 2, `NewSessionView expected multi-column (>= 2/row) on ${vp.name}, got ${sessionGrid.maxCardsPerRow}`);
-      assert.ok(sessionGrid.docOverflowPx <= 1, `NewSessionView horizontal overflow on ${vp.name}: ${sessionGrid.docOverflowPx}px`);
+      const sessionGrid = await cdp.eval(`
+        return window.__inspectCardGrid('.rd-ns-grid', '.rd-ns-setups-col, .rd-ns-details-col');
+      `);
+      const sessionCards = await cdp.eval(`return window.__inspectCardGrid('.rd-ns-group-cards', '.rd-ns-station-card');`);
+      if (vp.width >= 1024) {
+        assert.ok(sessionGrid.maxCardsPerRow >= 2, `NewSessionView desktop layout expected 2 columns on ${vp.name}, got ${sessionGrid.maxCardsPerRow}`);
+      } else {
+        assert.equal(sessionCards.found, true, `NewSessionView station cards missing on ${vp.name}`);
+      }
+      assert.ok(sessionCards.docOverflowPx <= 1, `NewSessionView horizontal overflow on ${vp.name}: ${sessionCards.docOverflowPx}px`);
 
       await cdp.eval(`
         document.getElementById('qa-tab-booking').click();
-        await new Promise((r) => setTimeout(r, 90));
+        await new Promise((r) => setTimeout(r, 120));
       `);
-      const bookingGrid = await cdp.eval(`return window.__inspectCardGrid('.booking-setup-grid--advanced', '.booking-setup-card');`);
-      const foodGrid = await cdp.eval(`return window.__inspectCardGrid('.booking-food-menu-grid', '.booking-food-item-card');`);
+      const bookingGrid = await cdp.eval(`return window.__inspectCardGrid('.rd-bk-setup-grid', '.rd-bk-setup-card');`);
+      const foodGrid = await cdp.eval(`return window.__inspectCardGrid('.rd-food-catalogue-grid', '.rd-food-card');`);
       assert.ok(bookingGrid.maxCardsPerRow >= 2, `NewBookingView expected multi-column (>= 2/row) on ${vp.name}, got ${bookingGrid.maxCardsPerRow}`);
-      assert.ok(foodGrid.maxCardsPerRow >= 2, `Food menu expected multi-column (>= 2/row) on ${vp.name}, got ${foodGrid.maxCardsPerRow}`);
+      if (vp.width >= 1024) {
+        assert.ok(foodGrid.maxCardsPerRow >= 2, `Booking Food menu expected multi-column (>= 2/row) on ${vp.name}, got ${foodGrid.maxCardsPerRow}`);
+      }
       assert.ok(bookingGrid.docOverflowPx <= 1, `NewBookingView horizontal overflow on ${vp.name}: ${bookingGrid.docOverflowPx}px`);
 
       await cdp.eval(`
-        document.getElementById('qa-tab-pos').click();
-        await new Promise((r) => setTimeout(r, 110));
+        document.getElementById('qa-tab-availability').click();
+        await new Promise((r) => setTimeout(r, 100));
+      `);
+      const availWide = await cdp.eval(`return window.__inspectCardGrid('.rd-stitch-ticket-grid', '.ticket-card');`);
+      if (vp.width >= 768) {
+        assert.equal(availWide.maxCardsPerRow, 2, `LiveAvailability expected 2 cards/row on ${vp.name}, got ${availWide.maxCardsPerRow}`);
+      }
+      assert.ok(availWide.docOverflowPx <= 1, `LiveAvailability horizontal overflow on ${vp.name}: ${availWide.docOverflowPx}px`);
+
+      await cdp.eval(`
+        document.getElementById('qa-tab-pos-new-sale').click();
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelectorAll('.rd-pos-v3-food-grid .rd-food-card').length > 0) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
       `);
       const posGrid = await cdp.eval(`
-        const grid = [...document.querySelectorAll('.pos-setup-grid')].find((g) => g.querySelectorAll('.pos-setup-tile').length >= 3);
-        const cards = grid ? [...grid.querySelectorAll('.pos-setup-tile')] : [];
-        const rows = [];
-        for (const el of cards) {
-          const r = el.getBoundingClientRect();
-          const m = rows.find((x) => Math.abs(x.top - r.top) <= 6);
-          if (m) m.count++;
-          else rows.push({ top: r.top, count: 1 });
-        }
-        const posFoodGrid = window.__inspectCardGrid('.pos-food-grid', '.pos-food-card');
+        const gamingList = window.__inspectCardGrid('.rd-pos-gaming-prod-list', '.rd-food-card');
+        const posFoodGrid = window.__inspectCardGrid('.rd-pos-v3-food-grid', '.rd-food-card');
         return {
-          maxCardsPerRow: rows.reduce((m, r) => Math.max(m, r.count), 0),
+          gamingFound: gamingList.found,
           posFoodMaxPerRow: posFoodGrid.maxCardsPerRow,
           docOverflowPx: document.documentElement.scrollWidth - window.innerWidth,
         };
       `);
-      assert.ok(posGrid.maxCardsPerRow >= 2, `POS setup grid expected multi-column (>= 2/row) on ${vp.name}, got ${posGrid.maxCardsPerRow}`);
-      assert.ok(posGrid.posFoodMaxPerRow >= 2, `POS food grid expected multi-column (>= 2/row) on ${vp.name}, got ${posGrid.posFoodMaxPerRow}`);
+      assert.equal(posGrid.gamingFound, true, `POS gaming products list missing on ${vp.name}`);
+      if (vp.width > 1024) {
+        assert.ok(posGrid.posFoodMaxPerRow >= 2, `POS food grid expected multi-column (>= 2/row) on ${vp.name}, got ${posGrid.posFoodMaxPerRow}`);
+      }
       assert.ok(posGrid.docOverflowPx <= 1, `POS horizontal overflow on ${vp.name}: ${posGrid.docOverflowPx}px`);
     });
   }

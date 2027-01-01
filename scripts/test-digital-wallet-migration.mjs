@@ -110,8 +110,8 @@ for (const { name, sql, kind } of migrations) {
       'rd_get_wallet_home_overview(integer, integer, integer)',
       'rd_update_wallet_settings(jsonb)',
     ]) {
-      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[()]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
-      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[()]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
+      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
+      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
     }
   }
 
@@ -158,8 +158,8 @@ for (const { name, sql, kind } of migrations) {
       'rd_register_wallet_member(jsonb)',
       'rd_reactivate_wallet_member(text, integer, text, text)',
     ]) {
-      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[()]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
-      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[()]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
+      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
+      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
     }
     assert.match(sql, /perform public\.rd_wallet_require_staff\(\);|v_actor_uid := public\.rd_wallet_require_staff\(\);/i, `${name}: RPCs must enforce rd_wallet_require_staff()`);
   }
@@ -185,8 +185,8 @@ for (const { name, sql, kind } of migrations) {
       'rd_get_wallet_expiry_queue(integer, integer)',
       'rd_link_record_wallet_member(text, text, text)',
     ]) {
-      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[()]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
-      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[()]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
+      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
+      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
     }
     assert.match(sql, /revoke all on function public\.rd_link_record_wallet_member/i, `${name}: Missing revoke on rd_link_record_wallet_member`);
   }
@@ -209,8 +209,8 @@ for (const { name, sql, kind } of migrations) {
       'rd_pos_list_bills(jsonb)',
       'rd_pos_get_financials(jsonb)',
     ]) {
-      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[()]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
-      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[()]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
+      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
+      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
     }
   }
 
@@ -232,8 +232,8 @@ for (const { name, sql, kind } of migrations) {
       'rd_update_wallet_member_status(text, text, text)',
       'rd_get_wallet_member_profile(text)',
     ]) {
-      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[()]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
-      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[()]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
+      assert.match(sql, new RegExp(`revoke all on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} from public, anon;`, 'i'), `${name}: Missing revoke on ${rpc}`);
+      assert.match(sql, new RegExp(`grant execute on function public\\.${rpc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} to authenticated, service_role;`, 'i'), `${name}: Missing grant on ${rpc}`);
     }
   }
 }

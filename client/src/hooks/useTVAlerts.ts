@@ -1,4 +1,5 @@
 import { formatClockTime12 } from '../utils/timeFormat.js';
+import { cryptoRandomHex } from '../utils/cryptoRandom.ts';
 import { useState, useEffect, useRef } from 'react';
 import { GameSession, TVAlertNotification, TVAlertStage, getPublicSetupName } from '@rd-dashboard/shared';
 
@@ -115,7 +116,7 @@ export function useTVAlerts(sessions: GameSession[], now: number) {
         const durationMs = 5000; // Display for 5 seconds
         activeAlertExpiresAtRef.current = now + durationMs;
         setActiveAlert({
-          id: 'alert_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+          id: 'alert_' + Date.now() + '_' + cryptoRandomHex(4),
           stage,
           title,
           setupNames: Array.from(new Set(batch.setups)),

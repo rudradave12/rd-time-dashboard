@@ -1,3 +1,4 @@
+import { cryptoRandomPrefixedId } from '../utils/cryptoRandom.ts';
 import {
   POS_PRICING_VERSION,
   type PosBill,
@@ -171,10 +172,7 @@ function asRecord(value: unknown): JsonRecord {
 }
 
 function defaultGenerateMutationId(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}_${crypto.randomUUID()}`;
-  }
-  return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  return cryptoRandomPrefixedId(prefix);
 }
 
 function isNetworkFailureMessage(message: string): boolean {

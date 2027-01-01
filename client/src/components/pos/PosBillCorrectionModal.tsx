@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { cryptoRandomPrefixedId } from '../../utils/cryptoRandom.ts';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Edit3, Minus, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import {
@@ -56,10 +57,7 @@ interface EditableLineDraft {
 }
 
 function makeCorrectionMutationId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `poscorr_${crypto.randomUUID()}`;
-  }
-  return `poscorr_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  return cryptoRandomPrefixedId('poscorr');
 }
 
 function formatSignedDelta(delta: number): string {
