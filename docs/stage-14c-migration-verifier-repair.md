@@ -3,8 +3,8 @@
 **Date:** 2027-01-02 (IST)  
 **Repository:** `rudradave12/rd-time-dashboard`  
 **Base Commit (`main`):** `c80e8071ac354c586e363c2825c09dd26864d58f6908b44e1f9ccd768c6dda9e` (merged PR `#3`, unmodified)  
-**Hotfix Branch:** `fix/cutover-migration-hash-normalization`  
-**Hotfix PR:** Pending PR creation step  
+**Hotfix Branch:** `fix/cutover-migration-hash-normalization` (`cbe3a6a`, updated with PR metadata)  
+**Hotfix PR:** [PR #4](https://github.com/rudradave12/rd-time-dashboard/pull/4) (`open`, targeting `main`, ready to merge after Stage 14C gates)  
 **Supabase Target (Read-Only Verified / Untouched):** `dlswlqfmxmcbqtdzsfjf` (`rd-time-webapp`, `ap-south-1`)  
 
 ---
@@ -135,7 +135,11 @@ In [`scripts/production-cutover-migrations.mjs`](../scripts/production-cutover-m
 
 ---
 
-## 9. Production Non-Modification Confirmation
+## 9. Git Branch, Hotfix PR & Production Non-Modification Confirmation
+
+- **Base Branch (`main`):** `c80e8071ac354c586e363c2825c09dd26864d58f6908b44e1f9ccd768c6dda9e` (merged PR `#3`, untouched)
+- **Hotfix Branch:** `fix/cutover-migration-hash-normalization` (pushed to `origin`)
+- **Hotfix PR:** [PR #4](https://github.com/rudradave12/rd-time-dashboard/pull/4) (`open`, mergeable after all Stage 14C gates passed; left open pending operator merge/cutover authorization)
 
 Read-only inspection of live Supabase project `dlswlqfmxmcbqtdzsfjf` after isolated verification confirmed:
 
