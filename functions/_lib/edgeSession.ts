@@ -355,33 +355,45 @@ interface ParsedServiceAccount {
 function resolveServiceAccountCredentials(
   env: PagesEnv,
   expectedProjectId: string,
-): { readonly ok: true; readonly creds: ParsedServiceAccount } | { readonly ok: false; readonly reason: 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' } {
-  let clientEmail = String(env.FIREBASE_SERVICE_ACCOUNT_CLIENT_EMAIL || '').trim();
-  let privateKeyPem = String(env.FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY || '')
-    .replace(/\\n/g, '\n')
-    .trim();
+):
+  | { readonly ok: true; readonly creds: ParsedServiceAccount }
+  | { readonly ok: false; readonly reason: 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INVALID_CREDENTIAL_CONFIG' } {
+  const rawJson = env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim() || '';
+  const rawPairEmail = String(env.FIREBASE_SERVICE_ACCOUNT_CLIENT_EMAIL || '').trim();
+  const rawPairKey = String(env.FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+
+  if (!rawJson && !rawPairEmail && !rawPairKey) {
+    return { ok: false, reason: 'CREDENTIALS_UNAVAILABLE' };
+  }
+
+  let clientEmail = rawPairEmail;
+  let privateKeyPem = rawPairKey;
   let projectId: string | null = null;
 
-  if (env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim()) {
+  if (rawJson) {
     try {
-      const parsed = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON) as Record<string, unknown>;
-      if (typeof parsed.client_email === 'string') clientEmail = parsed.client_email.trim();
-      if (typeof parsed.private_key === 'string') {
-        privateKeyPem = parsed.private_key.replace(/\\n/g, '\n').trim();
+      const parsed = JSON.parse(rawJson) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, reason: 'INVALID_CREDENTIAL_CONFIG' };
       }
-      if (typeof parsed.project_id === 'string' && parsed.project_id.trim()) {
-        projectId = parsed.project_id.trim();
+      const saObj = parsed as Record<string, unknown>;
+      clientEmail = typeof saObj.client_email === 'string' ? saObj.client_email.trim() : '';
+      privateKeyPem = typeof saObj.private_key === 'string'
+        ? saObj.private_key.replace(/\\n/g, '\n').trim()
+        : '';
+      if (typeof saObj.project_id === 'string' && saObj.project_id.trim()) {
+        projectId = saObj.project_id.trim();
       }
     } catch {
-      return { ok: false, reason: 'CREDENTIALS_UNAVAILABLE' };
+      return { ok: false, reason: 'INVALID_CREDENTIAL_CONFIG' };
     }
   }
 
-  if (!clientEmail || !privateKeyPem.includes('PRIVATE KEY')) {
-    return { ok: false, reason: 'CREDENTIALS_UNAVAILABLE' };
-  }
   if (projectId && projectId !== expectedProjectId) {
     return { ok: false, reason: 'PROJECT_MISMATCH' };
+  }
+  if (!clientEmail || !clientEmail.includes('@') || !privateKeyPem.includes('PRIVATE KEY')) {
+    return { ok: false, reason: 'INVALID_CREDENTIAL_CONFIG' };
   }
 
   return {
@@ -405,7 +417,7 @@ function pemToArrayBuffer(pem: string): ArrayBuffer {
 
 async function mintGoogleAdminAccessToken(env: PagesEnv): Promise<
   | { readonly ok: true; readonly accessToken: string }
-  | { readonly ok: false; readonly reason: 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INIT_FAILED' }
+  | { readonly ok: false; readonly reason: 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INVALID_CREDENTIAL_CONFIG' | 'INIT_FAILED' }
 > {
   const cfg = resolveBackendConfig(env);
   const sa = resolveServiceAccountCredentials(env, cfg.firebaseProjectId);
@@ -629,7 +641,7 @@ export function parseStaffRolePayload(
 
 export function getRevocationConfigurationStatus(env: PagesEnv): {
   readonly configured: boolean;
-  readonly reason: 'READY' | 'ADMIN_SDK_NOT_CONFIGURED' | 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH';
+  readonly reason: 'READY' | 'ADMIN_SDK_NOT_CONFIGURED' | 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INVALID_CREDENTIAL_CONFIG';
 } {
   const cfg = resolveBackendConfig(env);
   if (!cfg.revocationEnabled) {
@@ -640,6 +652,33 @@ export function getRevocationConfigurationStatus(env: PagesEnv): {
     return { configured: false, reason: sa.reason };
   }
   return { configured: true, reason: 'READY' };
+}
+
+export async function validateFirebaseAdminInitializationEdge(env: PagesEnv): Promise<{
+  readonly configured: boolean;
+  readonly reason: 'READY' | 'ADMIN_SDK_NOT_CONFIGURED' | 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INVALID_CREDENTIAL_CONFIG';
+}> {
+  const cfg = resolveBackendConfig(env);
+  if (!cfg.revocationEnabled) {
+    return { configured: false, reason: 'ADMIN_SDK_NOT_CONFIGURED' };
+  }
+  const sa = resolveServiceAccountCredentials(env, cfg.firebaseProjectId);
+  if (!sa.ok) {
+    return { configured: false, reason: sa.reason };
+  }
+  try {
+    const keyBuf = pemToArrayBuffer(sa.creds.privateKeyPem);
+    await crypto.subtle.importKey(
+      'pkcs8',
+      keyBuf,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    return { configured: true, reason: 'READY' };
+  } catch {
+    return { configured: false, reason: 'INVALID_CREDENTIAL_CONFIG' };
+  }
 }
 
 export function isServiceAccountConfiguredEdge(env: PagesEnv): boolean {
@@ -935,7 +974,7 @@ export async function readJsonObjectBody(
 export async function probeCapabilitiesEdge(env: PagesEnv) {
   const cfg = resolveBackendConfig(env);
   const supabaseBackendConfigured = Boolean(cfg.supabaseUrl && cfg.serviceRoleKey);
-  const revocationStatus = getRevocationConfigurationStatus(env);
+  const revocationStatus = await validateFirebaseAdminInitializationEdge(env);
   const revocationConfigured = revocationStatus.configured;
 
   let deviceSessionsPersistentReady = false;

@@ -868,8 +868,8 @@ Remaining external blockers required before marking `READY`:
   - Tightened `public.rd_require_food_menu_firebase_account()` to delegate to `rd_internal.require_rd_admin()` under `SECURITY DEFINER SET search_path TO ''` and `service_role`-only execution.
 - **Cross-Platform Test Runner & Manual Wrangler Policy Checks:** Added `scripts/run-test-suite.mjs` (`package.json` `"test"`) and updated `scripts/test-ci-workflow-and-functions-bundle.mjs` + `scripts/test-routing-and-auth-architecture.mjs` to enforce the manual Wrangler deployment policy (`.github/workflows` free of CI/CD auto-deploy YAML) and updated routing/cache structure.
 
-### 3. Complete 5-Migration Pending Cutover Stack (Unapplied to Live Prod `dlswlqfmxmcbqtdzsfjf`)
-Live Supabase `dlswlqfmxmcbqtdzsfjf` remains untouched at **81** applied migrations (`20261226172557`). Note `npx supabase backups list --project-ref dlswlqfmxmcbqtdzsfjf` reports `walg_enabled: true`, `pitr_enabled: false`, `backups: []` — take a verified manual backup before applying the stack below in exact timestamp order:
+### 3. Section L Historical 5-Migration List *(Superseded by Section M.3 — Do Not Omit Migration #6 `20270101180000`)*
+Live Supabase `dlswlqfmxmcbqtdzsfjf` remains untouched at **81** applied migrations (`20261226172557`). Note `npx supabase backups list --project-ref dlswlqfmxmcbqtdzsfjf` reports `walg_enabled: true`, `pitr_enabled: false`, `backups: []` — take a verified manual backup before applying the full **6-migration stack in Section M.3** below in exact timestamp order:
 
 | Order | Migration File | SHA-256 |
 |---|---|---|

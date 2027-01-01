@@ -155,7 +155,7 @@ class CdpClient {
 }
 
 function createInitialState() {
-  const nowMs = Date.now();
+  const nowMs = Date.parse('2027-01-01T14:00:00+05:30');
   const DAY = 86_400_000;
   const MIN = 60_000;
   const todayIso = new Intl.DateTimeFormat('en-CA', {
@@ -1109,6 +1109,25 @@ function startStatefulE2EServer(htmlContent) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (req.method === 'GET' && reqUrl.pathname === '/clock.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(`(() => {
+          const OrigDate = globalThis.Date;
+          const bootRealMs = OrigDate.now();
+          const targetStartMs = OrigDate.parse('2027-01-01T14:00:00+05:30');
+          const fakeNowMs = () => targetStartMs + Math.max(0, OrigDate.now() - bootRealMs);
+          class E2eClockDate extends OrigDate {
+            constructor(...args) {
+              super(...(args.length === 0 ? [fakeNowMs()] : args));
+            }
+            static now() {
+              return fakeNowMs();
+            }
+          }
+          globalThis.Date = E2eClockDate;
+        })();`);
+        return;
+      }
       if (req.method === 'GET' && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(htmlContent);
@@ -1451,6 +1470,7 @@ async function buildCrossPageE2EHtml() {
 </head>
 <body class="rd-theme-dark">
   <div id="root"></div>
+  <script src="/clock.js"></script>
   <script>${jsFile.text}</script>
 </body>
 </html>`;

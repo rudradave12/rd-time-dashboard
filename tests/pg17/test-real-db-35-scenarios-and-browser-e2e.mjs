@@ -746,25 +746,53 @@ async function runSuiteInsideEmulator() {
              now() AS n,
              (now() AT TIME ZONE 'Asia/Kolkata')::date AS biz,
              ((now() AT TIME ZONE 'Asia/Kolkata')::date::timestamp AT TIME ZONE 'Asia/Kolkata') AS today0
+         ),
+         a AS (
+           SELECT
+             b.n,
+             b.biz,
+             b.today0,
+             CASE
+               WHEN ((b.n - interval '120 minutes') AT TIME ZONE 'Asia/Kolkata')::date = b.biz THEN (b.n - interval '120 minutes')
+               ELSE (b.today0 + interval '180 minutes')
+             END AS span0,
+             greatest(b.today0, b.n - interval '25 minutes') AS act25,
+             greatest(b.today0, b.n - interval '20 minutes') AS act20,
+             greatest(b.today0, b.n - interval '15 minutes') AS act15,
+             greatest(b.today0, b.n - interval '12 minutes') AS act12,
+             greatest(b.today0, b.n - interval '5 minutes') AS act5
+           FROM b
          )
          SELECT jsonb_build_object(
-           'bizDate', b.biz::text,
-           'pastBizDate', (b.biz - 1)::text,
-           'futStart', (((b.biz + 1)::timestamp + time '16:00') AT TIME ZONE 'Asia/Kolkata')::text,
-           'futEnd', (((b.biz + 1)::timestamp + time '17:00') AT TIME ZONE 'Asia/Kolkata')::text,
-           'nightStart', (((b.biz - 1)::timestamp + time '22:00') AT TIME ZONE 'Asia/Kolkata')::text,
-           's1Start', (b.n - interval '120 minutes')::text,
-           's1End', (b.n - interval '85 minutes')::text,
-           's1PStart', (b.n - interval '110 minutes')::text,
-           's1PEnd', (b.n - interval '100 minutes')::text,
-           'ovAStart', (b.n - interval '80 minutes')::text,
-           'ovAEnd', (b.n - interval '35 minutes')::text,
-           'ovBStart', (b.n - interval '60 minutes')::text,
-           'ovBEnd', (b.n - interval '20 minutes')::text,
-           'splitChildEnd', (b.n - interval '25 minutes')::text,
-           'splitSegStart', (b.n - interval '35 minutes')::text,
-           'todayOnlySpanSec', CASE WHEN ((b.n - interval '120 minutes') AT TIME ZONE 'Asia/Kolkata')::date = b.biz THEN true ELSE false END
-         ) FROM b;`,
+           'bizDate', a.biz::text,
+           'pastBizDate', (a.biz - 1)::text,
+           'futStart', (((a.biz + 1)::timestamp + time '16:00') AT TIME ZONE 'Asia/Kolkata')::text,
+           'futEnd', (((a.biz + 1)::timestamp + time '17:00') AT TIME ZONE 'Asia/Kolkata')::text,
+           'nightStart', (((a.biz - 1)::timestamp + time '22:00') AT TIME ZONE 'Asia/Kolkata')::text,
+           's1Start', a.span0::text,
+           's1End', (a.span0 + interval '35 minutes')::text,
+           's1PStart', (a.span0 + interval '10 minutes')::text,
+           's1PEnd', (a.span0 + interval '20 minutes')::text,
+           'ovAStart', (a.span0 + interval '40 minutes')::text,
+           'ovAEnd', (a.span0 + interval '85 minutes')::text,
+           'ovBStart', (a.span0 + interval '60 minutes')::text,
+           'ovBEnd', (a.span0 + interval '100 minutes')::text,
+           'splitChildEnd', (a.span0 + interval '95 minutes')::text,
+           'splitSegStart', (a.span0 + interval '85 minutes')::text,
+           'act25Start', a.act25::text,
+           'act25End', (a.act25 + interval '60 minutes')::text,
+           'act20Start', a.act20::text,
+           'act20End', (a.act20 + interval '60 minutes')::text,
+           'act20Seg', greatest(a.act20, a.n - interval '10 minutes')::text,
+           'act15Start', a.act15::text,
+           'act15End', (a.act15 + interval '60 minutes')::text,
+           'act15MinSec', greatest(0, floor(extract(epoch from (a.n - a.act15)))::int - 5),
+           'act12Start', a.act12::text,
+           'act12End', (a.act12 + interval '60 minutes')::text,
+           'act5Start', a.act5::text,
+           'act5End', (a.act5 + interval '60 minutes')::text,
+           'todayOnlySpanSec', CASE WHEN (a.span0 AT TIME ZONE 'Asia/Kolkata')::date = a.biz AND ((a.span0 + interval '100 minutes') AT TIME ZONE 'Asia/Kolkata')::date = a.biz THEN true ELSE false END
+         ) FROM a;`,
       ),
     );
     assert.ok(tIst.todayOnlySpanSec, 'Expected test clock window inside single IST day');
@@ -965,7 +993,7 @@ async function runSuiteInsideEmulator() {
            start_method, business_date, token_number, token_display, wallet_member_uuid
          ) VALUES (
            'ses-m35-cl-p', '32-ps4-c', 'tv32_ps4', '32 C PS4', 'PS4', 1, 1,
-           'FIXED', 60, now() - interval '20 minutes', now() + interval '40 minutes', now() - interval '20 minutes', now() + interval '40 minutes',
+           'FIXED', 60, '${tIst.act20Start}'::timestamptz, '${tIst.act20End}'::timestamptz, '${tIst.act20Start}'::timestamptz, '${tIst.act20End}'::timestamptz,
            false, 0, 'active', 'Arjun Mehta', 'MANUAL', '${tIst.bizDate}'::date, 705, '#705', '${m7701Uuid}'::uuid
          );
          INSERT INTO public.sessions (
@@ -976,9 +1004,9 @@ async function runSuiteInsideEmulator() {
            origin_session_id, parent_session_id, segment_start_time
          ) VALUES (
            'ses-m35-cl-c', '50-ps5-b', 'tv50_ps5', '50 B PS5', 'PS5', 1, 1,
-           'FIXED', 60, now() - interval '20 minutes', now() + interval '40 minutes', now() - interval '20 minutes', now() + interval '40 minutes',
+           'FIXED', 60, '${tIst.act20Start}'::timestamptz, '${tIst.act20End}'::timestamptz, '${tIst.act20Start}'::timestamptz, '${tIst.act20End}'::timestamptz,
            false, 0, 'active', 'Arjun Mehta', 'MANUAL', '${tIst.bizDate}'::date, 705, '#705',
-           'ses-m35-cl-p', 'ses-m35-cl-p', now() - interval '10 minutes'
+           'ses-m35-cl-p', 'ses-m35-cl-p', '${tIst.act20Seg}'::timestamptz
          );`,
       );
       const { error } = await nodeStaff1.client.rpc('rd_link_record_wallet_member', {
@@ -1091,12 +1119,12 @@ async function runSuiteInsideEmulator() {
            is_paused, total_pause_seconds, status, customer_name, start_method, business_date, token_number, token_display, wallet_member_uuid
          ) VALUES (
            'ses-m35-deltime', '32-ps4-b', 'tv32_ps4', '32 B PS4', 'PS4', 1, 1,
-           'FIXED', 60, now() - interval '15 minutes', now() + interval '45 minutes', now() - interval '15 minutes', now() + interval '45 minutes',
+           'FIXED', 60, '${tIst.act15Start}'::timestamptz, '${tIst.act15End}'::timestamptz, '${tIst.act15Start}'::timestamptz, '${tIst.act15End}'::timestamptz,
            false, 0, 'active', 'Iso Three', 'MANUAL', '${tIst.bizDate}'::date, 709, '#709', '${m7703Uuid}'::uuid
          );`,
       );
       const { data: beforeDel } = await nodeStaff1.client.rpc('rd_get_wallet_member_profile', { p_member_id: m7703Code });
-      assert.ok(beforeDel.linkedActivity.actualPlaySecondsTotal >= 2100 + 5400 + 895);
+      assert.ok(beforeDel.linkedActivity.actualPlaySecondsTotal >= 2100 + 5400 + tIst.act15MinSec);
 
       const { error: delErr } = await nodeAdmin1.client.rpc('rd_delete_unbilled_session', {
         p_session_id: 'ses-m35-deltime', p_reason: 'Remove bogus time interval',
@@ -1139,7 +1167,7 @@ async function runSuiteInsideEmulator() {
            booking_id, start_method, business_date, token_number, token_display, wallet_member_uuid
          ) VALUES (
            'ses-m35-s18', '50-ps5-a', 'tv50_ps5', '50 A PS5', 'PS5', 2, 2,
-           'FIXED', 60, now() - interval '25 minutes', now() + interval '35 minutes', now() - interval '25 minutes', now() + interval '35 minutes',
+           'FIXED', 60, '${tIst.act25Start}'::timestamptz, '${tIst.act25End}'::timestamptz, '${tIst.act25Start}'::timestamptz, '${tIst.act25End}'::timestamptz,
            false, 0, 'active', 'Arjun Mehta', '9877001122',
            'bk-m35-s18', 'MANUAL', '${tIst.bizDate}'::date, 712, '#712', '${m7701Uuid}'::uuid
          );
@@ -1301,7 +1329,7 @@ async function runSuiteInsideEmulator() {
            start_method, business_date, token_number, token_display, wallet_member_uuid
          ) VALUES (
            'ses-m35-unbilled', '32-ps4-c', 'tv32_ps4', '32 C PS4', 'PS4', 1, 1,
-           'FIXED', 60, now() - interval '12 minutes', now() + interval '48 minutes', now() - interval '12 minutes', now() + interval '48 minutes',
+           'FIXED', 60, '${tIst.act12Start}'::timestamptz, '${tIst.act12End}'::timestamptz, '${tIst.act12Start}'::timestamptz, '${tIst.act12End}'::timestamptz,
            false, 0, 'active', 'Arjun Mehta', '9877001122',
            'MANUAL', '${tIst.bizDate}'::date, 710, '#710', '${m7701Uuid}'::uuid
          );`,
@@ -1583,7 +1611,7 @@ async function runSuiteInsideEmulator() {
            is_paused, total_pause_seconds, status, customer_name, start_method, business_date, token_number, token_display
          ) VALUES (
            'ses-m35-conclink', '32-ps4-a', 'tv32_ps4', '32 A PS4', 'PS4', 1, 1,
-           'FIXED', 60, now() - interval '5 minutes', now() + interval '55 minutes', now() - interval '5 minutes', now() + interval '55 minutes',
+           'FIXED', 60, '${tIst.act5Start}'::timestamptz, '${tIst.act5End}'::timestamptz, '${tIst.act5Start}'::timestamptz, '${tIst.act5End}'::timestamptz,
            false, 0, 'active', 'Concurrent Link', 'MANUAL', '${tIst.bizDate}'::date, 711, '#711'
          );`,
       );

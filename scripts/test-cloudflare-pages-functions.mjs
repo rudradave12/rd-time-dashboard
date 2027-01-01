@@ -942,6 +942,79 @@ try {
   });
 } finally {
   if (pagesProjectMismatch) await pagesProjectMismatch.stop();
+}
+
+// Phase 6: Malformed/corrupt GOOGLE_SERVICE_ACCOUNT_JSON & disabled revocation flag fail closed on /api/ready
+let pagesMalformedJson = null;
+let pagesCorruptPem = null;
+let pagesFlagDisabled = null;
+try {
+  pagesMalformedJson = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'true',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    GOOGLE_SERVICE_ACCOUNT_JSON: '{not-valid-json',
+  });
+  await runTest('20a. Malformed GOOGLE_SERVICE_ACCOUNT_JSON fails closed on /api/ready (503 INVALID_CREDENTIAL_CONFIG) without leaking secrets', async () => {
+    const r = await fetch(`${pagesMalformedJson.baseUrl}/api/ready`);
+    assert.equal(r.status, 503);
+    const body = await r.json();
+    assert.equal(body.ready, false);
+    assert.equal(body.firebaseAdminRevocationConfigured, false);
+    assert.ok(body.warnings.some((w) => String(w).includes('invalid or corrupted')));
+  });
+
+  pagesCorruptPem = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'true',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      project_id: projectId,
+      client_email: 'firebase-adminsdk@rd-time-management-web.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\nINVALID_CORRUPTED_PKCS8_BODY\n-----END PRIVATE KEY-----',
+    }),
+  });
+  await runTest('20b. Corrupt PKCS#8 private key in GOOGLE_SERVICE_ACCOUNT_JSON fails Web Crypto import & /api/ready returns 503', async () => {
+    const r = await fetch(`${pagesCorruptPem.baseUrl}/api/ready`);
+    assert.equal(r.status, 503);
+    const body = await r.json();
+    assert.equal(body.ready, false);
+    assert.equal(body.firebaseAdminRevocationConfigured, false);
+    assert.ok(body.warnings.some((w) => String(w).includes('invalid or corrupted')));
+    assert.equal(JSON.stringify(body).includes('INVALID_CORRUPTED_PKCS8_BODY'), false);
+  });
+
+  pagesFlagDisabled = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'false',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      project_id: projectId,
+      client_email: 'firebase-adminsdk@rd-time-management-web.iam.gserviceaccount.com',
+      private_key: keys.saPrivatePem,
+    }),
+  });
+  await runTest('20c. FIREBASE_ADMIN_REVOCATION_ENABLED=false reports explicit 503 warning even when SA JSON is supplied', async () => {
+    const r = await fetch(`${pagesFlagDisabled.baseUrl}/api/ready`);
+    assert.equal(r.status, 503);
+    const body = await r.json();
+    assert.equal(body.ready, false);
+    assert.equal(body.firebaseAdminRevocationConfigured, false);
+    assert.ok(body.warnings.some((w) => String(w).includes('FIREBASE_ADMIN_REVOCATION_ENABLED')));
+  });
+} finally {
+  if (pagesMalformedJson) await pagesMalformedJson.stop();
+  if (pagesCorruptPem) await pagesCorruptPem.stop();
+  if (pagesFlagDisabled) await pagesFlagDisabled.stop();
   await mockBackend.close();
 }
 

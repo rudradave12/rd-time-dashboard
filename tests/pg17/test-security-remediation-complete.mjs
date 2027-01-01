@@ -390,12 +390,20 @@ await runTestRunner('SUPABASE PRODUCTION SECURITY REMEDIATION SUITE (PG17)', asy
         ) VALUES
           (
             'ses-pin-1', '32-A', 'tv32_ps4', '32" TV • PS4', 'PS4', 1, 1,
-            'OPEN_TIMER', 0, now() - interval '30 minutes', null, now() - interval '30 minutes', null,
+            'OPEN_TIMER', 0,
+            greatest((((now() AT TIME ZONE 'Asia/Kolkata')::date)::timestamp AT TIME ZONE 'Asia/Kolkata'), now() - interval '30 minutes'),
+            null,
+            greatest((((now() AT TIME ZONE 'Asia/Kolkata')::date)::timestamp AT TIME ZONE 'Asia/Kolkata'), now() - interval '30 minutes'),
+            null,
             'active', 'Smoke Player 1', 'MANUAL', '${bizDate}'::date
           ),
           (
             'ses-pin-2', '32-B', 'tv32_ps4', '32" TV • PS4', 'PS4', 1, 1,
-            'OPEN_TIMER', 0, now() - interval '20 minutes', null, now() - interval '20 minutes', null,
+            'OPEN_TIMER', 0,
+            greatest((((now() AT TIME ZONE 'Asia/Kolkata')::date)::timestamp AT TIME ZONE 'Asia/Kolkata'), now() - interval '20 minutes'),
+            null,
+            greatest((((now() AT TIME ZONE 'Asia/Kolkata')::date)::timestamp AT TIME ZONE 'Asia/Kolkata'), now() - interval '20 minutes'),
+            null,
             'active', 'Smoke Player 2', 'MANUAL', '${bizDate}'::date
           )
         ON CONFLICT (id) DO NOTHING;

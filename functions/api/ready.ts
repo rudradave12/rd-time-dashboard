@@ -20,6 +20,8 @@ export const onRequestGet: PagesHandler = async (context) => {
       );
     } else if (probe.revocationReason === 'ADMIN_SDK_NOT_CONFIGURED') {
       warnings.push('FIREBASE_ADMIN_REVOCATION_ENABLED is not enabled on Cloudflare Pages.');
+    } else if (probe.revocationReason === 'INVALID_CREDENTIAL_CONFIG') {
+      warnings.push('Firebase Admin service-account credential configuration is invalid or corrupted.');
     } else {
       warnings.push('Firebase Admin token revocation credentials are not configured on Cloudflare Pages.');
     }

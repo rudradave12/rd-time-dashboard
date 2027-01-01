@@ -339,7 +339,48 @@ export async function runIsolatedCutoverReplay(encPath) {
         'bookings', (SELECT count(*) FROM public.bookings),
         'pos_bills', (SELECT count(*) FROM public.pos_bills),
         'session_bills', (SELECT count(*) FROM public.session_bills),
-        'wallet_members', (SELECT count(*) FROM public.wallet_members)
+        'wallet_members', (SELECT count(*) FROM public.wallet_members),
+        'live_25_secdef_remaining_mutable_or_unrevoked', (
+          SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public'
+            AND p.proname = ANY(ARRAY[
+              'rd_apply_mutation','rd_auto_end_midnight_sessions','rd_backup_status',
+              'rd_close_session_pending_food_pricing','rd_finalize_session_bill',
+              'rd_food_menu_archive_category','rd_food_menu_archive_item',
+              'rd_food_menu_save_category','rd_food_menu_save_item',
+              'rd_get_booking_food_catalog','rd_get_configured_booking_food_ids',
+              'rd_get_history_data','rd_get_history_detail','rd_get_session_bill',
+              'rd_get_session_consolidated_food','rd_get_session_food_menu',
+              'rd_list_pending_food_bills','rd_list_session_bills',
+              'rd_list_unbilled_food_session_ids','rd_mark_due_bookings_ready',
+              'rd_record_session_bill_print_result','rd_reschedule_booking_group',
+              'rd_save_session_billing_draft','rd_save_session_food_orders',
+              'rd_staff_dashboard_snapshot'
+            ])
+            AND (
+              NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg = 'search_path=""' OR cfg = 'search_path=')
+              OR (p.proname = 'rd_reschedule_booking_group' AND has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+            )
+        ),
+        'live_25_secdef_verified_fixed_count', (
+          SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public'
+            AND p.proname = ANY(ARRAY[
+              'rd_apply_mutation','rd_auto_end_midnight_sessions','rd_backup_status',
+              'rd_close_session_pending_food_pricing','rd_finalize_session_bill',
+              'rd_food_menu_archive_category','rd_food_menu_archive_item',
+              'rd_food_menu_save_category','rd_food_menu_save_item',
+              'rd_get_booking_food_catalog','rd_get_configured_booking_food_ids',
+              'rd_get_history_data','rd_get_history_detail','rd_get_session_bill',
+              'rd_get_session_consolidated_food','rd_get_session_food_menu',
+              'rd_list_pending_food_bills','rd_list_session_bills',
+              'rd_list_unbilled_food_session_ids','rd_mark_due_bookings_ready',
+              'rd_record_session_bill_print_result','rd_reschedule_booking_group',
+              'rd_save_session_billing_draft','rd_save_session_food_orders',
+              'rd_staff_dashboard_snapshot'
+            ])
+            AND EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) cfg WHERE cfg = 'search_path=""' OR cfg = 'search_path=')
+        )
       )::text;
     `], { env: localEnv }).trim());
 
@@ -347,6 +388,8 @@ export async function runIsolatedCutoverReplay(encPath) {
     assert.equal(postState.migrations_head, '20270101180000');
     assert.equal(postState.rls_no_policy_count, 0);
     assert.equal(postState.secdef_mutable_auth_or_anon, 0);
+    assert.equal(postState.live_25_secdef_remaining_mutable_or_unrevoked, 0);
+    assert.equal(postState.live_25_secdef_verified_fixed_count, 25);
     assert.deepEqual(postState.secdef_anon, ['public.get_public_display']);
     assert.equal(postState.sessions, preState.sessions);
     assert.equal(postState.bookings, preState.bookings);

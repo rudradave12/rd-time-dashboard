@@ -119,28 +119,58 @@ await runTestRunner('DIGITAL MEMBERS ACTIVITY LEDGER & ACCOUNTING INTEGRITY (PG1
       assert.equal(staffConflict.sqlstate, '42501');
     });
 
-    // Deterministic IST business date window anchored around now()
+    // Deterministic IST business date window anchored around now(), safe at 00:00..02:00 IST (post-midnight)
     const timeCfg = JSON.parse(
       execSql(
         db,
-        `WITH b AS (SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date AS biz)
+        `WITH b AS (
+           SELECT
+             now() AS n,
+             (now() AT TIME ZONE 'Asia/Kolkata')::date AS biz,
+             ((now() AT TIME ZONE 'Asia/Kolkata')::date::timestamp AT TIME ZONE 'Asia/Kolkata') AS today0
+         ),
+         a AS (
+           SELECT
+             b.n,
+             b.biz,
+             greatest(b.today0, b.n - interval '35 minutes') AS t0,
+             CASE
+               WHEN (b.n - b.today0) >= interval '35 minutes' THEN 600
+               WHEN (b.n - b.today0) >= interval '15 minutes' THEN 300
+               ELSE 0
+             END AS earlyPauseSec,
+             CASE
+               WHEN ((b.n - interval '90 minutes') AT TIME ZONE 'Asia/Kolkata')::date = b.biz THEN (b.n - interval '90 minutes')
+               ELSE (((b.biz - 1)::timestamp + time '14:00') AT TIME ZONE 'Asia/Kolkata')
+             END AS open0,
+             greatest(b.today0, b.n - interval '30 minutes') AS bk0,
+             greatest(b.today0, b.n - interval '15 minutes') AS cl0,
+             greatest(b.today0, b.n - interval '10 minutes') AS unl0
+           FROM b
+         )
          SELECT jsonb_build_object(
-           'bizDate', b.biz::text,
-           'pastBizDate', (b.biz - 1)::text,
-           't0', (now() - interval '35 minutes')::text,
-           'tMid', (now() - interval '35 minutes')::text,
-           'tPStart', (now() - interval '25 minutes')::text,
-           'tPEnd', (now() - interval '15 minutes')::text,
-           'splitStart', (now() - interval '45 minutes')::text,
-           'splitEnd', (now() - interval '35 minutes')::text,
-           'openStart', (now() - interval '90 minutes')::text,
-           'openEnd', (now() - interval '45 minutes')::text,
-           'openPauseStart', (now() - interval '75 minutes')::text,
-           'openPauseEnd', (now() - interval '65 minutes')::text,
-           'nightStart', ((b.biz - 1)::timestamp + time '22:00') AT TIME ZONE 'Asia/Kolkata',
-           'bkFutStart', ((b.biz + 1)::timestamp + time '16:00') AT TIME ZONE 'Asia/Kolkata',
-           'bkFutEnd', ((b.biz + 1)::timestamp + time '17:00') AT TIME ZONE 'Asia/Kolkata'
-         ) FROM b;`,
+           'bizDate', a.biz::text,
+           'pastBizDate', (a.biz - 1)::text,
+           't0', a.t0::text,
+           'earlyPauseSec', a.earlyPauseSec,
+           'earlyMinSec', greatest(0, floor(extract(epoch from (a.n - a.t0)))::int - a.earlyPauseSec - 10),
+           'earlyMaxSec', greatest(0, floor(extract(epoch from (a.n - a.t0)))::int - a.earlyPauseSec + 30),
+           'tPStart', (a.t0 + interval '2 minutes')::text,
+           'tPEnd', (a.t0 + interval '2 minutes' + make_interval(secs => a.earlyPauseSec))::text,
+           'splitStart', (a.open0 + interval '45 minutes')::text,
+           'splitEnd', (a.open0 + interval '55 minutes')::text,
+           'openStart', a.open0::text,
+           'openEnd', (a.open0 + interval '45 minutes')::text,
+           'openPauseStart', (a.open0 + interval '15 minutes')::text,
+           'openPauseEnd', (a.open0 + interval '25 minutes')::text,
+           'bkActiveStart', a.bk0::text,
+           'clStart', a.cl0::text,
+           'clSegStart', greatest(a.cl0, a.n - interval '5 minutes')::text,
+           'unlStart', a.unl0::text,
+           'nightStart', ((a.biz - 1)::timestamp + time '22:00') AT TIME ZONE 'Asia/Kolkata',
+           'bkFutStart', ((a.biz + 1)::timestamp + time '16:00') AT TIME ZONE 'Asia/Kolkata',
+           'bkFutEnd', ((a.biz + 1)::timestamp + time '17:00') AT TIME ZONE 'Asia/Kolkata'
+         ) FROM a;`,
       ),
     );
 
@@ -330,11 +360,15 @@ await runTestRunner('DIGITAL MEMBERS ACTIVITY LEDGER & ACCOUNTING INTEGRITY (PG1
           'ses-mact-early', '32-ps4-a', 'tv32_ps4', '32 A PS4', 'PS4', 1, 1,
           'FIXED', 60, '${timeCfg.t0}'::timestamptz, ('${timeCfg.t0}'::timestamptz + interval '60 minutes'),
           '${timeCfg.t0}'::timestamptz, ('${timeCfg.t0}'::timestamptz + interval '60 minutes'),
-          false, 600, 'active', 'Arjun Mehta', '9877001122',
+          false, ${timeCfg.earlyPauseSec}, 'active', 'Arjun Mehta', '9877001122',
           'MANUAL', '${timeCfg.bizDate}'::date, 101, '#101', '${mAUuid}'::uuid
         );
-        INSERT INTO public.session_pause_intervals (id, session_id, paused_at, resumed_at, duration_seconds)
-        VALUES ('pause-mact-1', 'ses-mact-early', '${timeCfg.tPStart}'::timestamptz, '${timeCfg.tPEnd}'::timestamptz, 600);
+        ${
+          timeCfg.earlyPauseSec > 0
+            ? `INSERT INTO public.session_pause_intervals (id, session_id, paused_at, resumed_at, duration_seconds)
+               VALUES ('pause-mact-1', 'ses-mact-early', '${timeCfg.tPStart}'::timestamptz, '${timeCfg.tPEnd}'::timestamptz, ${timeCfg.earlyPauseSec});`
+            : ''
+        }
         `,
       );
 
@@ -359,8 +393,8 @@ await runTestRunner('DIGITAL MEMBERS ACTIVITY LEDGER & ACCOUNTING INTEGRITY (PG1
       );
       assert.equal(sbRes.ok, true);
       assert.ok(
-        sbRes.bill.actualPlayedSeconds >= 1495 && sbRes.bill.actualPlayedSeconds <= 1510,
-        `Expected ~1500s actualPlayedSeconds, got ${sbRes.bill.actualPlayedSeconds}`,
+        sbRes.bill.actualPlayedSeconds >= timeCfg.earlyMinSec && sbRes.bill.actualPlayedSeconds <= timeCfg.earlyMaxSec,
+        `Expected ${timeCfg.earlyMinSec}..${timeCfg.earlyMaxSec}s actualPlayedSeconds, got ${sbRes.bill.actualPlayedSeconds}`,
       );
       assert.equal(sbRes.bill.foodSubtotalInr, 80);
       assert.equal(sbRes.bill.finalTotalInr, 230);
@@ -495,7 +529,7 @@ await runTestRunner('DIGITAL MEMBERS ACTIVITY LEDGER & ACCOUNTING INTEGRITY (PG1
           start_method, business_date, token_number, token_display, wallet_member_uuid
         ) VALUES (
           'ses-mact-bk1', '32-ps4-d', 'tv50_ps4', '50 C PS4', 'PS4', 2, 2,
-          'FIXED', 60, now() - interval '30 minutes', now() + interval '30 minutes', now() - interval '30 minutes', now() + interval '30 minutes',
+          'FIXED', 60, '${timeCfg.bkActiveStart}'::timestamptz, ('${timeCfg.bkActiveStart}'::timestamptz + interval '60 minutes'), '${timeCfg.bkActiveStart}'::timestamptz, ('${timeCfg.bkActiveStart}'::timestamptz + interval '60 minutes'),
           false, 0, 'active', 'Riya Verma', '9877003344', 'bk-mact-1', 'grp-mact-1',
           'MANUAL', '${timeCfg.bizDate}'::date, 202, '#202', '${mBUuid}'::uuid
         );
@@ -612,7 +646,7 @@ await runTestRunner('DIGITAL MEMBERS ACTIVITY LEDGER & ACCOUNTING INTEGRITY (PG1
           is_paused, total_pause_seconds, status, customer_name, start_method, business_date, token_number, token_display, wallet_member_uuid
         ) VALUES (
           'ses-mact-cluster-p', '32-ps4-b', 'tv32_ps4', '32 B PS4', 'PS4', 1, 1,
-          'FIXED', 60, now() - interval '15 minutes', now() + interval '45 minutes', now() - interval '15 minutes', now() + interval '45 minutes',
+          'FIXED', 60, '${timeCfg.clStart}'::timestamptz, ('${timeCfg.clStart}'::timestamptz + interval '60 minutes'), '${timeCfg.clStart}'::timestamptz, ('${timeCfg.clStart}'::timestamptz + interval '60 minutes'),
           false, 0, 'active', 'Arjun Mehta', 'MANUAL', '${timeCfg.bizDate}'::date, 108, '#108', '${mAUuid}'::uuid
         );
         INSERT INTO public.sessions (
@@ -622,9 +656,9 @@ await runTestRunner('DIGITAL MEMBERS ACTIVITY LEDGER & ACCOUNTING INTEGRITY (PG1
           origin_session_id, parent_session_id, segment_start_time
         ) VALUES (
           'ses-mact-cluster-c', '65-ps5-a', 'tv65_ps5', '65 A PS5', 'PS5', 1, 1,
-          'FIXED', 60, now() - interval '15 minutes', now() + interval '45 minutes', now() - interval '15 minutes', now() + interval '45 minutes',
+          'FIXED', 60, '${timeCfg.clStart}'::timestamptz, ('${timeCfg.clStart}'::timestamptz + interval '60 minutes'), '${timeCfg.clStart}'::timestamptz, ('${timeCfg.clStart}'::timestamptz + interval '60 minutes'),
           false, 0, 'active', 'Arjun Mehta', 'MANUAL', '${timeCfg.bizDate}'::date, 108, '#108',
-          'ses-mact-cluster-p', 'ses-mact-cluster-p', now() - interval '5 minutes'
+          'ses-mact-cluster-p', 'ses-mact-cluster-p', '${timeCfg.clSegStart}'::timestamptz
         );
         `,
       );
@@ -647,7 +681,7 @@ await runTestRunner('DIGITAL MEMBERS ACTIVITY LEDGER & ACCOUNTING INTEGRITY (PG1
           is_paused, total_pause_seconds, status, customer_name, start_method, business_date, token_number, token_display
         ) VALUES (
           'ses-mact-unlinked', '32-ps4-c', 'tv32_ps4', '32 C PS4', 'PS4', 1, 1,
-          'FIXED', 60, now() - interval '10 minutes', now() + interval '50 minutes', now() - interval '10 minutes', now() + interval '50 minutes',
+          'FIXED', 60, '${timeCfg.unlStart}'::timestamptz, ('${timeCfg.unlStart}'::timestamptz + interval '60 minutes'), '${timeCfg.unlStart}'::timestamptz, ('${timeCfg.unlStart}'::timestamptz + interval '60 minutes'),
           false, 0, 'active', 'Arjun Mehta', 'MANUAL', '${timeCfg.bizDate}'::date, 109, '#109'
         );
         `,

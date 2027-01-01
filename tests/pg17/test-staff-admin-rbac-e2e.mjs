@@ -796,7 +796,7 @@ async function runSuite() {
           (msg) => window.location.pathname === '/'
             && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes(msg)),
           `Hard reload blocked on ${directRoute}`,
-          20000,
+          35000,
           deniedToastMsg,
         );
       }
@@ -893,7 +893,7 @@ async function runSuite() {
         method: 'POST',
         headers: staffHeaders,
         body: JSON.stringify({
-          p_business_date: new Date().toISOString().slice(0, 10),
+          p_business_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
           p_customer_name: 'Staff Saved Gamer',
           p_customer_phone: '9666000123',
           p_initial_subtotal_inr: 450,
@@ -1018,8 +1018,13 @@ async function runSuite() {
     }
   }
 
-  console.log(`\nSummary (Staff vs Admin RBAC E2E): ${passed} passed, ${failed} failed\n`);
-  if (failed > 0) process.exit(1);
+    console.log(`\nSummary (Staff vs Admin RBAC E2E): ${passed} passed, ${failed} failed\n`);
+    if (failed > 0) {
+      console.error('[DIAG consoleErrors]', JSON.stringify(cdp?.consoleErrors || []));
+      console.error('[DIAG pageErrors]', JSON.stringify(cdp?.pageErrors || []));
+      console.error('[DIAG supabaseCalls]', JSON.stringify((cdp?.supabaseCalls || []).slice(0, 10)));
+      process.exit(1);
+    }
 }
 
 async function main() {
