@@ -53,17 +53,20 @@ for (const file of allFiles) {
   }
 }
 
-// 2. Scan file contents for leaked secrets or sourcemap URLs
+// 2. Scan file contents for leaked secrets, dev/emulator endpoints, or sourcemap URLs
 const sensitiveContentPatterns = [
   { name: 'sourceMappingURL', regex: /sourceMappingURL=/ },
   { name: 'SUPABASE_SERVICE_ROLE_KEY', regex: /SUPABASE_SERVICE_ROLE_KEY/ },
+  { name: 'SUPABASE_SECRET_KEY', regex: /SUPABASE_SECRET_KEY/ },
   { name: 'service_role', regex: /"role"\s*:\s*"service_role"/ },
   { name: 'Private Key header', regex: /-----BEGIN PRIVATE KEY-----/ },
   { name: 'RSA Private Key header', regex: /-----BEGIN RSA PRIVATE KEY-----/ },
   { name: 'Hardcoded admin password', regex: /DASHBOARD_ACCESS_PASSWORD\s*=\s*['"][^'"]+['"]/ },
   { name: 'Google service account secret', regex: /client_email.*gserviceaccount\.com/ },
+  { name: 'GOOGLE_SERVICE_ACCOUNT_JSON secret env', regex: /GOOGLE_SERVICE_ACCOUNT_JSON/ },
   { name: 'DEV auth fixture storage key leaked into production bundle', regex: /rd_dev_auth_fixture_v1/ },
   { name: 'DEV RPC hook leaked into production bundle', regex: /__rd_dev_rpc/ },
+  { name: 'Loopback Firebase Auth Emulator URL in production bundle', regex: /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):9099/i },
 ];
 
 for (const file of allFiles) {

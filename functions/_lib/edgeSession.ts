@@ -80,13 +80,20 @@ export function normalizeSupabaseUrl(raw: string | undefined): string {
 }
 
 export function resolveBackendConfig(env: PagesEnv) {
-  const supabaseUrl = normalizeSupabaseUrl(env.SUPABASE_URL);
+  const publicEnv = env as unknown as {
+    readonly VITE_SUPABASE_URL?: string;
+    readonly VITE_SUPABASE_PUBLISHABLE_KEY?: string;
+    readonly VITE_FIREBASE_PROJECT_ID?: string;
+  };
+  const supabaseUrl = normalizeSupabaseUrl(env.SUPABASE_URL || publicEnv.VITE_SUPABASE_URL);
   const serviceRoleKey = String(
     env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '',
   ).trim();
-  const publishableKey = String(env.SUPABASE_PUBLISHABLE_KEY || '').trim();
+  const publishableKey = String(
+    env.SUPABASE_PUBLISHABLE_KEY || publicEnv.VITE_SUPABASE_PUBLISHABLE_KEY || '',
+  ).trim();
   const firebaseProjectId = String(
-    env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID,
+    env.FIREBASE_PROJECT_ID || publicEnv.VITE_FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID,
   ).trim();
   const ttlRaw = Number(env.DEVICE_SESSION_TTL_HOURS);
   const ttlHours = Number.isFinite(ttlRaw) ? Math.max(1, Math.min(Math.round(ttlRaw), 168)) : 12;
@@ -222,7 +229,10 @@ export async function verifyFirebaseJwtEdge(
   token: string,
   projectId: string,
   jwksUrl: string,
-): Promise<{ readonly ok: true; readonly identity: VerifiedFirebaseJwt } | { readonly ok: false; readonly expired: boolean }> {
+): Promise<
+  | { readonly ok: true; readonly identity: VerifiedFirebaseJwt }
+  | { readonly ok: false; readonly expired: boolean; readonly unavailable?: boolean }
+> {
   const parts = token.split('.');
   if (parts.length !== 3) {
     return { ok: false, expired: false };
@@ -276,11 +286,21 @@ export async function verifyFirebaseJwtEdge(
     return { ok: false, expired: true };
   }
 
+  let keys: Map<string, JsonWebKey>;
   try {
-    let keys = await fetchJwksForUrl(jwksUrl, false);
+    keys = await fetchJwksForUrl(jwksUrl, false);
+  } catch {
+    return { ok: false, expired: false, unavailable: true };
+  }
+
+  try {
     let jwk = keys.get(header.kid);
     if (!jwk) {
-      keys = await fetchJwksForUrl(jwksUrl, true);
+      try {
+        keys = await fetchJwksForUrl(jwksUrl, true);
+      } catch {
+        return { ok: false, expired: false, unavailable: true };
+      }
       jwk = keys.get(header.kid);
     }
     if (!jwk || !jwk.n || !jwk.e) {
@@ -335,33 +355,45 @@ interface ParsedServiceAccount {
 function resolveServiceAccountCredentials(
   env: PagesEnv,
   expectedProjectId: string,
-): { readonly ok: true; readonly creds: ParsedServiceAccount } | { readonly ok: false; readonly reason: 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' } {
-  let clientEmail = String(env.FIREBASE_SERVICE_ACCOUNT_CLIENT_EMAIL || '').trim();
-  let privateKeyPem = String(env.FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY || '')
-    .replace(/\\n/g, '\n')
-    .trim();
+):
+  | { readonly ok: true; readonly creds: ParsedServiceAccount }
+  | { readonly ok: false; readonly reason: 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INVALID_CREDENTIAL_CONFIG' } {
+  const rawJson = env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim() || '';
+  const rawPairEmail = String(env.FIREBASE_SERVICE_ACCOUNT_CLIENT_EMAIL || '').trim();
+  const rawPairKey = String(env.FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+
+  if (!rawJson && !rawPairEmail && !rawPairKey) {
+    return { ok: false, reason: 'CREDENTIALS_UNAVAILABLE' };
+  }
+
+  let clientEmail = rawPairEmail;
+  let privateKeyPem = rawPairKey;
   let projectId: string | null = null;
 
-  if (env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim()) {
+  if (rawJson) {
     try {
-      const parsed = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON) as Record<string, unknown>;
-      if (typeof parsed.client_email === 'string') clientEmail = parsed.client_email.trim();
-      if (typeof parsed.private_key === 'string') {
-        privateKeyPem = parsed.private_key.replace(/\\n/g, '\n').trim();
+      const parsed = JSON.parse(rawJson) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, reason: 'INVALID_CREDENTIAL_CONFIG' };
       }
-      if (typeof parsed.project_id === 'string' && parsed.project_id.trim()) {
-        projectId = parsed.project_id.trim();
+      const saObj = parsed as Record<string, unknown>;
+      clientEmail = typeof saObj.client_email === 'string' ? saObj.client_email.trim() : '';
+      privateKeyPem = typeof saObj.private_key === 'string'
+        ? saObj.private_key.replace(/\\n/g, '\n').trim()
+        : '';
+      if (typeof saObj.project_id === 'string' && saObj.project_id.trim()) {
+        projectId = saObj.project_id.trim();
       }
     } catch {
-      return { ok: false, reason: 'CREDENTIALS_UNAVAILABLE' };
+      return { ok: false, reason: 'INVALID_CREDENTIAL_CONFIG' };
     }
   }
 
-  if (!clientEmail || !privateKeyPem.includes('PRIVATE KEY')) {
-    return { ok: false, reason: 'CREDENTIALS_UNAVAILABLE' };
-  }
   if (projectId && projectId !== expectedProjectId) {
     return { ok: false, reason: 'PROJECT_MISMATCH' };
+  }
+  if (!clientEmail || !clientEmail.includes('@') || !privateKeyPem.includes('PRIVATE KEY')) {
+    return { ok: false, reason: 'INVALID_CREDENTIAL_CONFIG' };
   }
 
   return {
@@ -385,7 +417,7 @@ function pemToArrayBuffer(pem: string): ArrayBuffer {
 
 async function mintGoogleAdminAccessToken(env: PagesEnv): Promise<
   | { readonly ok: true; readonly accessToken: string }
-  | { readonly ok: false; readonly reason: 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INIT_FAILED' }
+  | { readonly ok: false; readonly reason: 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INVALID_CREDENTIAL_CONFIG' | 'INIT_FAILED' }
 > {
   const cfg = resolveBackendConfig(env);
   const sa = resolveServiceAccountCredentials(env, cfg.firebaseProjectId);
@@ -585,10 +617,72 @@ export async function revokeAndUpdateFirebaseSessionClaimEdge(
   }
 }
 
-export function isServiceAccountConfiguredEdge(env: PagesEnv): boolean {
+export function parseStaffRolePayload(
+  raw: unknown,
+): { readonly status: 'VALID'; readonly role: 'admin' | 'staff' } | { readonly status: 'INACTIVE' } | { readonly status: 'UNLISTED' } {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if (obj.active === false) {
+      return { status: 'INACTIVE' };
+    }
+    const roleVal = typeof obj.role === 'string' ? obj.role.trim().toLowerCase() : '';
+    if (roleVal === 'admin' || roleVal === 'staff') {
+      return { status: 'VALID', role: roleVal };
+    }
+    return { status: 'UNLISTED' };
+  }
+
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (normalized === 'admin' || normalized === 'staff') {
+    return { status: 'VALID', role: normalized };
+  }
+  return { status: 'UNLISTED' };
+}
+
+export function getRevocationConfigurationStatus(env: PagesEnv): {
+  readonly configured: boolean;
+  readonly reason: 'READY' | 'ADMIN_SDK_NOT_CONFIGURED' | 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INVALID_CREDENTIAL_CONFIG';
+} {
   const cfg = resolveBackendConfig(env);
-  if (!cfg.revocationEnabled) return false;
-  return resolveServiceAccountCredentials(env, cfg.firebaseProjectId).ok;
+  if (!cfg.revocationEnabled) {
+    return { configured: false, reason: 'ADMIN_SDK_NOT_CONFIGURED' };
+  }
+  const sa = resolveServiceAccountCredentials(env, cfg.firebaseProjectId);
+  if (!sa.ok) {
+    return { configured: false, reason: sa.reason };
+  }
+  return { configured: true, reason: 'READY' };
+}
+
+export async function validateFirebaseAdminInitializationEdge(env: PagesEnv): Promise<{
+  readonly configured: boolean;
+  readonly reason: 'READY' | 'ADMIN_SDK_NOT_CONFIGURED' | 'CREDENTIALS_UNAVAILABLE' | 'PROJECT_MISMATCH' | 'INVALID_CREDENTIAL_CONFIG';
+}> {
+  const cfg = resolveBackendConfig(env);
+  if (!cfg.revocationEnabled) {
+    return { configured: false, reason: 'ADMIN_SDK_NOT_CONFIGURED' };
+  }
+  const sa = resolveServiceAccountCredentials(env, cfg.firebaseProjectId);
+  if (!sa.ok) {
+    return { configured: false, reason: sa.reason };
+  }
+  try {
+    const keyBuf = pemToArrayBuffer(sa.creds.privateKeyPem);
+    await crypto.subtle.importKey(
+      'pkcs8',
+      keyBuf,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    return { configured: true, reason: 'READY' };
+  } catch {
+    return { configured: false, reason: 'INVALID_CREDENTIAL_CONFIG' };
+  }
+}
+
+export function isServiceAccountConfiguredEdge(env: PagesEnv): boolean {
+  return getRevocationConfigurationStatus(env).configured;
 }
 
 export async function callServiceRoleRpc<T>(
@@ -806,8 +900,20 @@ export async function authenticateStaffRequestEdge(
       };
     }
 
-    const normalizedRole = typeof rolePayload === 'string' ? rolePayload.trim().toLowerCase() : '';
-    if (normalizedRole !== 'admin' && normalizedRole !== 'staff') {
+    const parsedRole = parseStaffRolePayload(rolePayload);
+    if (parsedRole.status === 'INACTIVE') {
+      return {
+        ok: false,
+        response: jsonResponse(
+          {
+            code: 'ACCOUNT_INACTIVE',
+            error: 'This staff account is currently inactive.',
+          },
+          403,
+        ),
+      };
+    }
+    if (parsedRole.status !== 'VALID') {
       return {
         ok: false,
         response: jsonResponse(
@@ -820,7 +926,7 @@ export async function authenticateStaffRequestEdge(
       };
     }
 
-    return { ok: true, uid: identity.uid, role: normalizedRole, sessionVerClaim: identity.sessionVerClaim };
+    return { ok: true, uid: identity.uid, role: parsedRole.role, sessionVerClaim: identity.sessionVerClaim };
   } catch {
     return {
       ok: false,
@@ -868,7 +974,8 @@ export async function readJsonObjectBody(
 export async function probeCapabilitiesEdge(env: PagesEnv) {
   const cfg = resolveBackendConfig(env);
   const supabaseBackendConfigured = Boolean(cfg.supabaseUrl && cfg.serviceRoleKey);
-  const revocationConfigured = isServiceAccountConfiguredEdge(env);
+  const revocationStatus = await validateFirebaseAdminInitializationEdge(env);
+  const revocationConfigured = revocationStatus.configured;
 
   let deviceSessionsPersistentReady = false;
   let deviceSessionDetail = 'SUPABASE_URL or SUPABASE_SECRET_KEY is not configured.';
@@ -927,7 +1034,22 @@ export async function probeCapabilitiesEdge(env: PagesEnv) {
         const r2 = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/rd_pos_create_bill_with_wallet`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ p_payload: {}, p_mutation_id: '' }),
+          body: JSON.stringify({
+            p_business_date: '2026-12-25',
+            p_customer_name: 'probe',
+            p_customer_phone: null,
+            p_initial_subtotal_inr: 0,
+            p_extension_subtotal_inr: 0,
+            p_cash_amount_inr: 0,
+            p_upi_amount_inr: 0,
+            p_wallet_amount_inr: 0,
+            p_wallet_member_uuid: null,
+            p_payment_mode: 'FULL_CASH',
+            p_mutation_id: '',
+            p_allow_partial_due: false,
+            p_note: null,
+            p_food_subtotal_inr: 0,
+          }),
         });
         const r2Body = (await r2.json().catch(() => null)) as Record<string, unknown> | null;
         const r2Code = String(r2Body?.code || '').toUpperCase();
@@ -947,8 +1069,93 @@ export async function probeCapabilitiesEdge(env: PagesEnv) {
     deviceSessionsPersistentReady,
     deviceSessionDetail,
     revocationConfigured,
+    revocationReason: revocationStatus.reason,
     supabaseBackendConfigured,
     walletSplitSupported,
     productionReady,
   };
+}
+
+export async function callSupabaseRpcWithCallerToken<T>(
+  rpcName: string,
+  callerIdToken: string,
+  env: PagesEnv,
+): Promise<
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly code: string;
+      readonly backendCode: string | null;
+      readonly error: string;
+    }
+> {
+  const cfg = resolveBackendConfig(env);
+  if (!cfg.supabaseUrl || !cfg.publishableKey) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'SUPABASE_NOT_CONFIGURED',
+      backendCode: 'SUPABASE_NOT_CONFIGURED',
+      error: 'Supabase configuration is missing.',
+    };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/${rpcName}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: cfg.publishableKey,
+        Authorization: `Bearer ${callerIdToken}`,
+      },
+      body: '{}',
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'NETWORK_ERROR',
+      backendCode: 'NETWORK_ERROR',
+      error: err instanceof Error ? err.message : 'Role verification request failed.',
+    };
+  }
+
+  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!response.ok) {
+    const pgCode =
+      payload && typeof payload === 'object' && typeof payload.code === 'string'
+        ? payload.code.trim()
+        : `HTTP_${response.status}`;
+    const pgMessage =
+      payload && typeof payload === 'object' && typeof payload.message === 'string'
+        ? payload.message
+        : `HTTP ${response.status}`;
+
+    const code =
+      pgCode === 'PGRST301' || pgCode === 'PGRST303'
+        ? 'TOKEN_INVALID_OR_EXPIRED'
+        : pgCode === '42501'
+          ? 'PERMISSION_DENIED'
+          : pgCode === 'PGRST202' || pgCode === '42883' || pgCode === '42P01' || pgCode === '42703' || response.status === 404 || response.status === 405
+            ? 'SCHEMA_OR_RPC_MISSING'
+            : response.status === 401
+              ? 'TOKEN_INVALID_OR_EXPIRED'
+              : response.status === 403
+                ? 'PERMISSION_DENIED'
+                : response.status >= 500 || response.status === 429
+                  ? 'SERVER_UNAVAILABLE'
+                  : 'ROLE_CHECK_FAILED';
+
+    return {
+      ok: false,
+      status: response.status,
+      code,
+      backendCode: pgCode,
+      error: pgMessage,
+    };
+  }
+
+  return { ok: true, data: payload as T };
 }

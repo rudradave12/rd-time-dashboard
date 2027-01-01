@@ -121,8 +121,27 @@ export function classifyRoleVerificationError(
     };
   }
 
-  if (
-    rawCode === 'PGRST303' ||
+  if (rawCode === 'ACCOUNT_NOT_AUTHORIZED') {
+    return {
+      code: 'ACCOUNT_NOT_AUTHORIZED',
+      message: UNAUTHORIZED_ACCOUNT_MESSAGE,
+      backendCode: rawCode,
+      httpStatus: status,
+      retryable: false,
+    };
+  }
+
+  if (rawCode === 'ACCOUNT_INACTIVE') {
+    return {
+      code: 'ACCOUNT_INACTIVE',
+      message: INACTIVE_ACCOUNT_MESSAGE,
+      backendCode: rawCode,
+      httpStatus: status,
+      retryable: false,
+    };
+  }
+
+  if (rawCode === 'PGRST303' ||
     rawMessage.includes('jwt expired') ||
     rawMessage.includes('issued at future') ||
     rawMessage.includes('token is expired')
@@ -138,6 +157,7 @@ export function classifyRoleVerificationError(
 
   if (
     rawCode === 'PGRST301' ||
+    rawCode === 'TOKEN_INVALID_OR_EXPIRED' ||
     rawMessage.includes('jwt cryptographic') ||
     rawMessage.includes('invalid jwt') ||
     rawMessage.includes('jwk') ||
@@ -167,18 +187,45 @@ export function classifyRoleVerificationError(
     };
   }
 
+  if (status === 401) {
+    return {
+      code: 'TOKEN_INVALID_OR_EXPIRED',
+      message: 'Your sign-in session could not be verified by the server. Please sign in again or contact an administrator.',
+      backendCode: rawCode || 'HTTP_401',
+      httpStatus: status,
+      retryable: false,
+    };
+  }
+
+  if (status === 403) {
+    return {
+      code: 'PERMISSION_DENIED',
+      message: UNAUTHORIZED_ACCOUNT_MESSAGE,
+      backendCode: rawCode || 'HTTP_403',
+      httpStatus: status,
+      retryable: false,
+    };
+  }
+
   if (
     rawCode === 'PGRST202' ||
     rawCode === '42883' ||
     rawCode === '42P01' ||
     rawCode === '42703' ||
+    rawCode === 'SCHEMA_OR_RPC_MISSING' ||
+    rawCode === 'METHOD_NOT_ALLOWED' ||
     rawMessage.includes('could not find the function') ||
-    rawMessage.includes('does not exist')
+    rawMessage.includes('does not exist') ||
+    status === 404 ||
+    status === 405
   ) {
     return {
       code: 'SCHEMA_OR_RPC_MISSING',
-      message: 'Account role verification is temporarily unavailable due to a server configuration issue. Contact an administrator.',
-      backendCode: rawCode,
+      message:
+        status === 404 || status === 405
+          ? `Staff permission verification endpoint is missing or not routed (HTTP ${status}). Contact an administrator.`
+          : 'Account role verification is temporarily unavailable due to a server configuration issue. Contact an administrator.',
+      backendCode: rawCode || (status !== null ? `HTTP_${status}` : null),
       httpStatus: status,
       retryable: false,
     };
@@ -196,24 +243,36 @@ export function classifyRoleVerificationError(
   ) {
     return {
       code: 'NETWORK_ERROR',
-      message: 'Could not reach the authentication server. Check your internet connection and try again.',
+      message: 'Firebase sign-in succeeded, but the staff permission verification service could not be reached. Check your network connection or try again.',
       backendCode: rawCode || 'NETWORK_ERROR',
       httpStatus: status,
       retryable: true,
     };
   }
 
+  if (rawCode === 'INTERNAL_FUNCTION_ERROR' || status === 500) {
+    return {
+      code: 'SERVER_UNAVAILABLE',
+      message: 'Staff permission verification encountered a server configuration or function error (HTTP 500). Contact an administrator.',
+      backendCode: rawCode || 'HTTP_500',
+      httpStatus: status,
+      retryable: false,
+    };
+  }
+
   if (
-    (status !== null && (status === 429 || status >= 500)) ||
+    (status !== null && (status === 429 || status >= 501)) ||
     rawCode === 'PGRST000' ||
     rawCode === 'PGRST001' ||
     rawCode === 'PGRST002' ||
-    rawCode === 'PGRST003'
+    rawCode === 'PGRST003' ||
+    rawCode === 'SERVER_UNAVAILABLE' ||
+    rawCode === 'ROLE_VERIFICATION_UNAVAILABLE'
   ) {
     return {
       code: 'SERVER_UNAVAILABLE',
-      message: 'The authentication server is temporarily unavailable. Please try again in a moment.',
-      backendCode: rawCode,
+      message: 'Staff permission verification is temporarily unavailable. Please wait a moment and try again.',
+      backendCode: rawCode || (status !== null ? `HTTP_${status}` : null),
       httpStatus: status,
       retryable: true,
     };
@@ -284,6 +343,9 @@ export interface RpcRoleVerificationArgs {
   readonly refreshToken?: () => Promise<string | null>;
   readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
+  readonly maxTransientRetries?: number;
+  readonly retryDelayMs?: number;
+  readonly sameOriginFallbackPath?: string | null;
   readonly onDiagnostic?: (details: {
     readonly stage: 'role_verification';
     readonly rpc: RoleRpcName;
@@ -292,6 +354,16 @@ export interface RpcRoleVerificationArgs {
     readonly backendCode: string | null;
     readonly attempt: number;
   }) => void;
+}
+
+function resolveFetchImpl(customFetch?: typeof fetch): typeof fetch {
+  if (!customFetch) {
+    return (input, init) => globalThis.fetch(input, init);
+  }
+  if (typeof globalThis !== 'undefined' && customFetch === globalThis.fetch) {
+    return (input, init) => globalThis.fetch(input, init);
+  }
+  return (input, init) => customFetch(input, init);
 }
 
 async function invokeRoleRpcDirect(args: {
@@ -308,9 +380,11 @@ async function invokeRoleRpcDirect(args: {
   const rpcName = args.rpcName ?? 'rd_get_current_firebase_role';
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), args.timeoutMs);
+  const callFetch = resolveFetchImpl(args.fetchImpl);
 
   try {
-    const response = await args.fetchImpl(
+    // Always invoke via local binding/wrapper so `Window.prototype.fetch` never receives `args` as `this`.
+    const response = await callFetch(
       `${args.supabaseUrl}/rest/v1/rpc/${rpcName}`,
       {
         method: 'POST',
@@ -420,11 +494,37 @@ export async function resolveVerifiedAccountRoleFromRpc(
     };
   }
 
-  const fetchImpl = args.fetchImpl ?? fetch;
+  const fetchImpl = resolveFetchImpl(args.fetchImpl);
   const timeoutMs = args.timeoutMs ?? ROLE_CHECK_TIMEOUT_MS;
   const refreshToken = args.refreshToken;
+  const isDefaultBrowserRuntime =
+    args.fetchImpl === undefined &&
+    typeof window !== 'undefined' &&
+    typeof window.location?.origin === 'string' &&
+    window.location.origin.startsWith('http');
+  const maxTransientRetries =
+    typeof args.maxTransientRetries === 'number'
+      ? Math.max(0, Math.min(3, Math.trunc(args.maxTransientRetries)))
+      : isDefaultBrowserRuntime
+        ? 2
+        : 0;
+  const retryDelayMs =
+    typeof args.retryDelayMs === 'number'
+      ? Math.max(0, Math.min(2_000, Math.trunc(args.retryDelayMs)))
+      : isDefaultBrowserRuntime
+        ? 350
+        : 10;
+  const sameOriginFallbackPath =
+    args.sameOriginFallbackPath !== undefined
+      ? args.sameOriginFallbackPath
+      : isDefaultBrowserRuntime
+        ? '/api/auth/role'
+        : null;
 
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  let refreshedTokenOnce = false;
+  let transientRetriesUsed = 0;
+
+  for (let attempt = 1; attempt <= 2 + maxTransientRetries; attempt += 1) {
     const rpcRes = await invokeRoleRpcDirect({
       supabaseUrl,
       publishableKey,
@@ -563,16 +663,195 @@ export async function resolveVerifiedAccountRoleFromRpc(
     }
 
     const canRetryWithFreshToken =
-      attempt === 1 &&
+      !refreshedTokenOnce &&
       classified.code === 'TOKEN_INVALID_OR_EXPIRED' &&
       classified.retryable &&
       typeof refreshToken === 'function';
 
     if (canRetryWithFreshToken) {
+      refreshedTokenOnce = true;
       const refreshed = ((await refreshToken().catch(() => null)) || '').trim();
       if (refreshed && refreshed !== token) {
         token = refreshed;
         continue;
+      }
+    }
+
+    const canRetryTransientNetwork =
+      transientRetriesUsed < maxTransientRetries &&
+      (classified.code === 'NETWORK_ERROR' || classified.code === 'SERVER_UNAVAILABLE') &&
+      classified.retryable;
+
+    if (canRetryTransientNetwork) {
+      transientRetriesUsed += 1;
+      if (retryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * transientRetriesUsed));
+      }
+      continue;
+    }
+
+    if (
+      sameOriginFallbackPath &&
+      (classified.code === 'NETWORK_ERROR' || classified.code === 'SERVER_UNAVAILABLE')
+    ) {
+      const controller = new AbortController();
+      const fallbackTimer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 8_000));
+      try {
+        const edgeRes = await fetchImpl(sameOriginFallbackPath, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: '{}',
+          signal: controller.signal,
+        });
+        const contentType = edgeRes.headers.get('content-type') || '';
+        if (contentType.toLowerCase().includes('application/json')) {
+          const edgePayload = (await edgeRes.json().catch(() => null)) as Record<string, unknown> | null;
+          if (edgeRes.ok && edgePayload?.allowed === true) {
+            const role = parseVerifiedAccountRole(edgePayload.role);
+            if (role) {
+              return {
+                allowed: true,
+                role,
+                error: null,
+                httpStatus: 200,
+                backendCode: 'EDGE_ROLE_FALLBACK',
+                retryable: false,
+              };
+            }
+          }
+          if (edgePayload?.code === 'ACCOUNT_NOT_AUTHORIZED') {
+            return {
+              allowed: false,
+              role: null,
+              error: UNAUTHORIZED_ACCOUNT_MESSAGE,
+              code: 'ACCOUNT_NOT_AUTHORIZED',
+              httpStatus: edgeRes.status,
+              backendCode: 'ACCOUNT_NOT_AUTHORIZED',
+              retryable: false,
+            };
+          }
+          if (edgePayload?.code === 'ACCOUNT_INACTIVE') {
+            return {
+              allowed: false,
+              role: null,
+              error: INACTIVE_ACCOUNT_MESSAGE,
+              code: 'ACCOUNT_INACTIVE',
+              httpStatus: edgeRes.status,
+              backendCode: 'ACCOUNT_INACTIVE',
+              retryable: false,
+            };
+          }
+          const edgeCodeRaw = typeof edgePayload?.code === 'string' ? edgePayload.code : null;
+          const edgeClassified = classifyRoleVerificationError(
+            {
+              code: String(edgePayload?.backendCode || edgeCodeRaw || `HTTP_${edgeRes.status}`),
+              message: String(edgePayload?.error || ''),
+            },
+            edgeRes.status,
+          );
+          emitDiagnostic({
+            rpc: 'rd_get_current_firebase_role',
+            category: edgeClassified.code,
+            httpStatus: edgeRes.status,
+            backendCode: edgeClassified.backendCode ?? edgeCodeRaw,
+            attempt,
+          });
+          return {
+            allowed: false,
+            role: null,
+            error: edgeClassified.message,
+            code: edgeClassified.code,
+            httpStatus: edgeRes.status,
+            backendCode: edgeClassified.backendCode,
+            retryable: edgeClassified.retryable,
+          };
+        }
+
+        const nonJsonBackendCode =
+          edgeRes.status === 404 || edgeRes.status === 405
+            ? `EDGE_ENDPOINT_NOT_ROUTED_HTTP_${edgeRes.status}`
+            : `EDGE_NON_JSON_HTTP_${edgeRes.status}`;
+        if (edgeRes.status === 404 || edgeRes.status === 405) {
+          emitDiagnostic({
+            rpc: 'rd_get_current_firebase_role',
+            category: 'SCHEMA_OR_RPC_MISSING',
+            httpStatus: edgeRes.status,
+            backendCode: nonJsonBackendCode,
+            attempt,
+          });
+          return {
+            allowed: false,
+            role: null,
+            error: `Direct staff permission verification was unavailable and the same-origin fallback endpoint (/api/auth/role) is missing or not routed (HTTP ${edgeRes.status}). Contact an administrator.`,
+            code: 'SCHEMA_OR_RPC_MISSING',
+            httpStatus: edgeRes.status,
+            backendCode: nonJsonBackendCode,
+            retryable: false,
+          };
+        }
+        if (edgeRes.status >= 500) {
+          const is500 = edgeRes.status === 500;
+          emitDiagnostic({
+            rpc: 'rd_get_current_firebase_role',
+            category: 'SERVER_UNAVAILABLE',
+            httpStatus: edgeRes.status,
+            backendCode: nonJsonBackendCode,
+            attempt,
+          });
+          return {
+            allowed: false,
+            role: null,
+            error: is500
+              ? 'Direct staff permission verification was unreachable and the same-origin fallback (/api/auth/role) returned a server error (HTTP 500). Contact an administrator.'
+              : `Direct staff permission verification was unreachable and the same-origin fallback (/api/auth/role) returned HTTP ${edgeRes.status}. Please try again shortly.`,
+            code: 'SERVER_UNAVAILABLE',
+            httpStatus: edgeRes.status,
+            backendCode: nonJsonBackendCode,
+            retryable: !is500,
+          };
+        }
+        const edgeHttpClassified = classifyRoleVerificationError(
+          { code: nonJsonBackendCode, message: `HTTP ${edgeRes.status}` },
+          edgeRes.status,
+        );
+        emitDiagnostic({
+          rpc: 'rd_get_current_firebase_role',
+          category: edgeHttpClassified.code,
+          httpStatus: edgeRes.status,
+          backendCode: nonJsonBackendCode,
+          attempt,
+        });
+        return {
+          allowed: false,
+          role: null,
+          error: edgeHttpClassified.message,
+          code: edgeHttpClassified.code,
+          httpStatus: edgeRes.status,
+          backendCode: nonJsonBackendCode,
+          retryable: edgeHttpClassified.retryable,
+        };
+      } catch {
+        emitDiagnostic({
+          rpc: 'rd_get_current_firebase_role',
+          category: 'NETWORK_ERROR',
+          httpStatus: 0,
+          backendCode: 'EDGE_FALLBACK_NETWORK_ERROR',
+          attempt,
+        });
+        return {
+          allowed: false,
+          role: null,
+          error: classified.message,
+          code: 'NETWORK_ERROR',
+          httpStatus: 0,
+          backendCode: 'EDGE_FALLBACK_NETWORK_ERROR',
+          retryable: true,
+        };
+      } finally {
+        clearTimeout(fallbackTimer);
       }
     }
 

@@ -133,6 +133,7 @@ import {
   deriveEffectiveMemberStatus,
   validateMemberRegistrationDraft,
 } from '../../utils/digitalWalletModel.ts';
+import { cryptoRandomIntInclusive } from '../../utils/cryptoRandom.ts';
 
 function buildPreviewDigitalWalletOverview(baseNowMs: number): DigitalWalletHomeOverviewResponse {
   const m1 = new Date(baseNowMs - 15 * 60_000).toISOString();
@@ -2400,7 +2401,7 @@ export function LiveWorkspacePreview() {
           const isExpiredTime = nextExpiresAt ? new Date(nextExpiresAt).getTime() <= nowMs : false;
           nextStored = isExpiredTime ? 'EXPIRED' : 'ACTIVE';
         } else if (input.action === 'REPLACE_CARD') {
-          nextLast4 = String(Math.floor(1000 + Math.random() * 9000));
+          nextLast4 = String(cryptoRandomIntInclusive(1000, 9999));
         }
 
         const nextEffective = deriveEffectiveMemberStatus(nextStored, nextExpiresAt, 7, nowMs);
@@ -3385,7 +3386,7 @@ export function LiveWorkspacePreview() {
                   payload.mode === 'OPEN_TIMER'
                     ? ''
                     : new Date(nowMs + payload.plannedDurationMinutes * 60_000).toISOString();
-                const tokenDisplay = `RD-${Math.floor(100 + Math.random() * 900)}`;
+                const tokenDisplay = `RD-${cryptoRandomIntInclusive(100, 999)}`;
                 const createdSessions: GameSession[] = payload.stations.map((st, idx) => {
                   const stInfo = INITIAL_STATIONS.find((s) => s.id === st.stationId);
                   return {
@@ -3499,7 +3500,7 @@ export function LiveWorkspacePreview() {
                 const startIso = new Date(startMs).toISOString();
                 const endIso = new Date(startMs + payload.durationMinutes * 60_000).toISOString();
                 const setupMeta = POS_SETUPS.find((s) => s.id === payload.stationId);
-                const tokenDisplay = `T-${Math.floor(100 + Math.random() * 899)}`;
+                const tokenDisplay = `T-${cryptoRandomIntInclusive(100, 998)}`;
                 const createdSession: GameSession = {
                   id: `preview-sess-${startMs}`,
                   stationId: payload.stationId,
@@ -3544,7 +3545,7 @@ export function LiveWorkspacePreview() {
                 const startMs = new Date(payload.scheduledStartTime).getTime();
                 const endIso = new Date(startMs + payload.durationMinutes * 60_000).toISOString();
                 const setupMeta = POS_SETUPS.find((s) => s.id === payload.stationId);
-                const tokenDisplay = `BK-${Math.floor(100 + Math.random() * 899)}`;
+                const tokenDisplay = `BK-${cryptoRandomIntInclusive(100, 998)}`;
                 const nowIso = new Date(nowMs).toISOString();
                 const createdBooking: BookingRecord = {
                   id: `preview-bk-${Date.now()}`,
@@ -3807,7 +3808,7 @@ export function LiveWorkspacePreview() {
               onStartSessionOverride={async (payload) => {
                 const startIso = new Date(nowMs).toISOString();
                 const endIso = new Date(nowMs + payload.durationMinutes * 60_000).toISOString();
-                const tokenDisplay = `RD-${Math.floor(100 + Math.random() * 900)}`;
+                const tokenDisplay = `RD-${cryptoRandomIntInclusive(100, 999)}`;
                 const createdSessions: GameSession[] = payload.setups.map((st, idx) => {
                   const stInfo = INITIAL_STATIONS.find((s) => s.id === st.stationId);
                   const sessionId = `preview-sess-${nowMs}-${idx + 1}`;

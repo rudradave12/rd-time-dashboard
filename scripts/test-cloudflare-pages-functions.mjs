@@ -176,6 +176,22 @@ async function startMockBackendServer(keys) {
         return;
       }
 
+      if (reqUrl === '/rest/v1/rpc/is_rd_firebase_admin') {
+        const uid = decodeSubUnverified(req.headers.authorization);
+        const role = uid ? state.allowlist.get(uid) || null : null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(role === 'admin'));
+        return;
+      }
+
+      if (reqUrl === '/rest/v1/rpc/is_rd_firebase_staff') {
+        const uid = decodeSubUnverified(req.headers.authorization);
+        const role = uid ? state.allowlist.get(uid) || null : null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(role === 'staff'));
+        return;
+      }
+
       if (reqUrl === '/rest/v1/rpc/rd_backend_check_or_claim_staff_session') {
         const uid = String(jsonBody.p_firebase_uid || '');
         if (!state.allowlist.has(uid)) {
@@ -305,6 +321,40 @@ async function startMockBackendServer(keys) {
           activeDeviceLabel: existing.deviceLabel,
           lastActiveAtIso: existing.lastActiveAtIso,
         }));
+        return;
+      }
+
+      if (reqUrl.startsWith('/rest/v1/pos_bills?') || reqUrl.startsWith('/rest/v1/pos_bill_payments?') || reqUrl.startsWith('/rest/v1/wallet_transactions?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('[]');
+        return;
+      }
+
+      if (reqUrl === '/rest/v1/rpc/rd_pos_create_bill_with_wallet') {
+        const expectedKeys = [
+          'p_business_date',
+          'p_customer_name',
+          'p_customer_phone',
+          'p_initial_subtotal_inr',
+          'p_extension_subtotal_inr',
+          'p_cash_amount_inr',
+          'p_upi_amount_inr',
+          'p_wallet_amount_inr',
+          'p_wallet_member_uuid',
+          'p_payment_mode',
+          'p_mutation_id',
+          'p_allow_partial_due',
+          'p_note',
+          'p_food_subtotal_inr',
+        ];
+        const hasAllKeys = expectedKeys.every((k) => Object.prototype.hasOwnProperty.call(jsonBody, k));
+        if (!hasAllKeys || Object.prototype.hasOwnProperty.call(jsonBody, 'p_payload')) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.rd_pos_create_bill_with_wallet with provided parameters' }));
+          return;
+        }
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: '22023', message: 'p_mutation_id is required.' }));
         return;
       }
 
@@ -447,10 +497,17 @@ const makeJwt = (uid, opts = {}) => {
   );
 };
 
-// Phase 1: Unconfigured Secrets Fail-Closed Verification
+// Phase 1: Unconfigured Secrets Fail-Closed Verification (explicitly clear any developer .env values)
 let pagesUnconfigured = null;
 try {
-  pagesUnconfigured = await startWranglerPagesDev({});
+  pagesUnconfigured = await startWranglerPagesDev({
+    SUPABASE_URL: '',
+    SUPABASE_PUBLISHABLE_KEY: '',
+    SUPABASE_SECRET_KEY: '',
+    SUPABASE_SERVICE_ROLE_KEY: '',
+    VITE_SUPABASE_URL: '',
+    VITE_SUPABASE_PUBLISHABLE_KEY: '',
+  });
   await runTest('1. Unconfigured /api/health reports deviceSessionsPersistent=false & walletSplitSupported=false', async () => {
     const res = await fetch(`${pagesUnconfigured.baseUrl}/api/health`);
     assert.equal(res.status, 200);
@@ -704,8 +761,260 @@ try {
     })).json();
     assert.equal(activeOut.released, true);
   });
+
+  await runTest('16. Same-origin /api/auth/role endpoint validates body & JWT, resolves admin/staff roles, and rejects missing/invalid/unlisted tokens', async () => {
+    const missingAuth = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(missingAuth.status, 401);
+    assert.equal((await missingAuth.json()).code, 'AUTH_TOKEN_MISSING');
+
+    const badJson = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1')}` },
+      body: '{invalid-json',
+    });
+    assert.equal(badJson.status, 400);
+    assert.equal((await badJson.json()).code, 'VALIDATION_ERROR');
+
+    const wrongAudRole = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1', { aud: 'other-project' })}` },
+      body: '{}',
+    });
+    assert.equal(wrongAudRole.status, 401);
+    assert.equal((await wrongAudRole.json()).code, 'TOKEN_INVALID_OR_EXPIRED');
+
+    const expiredRole = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1', { exp: Math.floor(Date.now() / 1000) - 300 })}` },
+      body: '{}',
+    });
+    assert.equal(expiredRole.status, 401);
+    assert.equal((await expiredRole.json()).backendCode, 'PGRST303');
+
+    const adminRoleRes = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1')}` },
+      body: '{}',
+    });
+    assert.equal(adminRoleRes.status, 200);
+    assert.deepEqual(await adminRoleRes.json(), { allowed: true, role: 'admin' });
+
+    const staffRoleRes = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-staff-1')}` },
+      body: '{}',
+    });
+    assert.equal(staffRoleRes.status, 200);
+    assert.deepEqual(await staffRoleRes.json(), { allowed: true, role: 'staff' });
+
+    const unlistedRoleRes = await fetch(`${pagesConfigured.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-unlisted-99')}` },
+      body: '{}',
+    });
+    assert.equal(unlistedRoleRes.status, 403);
+    assert.equal((await unlistedRoleRes.json()).code, 'ACCOUNT_NOT_AUTHORIZED');
+  });
 } finally {
   if (pagesConfigured) await pagesConfigured.stop();
+}
+
+// Phase 3: Public VITE_* Config Fallback Without Secret Keys (matches live Cloudflare rd-dashboard-web env)
+let pagesPublicViteOnly = null;
+try {
+  pagesPublicViteOnly = await startWranglerPagesDev({
+    SUPABASE_URL: '',
+    SUPABASE_PUBLISHABLE_KEY: '',
+    SUPABASE_SECRET_KEY: '',
+    SUPABASE_SERVICE_ROLE_KEY: '',
+    VITE_SUPABASE_URL: mockBackend.baseUrl,
+    VITE_SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    VITE_FIREBASE_PROJECT_ID: projectId,
+    RD_FIREBASE_JWKS_URL: `${mockBackend.baseUrl}/jwks`,
+  });
+
+  await runTest('17. Same-origin /api/auth/role works with public VITE_SUPABASE_* bindings when SUPABASE_SECRET_KEY is absent', async () => {
+    const health = await (await fetch(`${pagesPublicViteOnly.baseUrl}/api/health`)).json();
+    assert.equal(health.capabilities.supabaseBackendConfigured, false);
+    assert.equal(health.capabilities.deviceSessionsPersistent, false);
+
+    const adminRes = await fetch(`${pagesPublicViteOnly.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-admin-1')}` },
+      body: '{}',
+    });
+    assert.equal(adminRes.status, 200);
+    assert.deepEqual(await adminRes.json(), { allowed: true, role: 'admin' });
+
+    const staffRes = await fetch(`${pagesPublicViteOnly.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-staff-1')}` },
+      body: '{}',
+    });
+    assert.equal(staffRes.status, 200);
+    assert.deepEqual(await staffRes.json(), { allowed: true, role: 'staff' });
+
+    const unlistedRes = await fetch(`${pagesPublicViteOnly.baseUrl}/api/auth/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${makeJwt('uid-unlisted-99')}` },
+      body: '{}',
+    });
+    assert.equal(unlistedRes.status, 403);
+    assert.equal((await unlistedRes.json()).code, 'ACCOUNT_NOT_AUTHORIZED');
+  });
+} finally {
+  if (pagesPublicViteOnly) await pagesPublicViteOnly.stop();
+}
+
+// Phase 4: Wallet Split Migration Enabled -> /api/health & /api/ready probe 14-arg RPC cleanly
+let pagesWalletSplit = null;
+try {
+  const escapedSaKey = keys.saPrivatePem.replace(/\n/g, '\\n');
+  pagesWalletSplit = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'true',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    RD_FIREBASE_JWKS_URL: `${mockBackend.baseUrl}/jwks`,
+    RD_IDENTITY_TOOLKIT_BASE_URL: `${mockBackend.baseUrl}/v1`,
+    RD_OAUTH2_TOKEN_URL: `${mockBackend.baseUrl}/oauth2/token`,
+    FIREBASE_SERVICE_ACCOUNT_CLIENT_EMAIL: 'firebase-adminsdk@rd-time-management-web.iam.gserviceaccount.com',
+    FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: escapedSaKey,
+  });
+
+  await runTest('18. /api/health & /api/ready verify 14-arg rd_pos_create_bill_with_wallet and report walletSplitSupported=true when enabled', async () => {
+    const healthRes = await fetch(`${pagesWalletSplit.baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.capabilities.walletSplitSupported, true);
+
+    const readyRes = await fetch(`${pagesWalletSplit.baseUrl}/api/ready`);
+    assert.equal(readyRes.status, 200);
+    const readyJson = await readyRes.json();
+    assert.equal(readyJson.walletSplitSupported, true);
+  });
+} finally {
+  if (pagesWalletSplit) await pagesWalletSplit.stop();
+}
+
+// Phase 5: Wrong-project GOOGLE_SERVICE_ACCOUNT_JSON fails closed on /api/ready without leaking credentials
+let pagesProjectMismatch = null;
+try {
+  const mismatchJson = JSON.stringify({
+    type: 'service_account',
+    project_id: 'unrelated-sheets-gcp-project',
+    client_email: 'sheets-sa@unrelated-sheets-gcp-project.iam.gserviceaccount.com',
+    private_key: keys.saPrivatePem,
+  });
+  pagesProjectMismatch = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'true',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    RD_FIREBASE_JWKS_URL: `${mockBackend.baseUrl}/jwks`,
+    RD_IDENTITY_TOOLKIT_BASE_URL: `${mockBackend.baseUrl}/v1`,
+    RD_OAUTH2_TOKEN_URL: `${mockBackend.baseUrl}/oauth2/token`,
+    GOOGLE_SERVICE_ACCOUNT_JSON: mismatchJson,
+  });
+
+  await runTest('19. Wrong-project GOOGLE_SERVICE_ACCOUNT_JSON fails closed with 503 PROJECT_MISMATCH warning & blocks takeover without leaking keys', async () => {
+    const readyRes = await fetch(`${pagesProjectMismatch.baseUrl}/api/ready`);
+    assert.equal(readyRes.status, 503);
+    const readyJson = await readyRes.json();
+    assert.equal(readyJson.ready, false);
+    assert.equal(readyJson.firebaseAdminRevocationConfigured, false);
+    assert.ok(
+      Array.isArray(readyJson.warnings)
+      && readyJson.warnings.some((w) => String(w).includes('different GCP project')),
+      `Expected PROJECT_MISMATCH warning, got: ${JSON.stringify(readyJson.warnings)}`,
+    );
+    const serialized = JSON.stringify(readyJson);
+    assert.equal(serialized.includes('BEGIN PRIVATE KEY'), false);
+    assert.equal(serialized.includes('unrelated-sheets-gcp-project'), false);
+  });
+} finally {
+  if (pagesProjectMismatch) await pagesProjectMismatch.stop();
+}
+
+// Phase 6: Malformed/corrupt GOOGLE_SERVICE_ACCOUNT_JSON & disabled revocation flag fail closed on /api/ready
+let pagesMalformedJson = null;
+let pagesCorruptPem = null;
+let pagesFlagDisabled = null;
+try {
+  pagesMalformedJson = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'true',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    GOOGLE_SERVICE_ACCOUNT_JSON: '{not-valid-json',
+  });
+  await runTest('20a. Malformed GOOGLE_SERVICE_ACCOUNT_JSON fails closed on /api/ready (503 INVALID_CREDENTIAL_CONFIG) without leaking secrets', async () => {
+    const r = await fetch(`${pagesMalformedJson.baseUrl}/api/ready`);
+    assert.equal(r.status, 503);
+    const body = await r.json();
+    assert.equal(body.ready, false);
+    assert.equal(body.firebaseAdminRevocationConfigured, false);
+    assert.ok(body.warnings.some((w) => String(w).includes('invalid or corrupted')));
+  });
+
+  pagesCorruptPem = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'true',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      project_id: projectId,
+      client_email: 'firebase-adminsdk@rd-time-management-web.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\nINVALID_CORRUPTED_PKCS8_BODY\n-----END PRIVATE KEY-----',
+    }),
+  });
+  await runTest('20b. Corrupt PKCS#8 private key in GOOGLE_SERVICE_ACCOUNT_JSON fails Web Crypto import & /api/ready returns 503', async () => {
+    const r = await fetch(`${pagesCorruptPem.baseUrl}/api/ready`);
+    assert.equal(r.status, 503);
+    const body = await r.json();
+    assert.equal(body.ready, false);
+    assert.equal(body.firebaseAdminRevocationConfigured, false);
+    assert.ok(body.warnings.some((w) => String(w).includes('invalid or corrupted')));
+    assert.equal(JSON.stringify(body).includes('INVALID_CORRUPTED_PKCS8_BODY'), false);
+  });
+
+  pagesFlagDisabled = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'false',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      project_id: projectId,
+      client_email: 'firebase-adminsdk@rd-time-management-web.iam.gserviceaccount.com',
+      private_key: keys.saPrivatePem,
+    }),
+  });
+  await runTest('20c. FIREBASE_ADMIN_REVOCATION_ENABLED=false reports explicit 503 warning even when SA JSON is supplied', async () => {
+    const r = await fetch(`${pagesFlagDisabled.baseUrl}/api/ready`);
+    assert.equal(r.status, 503);
+    const body = await r.json();
+    assert.equal(body.ready, false);
+    assert.equal(body.firebaseAdminRevocationConfigured, false);
+    assert.ok(body.warnings.some((w) => String(w).includes('FIREBASE_ADMIN_REVOCATION_ENABLED')));
+  });
+} finally {
+  if (pagesMalformedJson) await pagesMalformedJson.stop();
+  if (pagesCorruptPem) await pagesCorruptPem.stop();
+  if (pagesFlagDisabled) await pagesFlagDisabled.stop();
   await mockBackend.close();
 }
 

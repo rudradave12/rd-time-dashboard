@@ -534,14 +534,20 @@ class CdpClient {
     });
   }
 
-  async eval(expression) {
-    const r = await this.send('Runtime.evaluate', {
-      expression: `(async () => { ${expression} })()`,
+  async callFn(fn, ...args) {
+    const win = await this.send('Runtime.evaluate', {
+      expression: 'globalThis',
+      returnByValue: false,
+    });
+    const r = await this.send('Runtime.callFunctionOn', {
+      objectId: win.result.objectId,
+      functionDeclaration: fn.toString(),
+      arguments: args.map((v) => ({ value: v })),
       returnByValue: true,
       awaitPromise: true,
     });
     if (r.exceptionDetails) {
-      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'Eval error');
+      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'CDP callFn error');
     }
     return r.result?.value;
   }
@@ -556,19 +562,22 @@ class CdpClient {
         ? { angle: 90, type: 'landscapePrimary' }
         : { angle: 0, type: 'portraitPrimary' },
     });
-    await this.eval(`window.dispatchEvent(new Event('resize')); await new Promise((r) => setTimeout(r, 120));`);
+    await this.callFn(async () => {
+      window.dispatchEvent(new Event('resize'));
+      await new Promise((r) => setTimeout(r, 120));
+    });
   }
 
   async navigateTo(routePath, readySelector) {
-    await this.eval(`
-      window.history.pushState({}, '', ${JSON.stringify(routePath)});
+    await this.callFn(async (targetRoute, marker) => {
+      window.history.pushState({}, '', targetRoute);
       window.dispatchEvent(new PopStateEvent('popstate'));
       for (let i = 0; i < 300; i++) {
-        if (document.querySelector(${JSON.stringify(readySelector)})) break;
+        if (document.querySelector(marker)) break;
         await new Promise((r) => setTimeout(r, 50));
       }
       await new Promise((r) => setTimeout(r, 80));
-    `);
+    }, routePath, readySelector);
   }
 
   close() {
@@ -794,13 +803,13 @@ async function run() {
     });
 
     await cdp.send('Page.navigate', { url: `${appUrl}/availability` });
-    const bootReady = await cdp.eval(`
+    const bootReady = await cdp.callFn(async () => {
       for (let i = 0; i < 200; i++) {
         if (document.querySelector('.layout-root')) return true;
         await new Promise((r) => setTimeout(r, 100));
       }
       return false;
-    `);
+    });
     check(bootReady, 'Authenticated app shell loaded in Vite DEV mode');
 
     // ─── PART 1: 8-VIEWPORT MATRIX ACROSS 6 CORE PAGES ──────────────────────
@@ -811,18 +820,18 @@ async function run() {
       for (const page of PAGES_TO_TEST) {
         await cdp.navigateTo(page.path, page.readySelector);
 
-        const metrics = await cdp.eval(`
+        const metrics = await cdp.callFn((readySelector) => {
           const sidebar = document.querySelector('.sidebar');
           const mobileNav = document.querySelector('.mobile-nav-dock');
           const rootEl = document.documentElement;
           return {
-            ready: Boolean(document.querySelector(${JSON.stringify(page.readySelector)})),
+            ready: Boolean(document.querySelector(readySelector)),
             innerWidth: window.innerWidth,
             scrollWidth: rootEl.scrollWidth,
             sidebarVisible: Boolean(sidebar && getComputedStyle(sidebar).display !== 'none'),
             mobileNavVisible: Boolean(mobileNav && getComputedStyle(mobileNav).display !== 'none'),
           };
-        `);
+        }, page.readySelector);
 
         check(metrics.ready, `${vp.name} · ${page.name}: screen rendered cleanly`);
         check(
@@ -860,7 +869,7 @@ async function run() {
     await cdp.setDeviceMetrics(390, 844, true, false);
     await cdp.navigateTo('/bookings/new', '.rd-bk-setup-card');
 
-    const bookingInteractions = await cdp.eval(`
+    const bookingInteractions = await cdp.callFn(async () => {
       // Verify category expand toggle works on mobile
       const moreBtn = document.querySelector('[data-testid="setup-category-more-toggle"]');
       const moreLabelBefore = moreBtn?.textContent?.trim() || '';
@@ -902,7 +911,7 @@ async function run() {
         countAfterDec,
         footerInViewport: Boolean(footerRect && footerRect.right <= window.innerWidth + 1),
       };
-    `);
+    });
 
     check(
       bookingInteractions.moreLabelBefore.includes('More') && bookingInteractions.moreLabelAfter.includes('Less'),
@@ -923,7 +932,7 @@ async function run() {
     await cdp.setDeviceMetrics(360, 800, true, false);
     await cdp.navigateTo('/sessions/new', '[data-testid="new-session-view"]');
 
-    const sessionChecks = await cdp.eval(`
+    const sessionChecks = await cdp.callFn(async () => {
       const card50A = document.querySelector('[data-testid="ns-setup-card-50-ps5-a"]');
       const btn50A = document.querySelector('[data-testid="ns-setup-toggle-50-ps5-a"]');
       const cardPc01 = document.querySelector('[data-testid="ns-setup-card-pc-01"]');
@@ -950,7 +959,7 @@ async function run() {
         card65Selected,
         openCardVisible,
       };
-    `);
+    });
 
     check(
       sessionChecks.blocked50A && sessionChecks.blockedPc01,
@@ -965,15 +974,20 @@ async function run() {
     await cdp.setDeviceMetrics(390, 844, true, false);
     await cdp.navigateTo('/availability', '[data-testid="live-availability-view"]');
 
-    const availCheck = await cdp.eval(`
-      const viewText = document.querySelector('[data-testid="live-availability-view"]')?.textContent || '';
+    const availCheck = await cdp.callFn(async () => {
+      let viewText = '';
+      for (let i = 0; i < 60; i++) {
+        viewText = document.querySelector('[data-testid="live-availability-view"]')?.textContent || '';
+        if (viewText.includes('OPEN TIMER') && viewText.includes('ACTIVE')) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
       const overflow390 = document.documentElement.scrollWidth - window.innerWidth;
       return {
         hasAllKeySetups: viewText.includes('50 A PS5') && viewText.includes('PC-01') && viewText.includes('50 C PS4'),
-        hasOccupiedState: viewText.includes('Rohan Fixed Guest') || viewText.includes('OPEN TIMER') || viewText.includes('Occupied'),
+        hasOccupiedState: viewText.includes('ACTIVE') && viewText.includes('OPEN TIMER'),
         overflow390,
       };
-    `);
+    });
 
     check(availCheck.hasAllKeySetups, 'Live Availability renders 50 A PS5, PC-01, and renamed 50 C PS4');
     check(availCheck.hasOccupiedState, 'Live Availability reflects active Fixed & Open Timer occupancy');
@@ -984,7 +998,7 @@ async function run() {
     await cdp.setDeviceMetrics(320, 700, true, false);
     await cdp.navigateTo('/settings/digital-wallet', '[data-testid^="dw-member-card-"]');
 
-    const walletMobile = await cdp.eval(`
+    const walletMobile = await cdp.callFn(async () => {
       const homeOverflow = document.documentElement.scrollWidth - window.innerWidth;
       document.querySelector('[data-testid="dw-member-card-RD-900001"]')?.click();
       for (let i = 0; i < 60; i++) {
@@ -1017,7 +1031,7 @@ async function run() {
         swipeVisible: Boolean(!swipeRect || swipeRect.right <= window.innerWidth + 1),
         reviewText: reviewBtn?.textContent?.trim() || '',
       };
-    `);
+    });
 
     check(walletMobile.homeOverflow <= 1, 'Digital Wallet Home zero overflow at 320x700');
     check(walletMobile.profileOverflow <= 1, 'Digital Wallet Member Profile zero overflow at 320x700');

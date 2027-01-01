@@ -93,11 +93,12 @@ function ensureCrossTabSync(): void {
   });
 }
 
-function commitLocalRules(nextRules: GamingRateRuleRecord[]): GamingRateRuleRecord[] {
-  cachedRules = nextRules;
-  writeToStorage(nextRules);
-  emit(nextRules);
-  return nextRules;
+function commitLocalRules(nextRules: readonly GamingRateRuleRecord[]): GamingRateRuleRecord[] {
+  const mutable = [...nextRules];
+  cachedRules = mutable;
+  writeToStorage(mutable);
+  emit(mutable);
+  return mutable;
 }
 
 /**
@@ -284,7 +285,8 @@ export async function updateGamingRateRule(
     : undefined;
   const allow2h = isTwoHourDurationAllowedForCategory(input.category);
 
-  const nextRules = applyGamingRateUpdate(getLiveGamingRates(), {
+  const prevRules = getLiveGamingRates();
+  const nextRules = applyGamingRateUpdate(prevRules, {
     category: input.category,
     setupId: input.setupId,
     playerCount: input.playerCount,
@@ -316,16 +318,22 @@ export async function updateGamingRateRule(
     },
   );
 
-  const cloud = await syncUpdatedRuleToCloud({
-    category: input.category,
-    setupId: input.setupId,
-    playerCount: input.playerCount,
-    hourlyRateInr: derived.hourlyRateInr,
-    extensionRate30mInr: derived.extensionRate30mInr,
-    twoHourRateInr: derived.twoHourRateInr,
-    durationOptions: savedRule?.durationOptions ?? normalizedDurations ?? [],
-    isActive: input.isActive,
-  });
+  let cloud: { syncedToCloud: boolean; cloudNotice: string | null };
+  try {
+    cloud = await syncUpdatedRuleToCloud({
+      category: input.category,
+      setupId: input.setupId,
+      playerCount: input.playerCount,
+      hourlyRateInr: derived.hourlyRateInr,
+      extensionRate30mInr: derived.extensionRate30mInr,
+      twoHourRateInr: derived.twoHourRateInr,
+      durationOptions: savedRule?.durationOptions ?? normalizedDurations ?? [],
+      isActive: input.isActive,
+    });
+  } catch (error) {
+    commitLocalRules(prevRules);
+    throw error;
+  }
 
   return {
     rules: getLiveGamingRates(),
@@ -345,7 +353,8 @@ export async function addGamingPlayerTierRule(input: {
   readonly isActive?: boolean;
 }): Promise<SaveGamingRateResult> {
   const nowIso = new Date().toISOString();
-  const nextRules = addGamingPlayerTier(getLiveGamingRates(), {
+  const prevRules = getLiveGamingRates();
+  const nextRules = addGamingPlayerTier(prevRules, {
     ...input,
     updatedAtIso: nowIso,
   });
@@ -388,6 +397,7 @@ export async function addGamingPlayerTierRule(input: {
     }
   } catch (error) {
     if (!isMissingRpcOrTransientError(error)) {
+      commitLocalRules(prevRules);
       throw error;
     }
     markPendingCloudSync(true);
@@ -406,7 +416,8 @@ export async function editGamingPlayerTierRule(input: {
   readonly isActive?: boolean;
 }): Promise<SaveGamingRateResult> {
   const nowIso = new Date().toISOString();
-  const nextRules = editGamingPlayerTier(getLiveGamingRates(), {
+  const prevRules = getLiveGamingRates();
+  const nextRules = editGamingPlayerTier(prevRules, {
     ...input,
     updatedAtIso: nowIso,
   });
@@ -458,6 +469,7 @@ export async function editGamingPlayerTierRule(input: {
     }
   } catch (error) {
     if (!isMissingRpcOrTransientError(error)) {
+      commitLocalRules(prevRules);
       throw error;
     }
     markPendingCloudSync(true);
@@ -472,7 +484,8 @@ export async function removeGamingPlayerTierRule(input: {
   readonly setupId?: string | null;
   readonly playerCount: number;
 }): Promise<SaveGamingRateResult> {
-  const nextRules = removeGamingPlayerTier(getLiveGamingRates(), input);
+  const prevRules = getLiveGamingRates();
+  const nextRules = removeGamingPlayerTier(prevRules, input);
   commitLocalRules(nextRules);
 
   let syncedToCloud = false;
@@ -502,6 +515,7 @@ export async function removeGamingPlayerTierRule(input: {
     }
   } catch (error) {
     if (!isMissingRpcOrTransientError(error)) {
+      commitLocalRules(prevRules);
       throw error;
     }
     markPendingCloudSync(true);
@@ -518,7 +532,8 @@ export async function saveGamingDurationOptionRule(input: {
   readonly option: PosPricingDurationOption;
 }): Promise<SaveGamingRateResult> {
   const nowIso = new Date().toISOString();
-  const nextRules = upsertGamingDurationOption(getLiveGamingRates(), {
+  const prevRules = getLiveGamingRates();
+  const nextRules = upsertGamingDurationOption(prevRules, {
     ...input,
     updatedAtIso: nowIso,
   });
@@ -530,18 +545,24 @@ export async function saveGamingDurationOptionRule(input: {
       r.playerCount === input.playerCount &&
       ((r.setupId ?? null) === (input.setupId ?? null) || !input.setupId),
   );
-  const cloud = updated
-    ? await syncUpdatedRuleToCloud({
-        category: input.category,
-        setupId: input.setupId,
-        playerCount: input.playerCount,
-        hourlyRateInr: updated.hourlyRateInr,
-        extensionRate30mInr: updated.extensionRate30mInr,
-        twoHourRateInr: updated.twoHourRateInr,
-        durationOptions: updated.durationOptions ?? [],
-        isActive: updated.isActive,
-      })
-    : { syncedToCloud: false, cloudNotice: null };
+  let cloud: { syncedToCloud: boolean; cloudNotice: string | null };
+  try {
+    cloud = updated
+      ? await syncUpdatedRuleToCloud({
+          category: input.category,
+          setupId: input.setupId,
+          playerCount: input.playerCount,
+          hourlyRateInr: updated.hourlyRateInr,
+          extensionRate30mInr: updated.extensionRate30mInr,
+          twoHourRateInr: updated.twoHourRateInr,
+          durationOptions: updated.durationOptions ?? [],
+          isActive: updated.isActive,
+        })
+      : { syncedToCloud: false, cloudNotice: null };
+  } catch (error) {
+    commitLocalRules(prevRules);
+    throw error;
+  }
 
   return { rules: getLiveGamingRates(), ...cloud };
 }
@@ -553,7 +574,8 @@ export async function removeGamingDurationOptionRule(input: {
   readonly durationId: string;
 }): Promise<SaveGamingRateResult> {
   const nowIso = new Date().toISOString();
-  const nextRules = removeGamingDurationOption(getLiveGamingRates(), {
+  const prevRules = getLiveGamingRates();
+  const nextRules = removeGamingDurationOption(prevRules, {
     ...input,
     updatedAtIso: nowIso,
   });
@@ -565,18 +587,24 @@ export async function removeGamingDurationOptionRule(input: {
       r.playerCount === input.playerCount &&
       ((r.setupId ?? null) === (input.setupId ?? null) || !input.setupId),
   );
-  const cloud = updated
-    ? await syncUpdatedRuleToCloud({
-        category: input.category,
-        setupId: input.setupId,
-        playerCount: input.playerCount,
-        hourlyRateInr: updated.hourlyRateInr,
-        extensionRate30mInr: updated.extensionRate30mInr,
-        twoHourRateInr: updated.twoHourRateInr,
-        durationOptions: updated.durationOptions ?? [],
-        isActive: updated.isActive,
-      })
-    : { syncedToCloud: false, cloudNotice: null };
+  let cloud: { syncedToCloud: boolean; cloudNotice: string | null };
+  try {
+    cloud = updated
+      ? await syncUpdatedRuleToCloud({
+          category: input.category,
+          setupId: input.setupId,
+          playerCount: input.playerCount,
+          hourlyRateInr: updated.hourlyRateInr,
+          extensionRate30mInr: updated.extensionRate30mInr,
+          twoHourRateInr: updated.twoHourRateInr,
+          durationOptions: updated.durationOptions ?? [],
+          isActive: updated.isActive,
+        })
+      : { syncedToCloud: false, cloudNotice: null };
+  } catch (error) {
+    commitLocalRules(prevRules);
+    throw error;
+  }
 
   return { rules: getLiveGamingRates(), ...cloud };
 }
@@ -588,7 +616,8 @@ export async function toggleGamingDurationOptionRuleActive(input: {
   readonly durationId: string;
 }): Promise<SaveGamingRateResult> {
   const nowIso = new Date().toISOString();
-  const nextRules = toggleGamingDurationOptionActive(getLiveGamingRates(), {
+  const prevRules = getLiveGamingRates();
+  const nextRules = toggleGamingDurationOptionActive(prevRules, {
     ...input,
     updatedAtIso: nowIso,
   });
@@ -600,18 +629,24 @@ export async function toggleGamingDurationOptionRuleActive(input: {
       r.playerCount === input.playerCount &&
       ((r.setupId ?? null) === (input.setupId ?? null) || !input.setupId),
   );
-  const cloud = updated
-    ? await syncUpdatedRuleToCloud({
-        category: input.category,
-        setupId: input.setupId,
-        playerCount: input.playerCount,
-        hourlyRateInr: updated.hourlyRateInr,
-        extensionRate30mInr: updated.extensionRate30mInr,
-        twoHourRateInr: updated.twoHourRateInr,
-        durationOptions: updated.durationOptions ?? [],
-        isActive: updated.isActive,
-      })
-    : { syncedToCloud: false, cloudNotice: null };
+  let cloud: { syncedToCloud: boolean; cloudNotice: string | null };
+  try {
+    cloud = updated
+      ? await syncUpdatedRuleToCloud({
+          category: input.category,
+          setupId: input.setupId,
+          playerCount: input.playerCount,
+          hourlyRateInr: updated.hourlyRateInr,
+          extensionRate30mInr: updated.extensionRate30mInr,
+          twoHourRateInr: updated.twoHourRateInr,
+          durationOptions: updated.durationOptions ?? [],
+          isActive: updated.isActive,
+        })
+      : { syncedToCloud: false, cloudNotice: null };
+  } catch (error) {
+    commitLocalRules(prevRules);
+    throw error;
+  }
 
   return { rules: getLiveGamingRates(), ...cloud };
 }

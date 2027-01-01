@@ -194,13 +194,38 @@ async function runEmulatorChecks() {
       await signOut(clientAuth);
       assert.equal(clientAuth.currentUser, null);
 
-      const cred = await signInWithEmailAndPassword(clientAuth, unclaimedEmail, unclaimedPass);
-      assert.equal(cred.user.uid, unclaimedRec.uid);
-      const tokenResult = await cred.user.getIdTokenResult(true);
-      assert.notEqual(tokenResult.claims.role, 'authenticated', 'Unclaimed user must not possess role=authenticated');
+      const unclaimedApp = initClientApp(
+        {
+          apiKey: 'fake-emulator-api-key',
+          authDomain: `${PROJECT_ID}.firebaseapp.com`,
+          projectId: PROJECT_ID,
+        },
+        'emu-unclaimed-client-app',
+      );
+      const unclaimedAuth = getClientAuth(unclaimedApp);
+      connectAuthEmulator(unclaimedAuth, emuOrigin, { disableWarnings: true });
 
-      await signOut(clientAuth);
-      assert.equal(clientAuth.currentUser, null);
+      try {
+        let cred;
+        try {
+          cred = await signInWithEmailAndPassword(unclaimedAuth, unclaimedEmail, unclaimedPass);
+        } catch (err) {
+          if (err && typeof err === 'object' && err.code === 'auth/network-request-failed') {
+            await new Promise((r) => setTimeout(r, 150));
+            cred = await signInWithEmailAndPassword(unclaimedAuth, unclaimedEmail, unclaimedPass);
+          } else {
+            throw err;
+          }
+        }
+        assert.equal(cred.user.uid, unclaimedRec.uid);
+        const tokenResult = await cred.user.getIdTokenResult(true);
+        assert.notEqual(tokenResult.claims.role, 'authenticated', 'Unclaimed user must not possess role=authenticated');
+
+        await signOut(unclaimedAuth);
+        assert.equal(unclaimedAuth.currentUser, null);
+      } finally {
+        await deleteClientApp(unclaimedApp).catch(() => undefined);
+      }
     });
   } finally {
     await signOut(clientAuth).catch(() => undefined);

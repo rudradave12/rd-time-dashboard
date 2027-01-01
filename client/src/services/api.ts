@@ -88,6 +88,7 @@ import {
   validateBookingFoodSelections,
 } from '../utils/bookingEnhancements.ts';
 import { subscribeFoodCatalogChanged } from '../utils/foodCatalogEvents.ts';
+import { cryptoRandomHex, cryptoRandomUuid } from '../utils/cryptoRandom.ts';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -177,8 +178,7 @@ function booleanValue(value: unknown, fallback = false): boolean {
 }
 
 function identifier(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return cryptoRandomUuid();
 }
 
 function isBrowserOffline(): boolean {
@@ -1795,7 +1795,7 @@ export function subscribeBookingFoodCatalogChanges(
   let channel: ReturnType<typeof supabase.channel> | null = null;
   try {
     channel = supabase
-      .channel(`rd-booking-food-${Math.random().toString(36).slice(2, 8)}`)
+      .channel(`rd-booking-food-${cryptoRandomHex(4)}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pos_food_categories' }, () => {
         if (!cleaned) onChanged();
       })

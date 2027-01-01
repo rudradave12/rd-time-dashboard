@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { cryptoRandomPrefixedId } from '../../utils/cryptoRandom.ts';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, ShieldAlert, Trash2, X } from 'lucide-react';
 import type {
@@ -19,10 +20,7 @@ export interface PosBillDeleteModalProps {
 }
 
 function makeDeleteMutationId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `posdel_${crypto.randomUUID()}`;
-  }
-  return `posdel_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  return cryptoRandomPrefixedId('posdel');
 }
 
 function formatPaymentMethodLabel(mode: PosPaymentMode): string {

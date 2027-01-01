@@ -77,6 +77,7 @@ import {
   GamingSetupIcon,
   PlayersCountSvg,
 } from '../gaming/GamingPlatformIcons.tsx';
+import { cryptoRandomHex } from '../../utils/cryptoRandom.ts';
 import '../../styles/gaming-rates.css';
 
 interface SubPageHeaderProps {
@@ -415,6 +416,7 @@ export function SecuritySettingsView({
 // ─── 4. Payment Methods Page ─────────────────────────────────────────────────
 
 export function PaymentMethodsView({ onNavigate }: { onNavigate: (view: FullAppRoute) => void }) {
+  const { isAdmin } = useVerifiedAccountRole();
   return (
     <div className="rd-pe-page view-container" data-testid="settings-payments-view">
       <SubPageHeader title="Payment Methods" onBack={() => onNavigate('settings')} />
@@ -455,14 +457,16 @@ export function PaymentMethodsView({ onNavigate }: { onNavigate: (view: FullAppR
               <Receipt size={15} />
               <span>Open POS Bills</span>
             </button>
-            <button
-              type="button"
-              className="rd-ps-ghost-btn"
-              onClick={() => onNavigate('analytics')}
-            >
-              <BarChart3 size={15} />
-              <span>Analytics</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className="rd-ps-ghost-btn"
+                onClick={() => onNavigate('analytics')}
+              >
+                <BarChart3 size={15} />
+                <span>Analytics</span>
+              </button>
+            )}
           </div>
         </article>
       </div>
@@ -724,7 +728,7 @@ export function GamingSetupsManageView({
     setDurationDrafts((prev) => [
       ...prev,
       {
-        id: createDurationOptionId(nextMins, Math.random().toString(36).slice(2, 6)),
+        id: createDurationOptionId(nextMins, cryptoRandomHex(3)),
         label: nextLabel,
         durationMinutesStr: String(nextMins),
         priceStr: String(suggestedPrice),

@@ -946,6 +946,17 @@ try {
       const [er1, er2] = await Promise.all([e1, e2]);
       assert.equal(er1.sqlstate, null, er1.err);
       assert.equal(er2.sqlstate, '42501', 'Overdue member deduction must fail 42501 cleanly even in race with batch expiry');
+
+      // Either e1 acquired the row lock first (EXPIRED|0|550 immediately) OR e2 acquired FOR UPDATE first while rolling back
+      // on 42501 so e1's FOR UPDATE ... SKIP LOCKED safely avoided blocking and the next sweep converges cleanly to EXPIRED|0|550.
+      const midState = execSql(testDb, `select m.membership_status || '|' || w.balance_inr || '|' || w.expired_locked_amount_inr from public.wallet_members m join public.member_wallets w on w.member_uuid=m.id where m.id='${raceMember.id}';`);
+      assert.ok(
+        midState === 'EXPIRED|0|550' || midState === 'ACTIVE|550|0',
+        `Unexpected concurrent state (no ₹100 deduction permitted): ${midState}`,
+      );
+      if (midState === 'ACTIVE|550|0') {
+        execSql(testDb, asServiceRole(`select public.rd_process_due_wallet_expiries(50);`));
+      }
       assert.equal(execSql(testDb, `select m.membership_status || '|' || w.balance_inr || '|' || w.expired_locked_amount_inr from public.wallet_members m join public.member_wallets w on w.member_uuid=m.id where m.id='${raceMember.id}';`), 'EXPIRED|0|550');
 
       // Race 9e: Concurrent duplicate renewal retries with SAME idempotency_key -> one replayed=false, one replayed=true, 1 audit row

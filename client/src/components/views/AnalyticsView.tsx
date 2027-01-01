@@ -14,6 +14,7 @@ import {
 import type { HistoryDateRange, HistoryRecord, PosFinancialsReport, PosHistoryDateRange } from '@rd-dashboard/shared';
 import { fetchHistoryBundle } from '../../services/api.ts';
 import { fetchPosFinancials } from '../../services/posApi.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { useDashboardSummary } from '../../hooks/useDashboardSummary.ts';
 import { useLiveSessions } from '../../hooks/useLiveSessions.ts';
 import { computeBusinessAnalytics, type BusinessAnalyticsMetrics } from '../../utils/analyticsMetrics.ts';
@@ -530,6 +531,7 @@ export interface AnalyticsViewProps {
 }
 
 export function AnalyticsView({ onNavigate }: AnalyticsViewProps) {
+  const { isAdmin } = useVerifiedAccountRole();
   const [period, setPeriod] = useState<AnalyticsPeriod>('today');
   const [records, setRecords] = useState<HistoryRecord[]>([]);
   const [financials, setFinancials] = useState<PosFinancialsReport | null>(null);
@@ -540,6 +542,13 @@ export function AnalyticsView({ onNavigate }: AnalyticsViewProps) {
   const { sessions } = useLiveSessions({ enableClockTick: false });
 
   const loadAnalytics = useCallback(async () => {
+    if (!isAdmin) {
+      setRecords([]);
+      setFinancials(null);
+      setLoading(false);
+      setError("You don't have permission to access this page.");
+      return;
+    }
     setLoading(true);
     setError(null);
     const historyRange: HistoryDateRange = period;
@@ -569,7 +578,7 @@ export function AnalyticsView({ onNavigate }: AnalyticsViewProps) {
     } finally {
       setLoading(false);
     }
-  }, [period]);
+  }, [period, isAdmin]);
 
   useEffect(() => {
     void loadAnalytics();

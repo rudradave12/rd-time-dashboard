@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, Save, AlertCircle } from 'lucide-react';
 import { DisplayLayoutMode, PhysicalStationInfo } from '@rd-dashboard/shared';
 import { fetchSetupsList, fetchDisplayProfile, saveDisplayProfileApi } from '../../services/api.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 
 interface DisplayConfigModalProps {
   isOpen: boolean;
@@ -11,6 +12,7 @@ interface DisplayConfigModalProps {
 }
 
 export function DisplayConfigModal({ isOpen, onClose, onSaved }: DisplayConfigModalProps) {
+  const { isAdmin } = useVerifiedAccountRole();
   const [stations, setStations] = useState<PhysicalStationInfo[]>([]);
   const [selectedStationIds, setSelectedStationIds] = useState<string[]>([]);
   const [layoutMode, setLayoutMode] = useState<DisplayLayoutMode>('board');
@@ -50,6 +52,10 @@ export function DisplayConfigModal({ isOpen, onClose, onSaved }: DisplayConfigMo
   };
 
   const handleSave = async () => {
+    if (!isAdmin) {
+      setError("You don't have permission to access this page.");
+      return;
+    }
     setIsSaving(true);
     setError(null);
     try {

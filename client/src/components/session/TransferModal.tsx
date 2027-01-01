@@ -45,6 +45,7 @@ import {
   formatMMSS,
 } from '../../utils/timeFormat.js';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import '../../styles/transfer-setup-stitch.css';
 
 export interface TransferModalProps {
@@ -149,6 +150,7 @@ export function TransferModal({
     null,
   );
 
+  const { isAdmin } = useVerifiedAccountRole();
   const [reason, setReason] = useState<string>('Customer Request');
   const [markOutOfService, setMarkOutOfService] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -836,14 +838,20 @@ export function TransferModal({
               <AlertTriangle size={16} />
               <div>
                 <div>{conflictPrompt}</div>
-                <button
-                  type="button"
-                  className="rd-tx-override-btn"
-                  onClick={() => handleSubmit(true)}
-                  disabled={isSubmitting}
-                >
-                  Override Conflict &amp; Transfer Anyway
-                </button>
+                {isAdmin ? (
+                  <button
+                    type="button"
+                    className="rd-tx-override-btn"
+                    onClick={() => handleSubmit(true)}
+                    disabled={isSubmitting}
+                  >
+                    Override Conflict &amp; Transfer Anyway
+                  </button>
+                ) : (
+                  <div style={{ marginTop: '0.35rem', fontSize: '0.78rem', opacity: 0.9 }}>
+                    Only Owners or Admins can override a reservation conflict. Pick a non-conflicting setup instead.
+                  </div>
+                )}
               </div>
             </div>
           )}

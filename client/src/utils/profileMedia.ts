@@ -374,11 +374,20 @@ export function validateAndSanitizeSvg(rawSvg: string): SvgSanitizeResult {
     return { ok: false, error: 'File must contain a valid root <svg> graphic.' };
   }
 
-  // Strip XML declaration and comments before inspecting tags
-  const withoutComments = trimmed
-    .replace(/<\?xml[\s\S]*?\?>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .trim();
+  // Strip XML declarations and HTML comments iteratively to prevent nested-marker bypasses
+  let withoutComments = trimmed;
+  let previous = '';
+  while (withoutComments !== previous) {
+    previous = withoutComments;
+    withoutComments = withoutComments
+      .replace(/<\?xml[\s\S]*?\?>/gi, '')
+      .replace(/<!--[\s\S]*?-->/g, '');
+  }
+  withoutComments = withoutComments.trim();
+
+  if (withoutComments.includes('<!--') || withoutComments.includes('-->') || withoutComments.includes('<?')) {
+    return { ok: false, error: 'Malformed XML processing instruction or comment blocked in SVG.' };
+  }
 
   for (const rule of DANGEROUS_SVG_PATTERNS) {
     if (rule.pattern.test(withoutComments)) {

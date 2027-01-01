@@ -1,5 +1,6 @@
 import { getFirebaseIdToken } from './firebase.ts';
 import { isSupabaseConfigured, supabase } from './supabase.ts';
+import { cryptoRandomHex } from '../utils/cryptoRandom.ts';
 
 export const WALLET_AVATAR_BUCKET = 'rd-member-avatars';
 export const WALLET_AVATAR_STORAGE_PREFIX = `storage:${WALLET_AVATAR_BUCKET}/`;
@@ -174,10 +175,7 @@ export async function uploadWalletAvatarToStorage(params: {
   const scopeFolder = params.memberId
     ? `members/${sanitizePathSegment(params.memberId, 'member')}`
     : `drafts/${sanitizePathSegment(params.staffUid || 'staff', 'staff')}`;
-  const randomSuffix =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
-      : Math.random().toString(36).slice(2, 12);
+  const randomSuffix = cryptoRandomHex(6);
   const objectPath = `${scopeFolder}/avatar_${Date.now()}_${randomSuffix}.${ext}`;
   const storageRef = `${WALLET_AVATAR_STORAGE_PREFIX}${objectPath}`;
   const previewObjectUrl = URL.createObjectURL(params.blob);

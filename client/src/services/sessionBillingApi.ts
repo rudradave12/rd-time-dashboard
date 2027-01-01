@@ -1,3 +1,4 @@
+import { cryptoRandomUuid } from '../utils/cryptoRandom.ts';
 import type {
   CloseSessionPendingFoodPricingInput,
   CloseSessionPendingFoodPricingResult,
@@ -278,10 +279,7 @@ function normalizeJobType(val: unknown): SessionBillPrintJobType {
 }
 
 function createUuid(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return cryptoRandomUuid();
 }
 
 export function normalizeSessionFoodCatalogItem(raw: JsonRecord): SessionFoodCatalogItem {

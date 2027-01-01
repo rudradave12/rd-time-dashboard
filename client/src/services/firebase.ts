@@ -1,6 +1,7 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  connectAuthEmulator,
   getAuth,
   setPersistence,
   signInWithEmailAndPassword,
@@ -14,34 +15,42 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import appletFirebaseConfig from '../../../firebase-applet-config.json';
+import {
+  resolveFirebaseRuntimeConfig,
+  summarizeFirebaseConfigSafely,
+  type SafeFirebaseConfigSummary,
+} from './firebaseConfigModel.ts';
 
-const firebaseConfig = {
-  apiKey: String(import.meta.env.VITE_FIREBASE_API_KEY || appletFirebaseConfig.apiKey || '').trim(),
-  authDomain: String(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || appletFirebaseConfig.authDomain || '').trim(),
-  projectId: String(import.meta.env.VITE_FIREBASE_PROJECT_ID || appletFirebaseConfig.projectId || '').trim(),
-  storageBucket: String(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || appletFirebaseConfig.storageBucket || '').trim(),
-  messagingSenderId: String(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletFirebaseConfig.messagingSenderId || '').trim(),
-  appId: String(import.meta.env.VITE_FIREBASE_APP_ID || appletFirebaseConfig.appId || '').trim(),
-  measurementId: String(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || appletFirebaseConfig.measurementId || '').trim(),
-};
+const resolvedFirebaseRuntime = resolveFirebaseRuntimeConfig(
+  {
+    VITE_FIREBASE_API_KEY: import.meta.env.VITE_FIREBASE_API_KEY,
+    VITE_FIREBASE_AUTH_DOMAIN: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+    VITE_FIREBASE_PROJECT_ID: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+    VITE_FIREBASE_STORAGE_BUCKET: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+    VITE_FIREBASE_MESSAGING_SENDER_ID: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    VITE_FIREBASE_APP_ID: import.meta.env.VITE_FIREBASE_APP_ID,
+    VITE_FIREBASE_MEASUREMENT_ID: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID,
+    VITE_FIREBASE_FIRESTORE_DATABASE_ID: import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID,
+    VITE_FIREBASE_AUTH_EMULATOR_HOST: import.meta.env.VITE_FIREBASE_AUTH_EMULATOR_HOST,
+    DEV: import.meta.env.DEV,
+    PROD: import.meta.env.PROD,
+  },
+  appletFirebaseConfig,
+);
 
-const firestoreDatabaseId = String(appletFirebaseConfig.firestoreDatabaseId || '').trim();
+const firebaseConfig = resolvedFirebaseRuntime.firebaseConfig;
+const firestoreDatabaseId = resolvedFirebaseRuntime.firestoreDatabaseId || '';
 
-const requiredConfigKeys = [
-  'apiKey',
-  'authDomain',
-  'projectId',
-  'storageBucket',
-  'messagingSenderId',
-  'appId',
-] as const;
+export const missingFirebaseConfigKeys = [...resolvedFirebaseRuntime.missingKeys];
+export const isFirebaseConfigured = resolvedFirebaseRuntime.isConfigured;
 
-export const missingFirebaseConfigKeys = requiredConfigKeys.filter((key) => !firebaseConfig[key]);
-export const isFirebaseConfigured = missingFirebaseConfigKeys.length === 0;
+export function getFirebaseClientDiagnostics(): SafeFirebaseConfigSummary {
+  return summarizeFirebaseConfigSafely(resolvedFirebaseRuntime);
+}
 
 if (!isFirebaseConfigured) {
   console.warn(
-    `[Firebase] Client configuration is missing: ${missingFirebaseConfigKeys.join(', ')}. Running without Firebase Auth until VITE_FIREBASE_* or firebase-applet-config.json is configured.`
+    `[Firebase] Client configuration is incomplete (${resolvedFirebaseRuntime.configSource}): ${missingFirebaseConfigKeys.join(', ')}.`,
   );
 }
 
@@ -54,7 +63,16 @@ const firebaseApp = isFirebaseConfigured
  * Sign-in methods stay isolated in this module so future providers can be
  * added without changing dashboard routing or API authorization.
  */
-export const firebaseAuth: Auth | null = firebaseApp ? getAuth(firebaseApp) : null;
+export const firebaseAuth: Auth | null = (() => {
+  if (!firebaseApp) return null;
+  const authInstance = getAuth(firebaseApp);
+  if (import.meta.env.DEV && !import.meta.env.PROD && resolvedFirebaseRuntime.authEmulatorUrl) {
+    connectAuthEmulator(authInstance, resolvedFirebaseRuntime.authEmulatorUrl, {
+      disableWarnings: true,
+    });
+  }
+  return authInstance;
+})();
 export const auth = firebaseAuth;
 export const db: Firestore | null = firebaseApp
   ? (firestoreDatabaseId ? getFirestore(firebaseApp, firestoreDatabaseId) : getFirestore(firebaseApp))

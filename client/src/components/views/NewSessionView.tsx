@@ -375,8 +375,10 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
 
       let result: any;
       if (previewData?.onPreviewStart) {
+        const tokenBuf = new Uint32Array(1);
+        globalThis.crypto.getRandomValues(tokenBuf);
         result = previewData.onPreviewStart(payload) || {
-          tokenDisplay: `RD-${Math.floor(100 + Math.random() * 900)}`,
+          tokenDisplay: `RD-${100 + (tokenBuf[0] % 900)}`,
         };
       } else {
         result = await createSessionApi(payload as any);

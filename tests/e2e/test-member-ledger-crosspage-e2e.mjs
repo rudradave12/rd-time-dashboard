@@ -79,32 +79,33 @@ class CdpClient {
     });
   }
 
-  async evalExpr(expr) {
-    const res = await this.send('Runtime.evaluate', {
-      expression: `(async () => { return (${expr}); })()`,
+  async callFn(fn, ...args) {
+    const win = await this.send('Runtime.evaluate', {
+      expression: 'globalThis',
+      returnByValue: false,
+    });
+    const res = await this.send('Runtime.callFunctionOn', {
+      objectId: win.result.objectId,
+      functionDeclaration: fn.toString(),
+      arguments: args.map((v) => ({ value: v })),
       returnByValue: true,
       awaitPromise: true,
     });
     if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || `Eval failed: ${expr}`);
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'CDP callFn error');
     }
     return res.result?.value;
   }
 
-  async waitFor(predicateJs, description, timeoutMs = 15000) {
-    const start = Date.now();
-    let lastErr = null;
-    while (Date.now() - start < timeoutMs) {
-      try {
-        const ok = await this.evalExpr(`Boolean(${predicateJs})`);
-        if (ok) return true;
-      } catch (err) {
-        lastErr = err;
-      }
+  async waitForFn(predicateFn, description, timeoutMs = 15000, ...args) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const ok = await this.callFn(predicateFn, ...args).catch(() => false);
+      if (ok) return true;
       await new Promise((r) => setTimeout(r, 80));
     }
-    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 600)').catch(() => '');
-    throw new Error(`Timed out waiting for ${description} (${timeoutMs}ms). Body: ${snippet}${lastErr ? ` | Last err: ${lastErr.message}` : ''}`);
+    const snippet = await this.callFn(() => document.body?.innerText?.slice(0, 600)).catch(() => '');
+    throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
   }
 
   async setViewport(width, height, isMobile = false) {
@@ -117,31 +118,31 @@ class CdpClient {
   }
 
   async click(selector) {
-    await this.waitFor(`document.querySelector(${JSON.stringify(selector)})`, `selector ${selector}`);
-    await this.evalExpr(`(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
-      if (!el) throw new Error('Missing click target: ' + ${JSON.stringify(selector)});
+    await this.waitForFn((sel) => Boolean(document.querySelector(sel)), `selector ${selector}`, 15000, selector);
+    await this.callFn((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) throw new Error('Missing click target: ' + sel);
       el.scrollIntoView({ block: 'center', inline: 'center' });
       el.click();
-    })()`);
+    }, selector);
   }
 
   async setInput(selector, value) {
-    await this.waitFor(`document.querySelector(${JSON.stringify(selector)})`, `input ${selector}`);
-    await this.evalExpr(`(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
+    await this.waitForFn((sel) => Boolean(document.querySelector(sel)), `input ${selector}`, 15000, selector);
+    await this.callFn((sel, val) => {
+      const el = document.querySelector(sel);
       const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, ${JSON.stringify(value)});
-      else el.value = ${JSON.stringify(value)};
+      if (setter) setter.call(el, val);
+      else el.value = val;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    }, selector, value);
   }
 
   async reload(timeoutMs = 15000) {
     await this.send('Page.reload', { ignoreCache: true });
-    await this.waitFor('document.querySelector("[data-testid=\\"e2e-harness-root\\"]")', 'harness root after reload', timeoutMs);
+    await this.waitForFn(() => Boolean(document.querySelector('[data-testid="e2e-harness-root"]')), 'harness root after reload', timeoutMs);
   }
 
   async close() {
@@ -154,7 +155,7 @@ class CdpClient {
 }
 
 function createInitialState() {
-  const nowMs = Date.now();
+  const nowMs = Date.parse('2027-01-01T14:00:00+05:30');
   const DAY = 86_400_000;
   const MIN = 60_000;
   const todayIso = new Intl.DateTimeFormat('en-CA', {
@@ -1108,6 +1109,25 @@ function startStatefulE2EServer(htmlContent) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (req.method === 'GET' && reqUrl.pathname === '/clock.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(`(() => {
+          const OrigDate = globalThis.Date;
+          const bootRealMs = OrigDate.now();
+          const targetStartMs = OrigDate.parse('2027-01-01T14:00:00+05:30');
+          const fakeNowMs = () => targetStartMs + Math.max(0, OrigDate.now() - bootRealMs);
+          class E2eClockDate extends OrigDate {
+            constructor(...args) {
+              super(...(args.length === 0 ? [fakeNowMs()] : args));
+            }
+            static now() {
+              return fakeNowMs();
+            }
+          }
+          globalThis.Date = E2eClockDate;
+        })();`);
+        return;
+      }
       if (req.method === 'GET' && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(htmlContent);
@@ -1450,6 +1470,7 @@ async function buildCrossPageE2EHtml() {
 </head>
 <body class="rd-theme-dark">
   <div id="root"></div>
+  <script src="/clock.js"></script>
   <script>${jsFile.text}</script>
 </body>
 </html>`;
@@ -1524,21 +1545,27 @@ async function runSuite() {
 
     await cdp1.setViewport(1440, 900, false);
     await cdp1.send('Page.navigate', { url });
-    await cdp1.waitFor('document.querySelector("[data-testid=\\"e2e-harness-root\\"]") && document.body.innerText.includes("Arjun Mehta")', 'initial home load');
+    await cdp1.waitForFn(
+      () => Boolean(document.querySelector('[data-testid="e2e-harness-root"]') && document.body.innerText.includes('Arjun Mehta')),
+      'initial home load',
+    );
 
     await step('1. Desktop Member Profile + Reconciled Ledger displays split POS, actual vs pause vs planned time & canonical food', async () => {
-      await cdp1.evalExpr(`(() => {
+      await cdp1.callFn(() => {
         const btns = Array.from(document.querySelectorAll('button'));
-        const row = btns.find(b => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
+        const row = btns.find((b) => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
         if (!row) throw new Error('Member row not found');
         row.click();
-      })()`);
-      await cdp1.waitFor(
-        'document.querySelector("[data-testid=\\"dw-member-profile-view\\"]") && document.querySelector("[data-testid=\\"dw-profile-billed-food\\"]")?.textContent?.includes("270")',
+      });
+      await cdp1.waitForFn(
+        () => Boolean(
+          document.querySelector('[data-testid="dw-member-profile-view"]')
+          && document.querySelector('[data-testid="dw-profile-billed-food"]')?.textContent?.includes('270')
+        ),
         'Arjun Mehta hydrated profile with billed food ₹270',
       );
 
-      const profText = await cdp1.evalExpr('document.querySelector("[data-testid=\\"dw-member-profile-view\\"]").innerText');
+      const profText = await cdp1.callFn(() => document.querySelector('[data-testid="dw-member-profile-view"]').innerText);
       assert.ok(profText.includes('2,250'), 'Expected wallet balance ₹2,250');
       assert.ok(profText.includes('270'), 'Expected Billed Food ₹270');
       assert.ok(profText.includes('90'), 'Expected Pending Food ₹90');
@@ -1546,8 +1573,8 @@ async function runSuite() {
       assert.ok(profText.includes('SB-88001'), 'Expected Recent Bills to list Session Bill SB-88001');
 
       await cdp1.click('[data-testid="dw-profile-view-bills-btn"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-member-bills-view\\"]")', 'member activity & bills ledger');
-      const stripText = await cdp1.evalExpr('document.querySelector("[data-testid=\\"dw-member-reconciled-strip\\"]").innerText');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-member-bills-view"]')), 'member activity & bills ledger');
+      const stripText = await cdp1.callFn(() => document.querySelector('[data-testid="dw-member-reconciled-strip"]').innerText);
       assert.ok(
         stripText.includes('620') && stripText.includes('270') && stripText.includes('90') && stripText.includes('250') && stripText.includes('100') && stripText.includes('40'),
         `Unexpected strip: ${stripText}`,
@@ -1555,127 +1582,142 @@ async function runSuite() {
 
       // Sessions tab shows split transfer segment 10m vs Plan 60m + opens SB-88001 receipt modal
       await cdp1.click('[data-testid="dw-ledger-tab-sessions"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-session-ledger-ses-e2e-split\\"]")', 'split session ledger item');
-      const splitCardText = await cdp1.evalExpr('document.querySelector("[data-testid=\\"dw-session-ledger-ses-e2e-split\\"]").innerText');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-session-ledger-ses-e2e-split"]')), 'split session ledger item');
+      const splitCardText = await cdp1.callFn(() => document.querySelector('[data-testid="dw-session-ledger-ses-e2e-split"]').innerText);
       assert.ok(splitCardText.includes('Split / Transfer Segment') && splitCardText.includes('10m'), `Expected split 10m label: ${splitCardText}`);
       await cdp1.click('[data-testid="dw-open-session-bill-SB-88001"]');
-      await cdp1.waitFor('document.body.innerText.includes("SB-88001")', 'session bill modal');
-      await cdp1.evalExpr('(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); })()');
+      await cdp1.waitForFn(() => document.body.innerText.includes('SB-88001'), 'session bill modal');
+      await cdp1.callFn(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
 
       // Food tab verifies canonical food + audit-only timeline without double counting
       await cdp1.click('[data-testid="dw-ledger-tab-food"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-member-food-ledger\\"]")', 'canonical food ledger');
-      const foodTabText = await cdp1.evalExpr('document.querySelector("[data-testid=\\"dw-member-food-ledger\\"]").innerText');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-member-food-ledger"]')), 'canonical food ledger');
+      const foodTabText = await cdp1.callFn(() => document.querySelector('[data-testid="dw-member-food-ledger"]').innerText);
       assert.ok(foodTabText.includes('Chinese Bhel') && foodTabText.includes('Cold Coffee'));
-      const eventsText = await cdp1.evalExpr('document.querySelector("[data-testid=\\"dw-member-food-events-log\\"]").innerText');
+      const eventsText = await cdp1.callFn(() => document.querySelector('[data-testid="dw-member-food-events-log"]').innerText);
       assert.ok(eventsText.includes('ADDED') && eventsText.includes('CREATED'), 'Expected audit-only food events log');
 
       // Bookings & Voided tab shows cancelled booking Cash advance refund ₹150
       await cdp1.click('[data-testid="dw-ledger-tab-bookings_void"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-member-bookings-list\\"]")', 'bookings ledger');
-      const bkText = await cdp1.evalExpr('document.querySelector("[data-testid=\\"dw-member-bookings-list\\"]").innerText');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-member-bookings-list"]')), 'bookings ledger');
+      const bkText = await cdp1.callFn(() => document.querySelector('[data-testid="dw-member-bookings-list"]').innerText);
       assert.ok(bkText.includes('150') && bkText.includes('CANCELLED'), `Expected cancelled refund info: ${bkText}`);
 
-      const overflow = await cdp1.evalExpr('document.documentElement.scrollWidth - window.innerWidth');
+      const overflow = await cdp1.callFn(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 1, `Desktop overflow ${overflow}px`);
     });
 
     await step('2. POS Bill Void & Reverse syncs Wallet ₹2,500, Transaction Reversal, Active POS ₹0 & Voided Audit to Member Details', async () => {
       await cdp1.click('[data-testid="e2e-nav-pos"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"pos-bill-card-RD-88001\\"] .pos-ab-view-btn")', 'POS All Bills showing RD-88001');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="pos-bill-card-RD-88001"] .pos-ab-view-btn')), 'POS All Bills showing RD-88001');
       await cdp1.click('[data-testid="pos-bill-card-RD-88001"] .pos-ab-view-btn');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"pos-bill-detail-page\\"]")', 'POS Bill Detail page');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="pos-bill-detail-page"]')), 'POS Bill Detail page');
 
-      await cdp1.evalExpr(`(() => {
-        const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Delete Permanently'));
+      await cdp1.callFn(() => {
+        const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Delete Permanently'));
         if (!btn) throw new Error('Delete Permanently button missing');
         btn.click();
-      })()`);
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"pos-bill-delete-modal\\"]")', 'POS delete/void modal');
+      });
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="pos-bill-delete-modal"]')), 'POS delete/void modal');
       await cdp1.click('[data-testid="pos-delete-confirm-checkbox"]');
-      const btnText = await cdp1.evalExpr('document.querySelector("[data-testid=\\"pos-delete-confirm-btn\\"]")?.innerText');
+      const btnText = await cdp1.callFn(() => document.querySelector('[data-testid="pos-delete-confirm-btn"]')?.innerText);
       assert.ok(btnText?.includes('Void & Reverse'), `Expected Void & Reverse CTA, got ${btnText}`);
       await cdp1.click('[data-testid="pos-delete-confirm-btn"]');
-      await cdp1.waitFor('!document.querySelector("[data-testid=\\"pos-bill-delete-modal\\"]")', 'modal closed after void');
+      await cdp1.waitForFn(() => !document.querySelector('[data-testid="pos-bill-delete-modal"]'), 'modal closed after void');
 
       await cdp1.click('[data-testid="e2e-nav-pos"]');
-      await cdp1.waitFor('!document.querySelector("[data-testid=\\"pos-bill-card-RD-88001\\"]")', 'RD-88001 removed from active POS All Bills');
+      await cdp1.waitForFn(() => !document.querySelector('[data-testid="pos-bill-card-RD-88001"]'), 'RD-88001 removed from active POS All Bills');
 
       await cdp1.click('[data-testid="e2e-nav-wallet"]');
-      await cdp1.waitFor('document.body.innerText.includes("Arjun Mehta") && document.body.innerText.includes("2,500")', 'Wallet shows restored ₹2,500');
-      await cdp1.evalExpr(`(() => {
+      await cdp1.waitForFn(() => document.body.innerText.includes('Arjun Mehta') && document.body.innerText.includes('2,500'), 'Wallet shows restored ₹2,500');
+      await cdp1.callFn(() => {
         if (!document.querySelector('[data-testid="dw-profile-balance"]')) {
           const btns = Array.from(document.querySelectorAll('button'));
-          const row = btns.find(b => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
+          const row = btns.find((b) => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
           if (row) row.click();
         }
-      })()`);
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-profile-balance\\"]")?.textContent?.includes("2,500")', 'Wallet restored to ₹2,500 on Profile');
+      });
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-profile-balance"]')?.textContent?.includes('2,500')), 'Wallet restored to ₹2,500 on Profile');
       await cdp1.click('[data-testid="dw-profile-view-bills-btn"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-member-reconciled-strip\\"]")', 'Ledger strip after POS void');
-      const stripAfterPosVoid = await cdp1.evalExpr('document.querySelector("[data-testid=\\"dw-member-reconciled-strip\\"]").innerText');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-member-reconciled-strip"]')), 'Ledger strip after POS void');
+      const stripAfterPosVoid = await cdp1.callFn(() => document.querySelector('[data-testid="dw-member-reconciled-strip"]').innerText);
       assert.ok(
         stripAfterPosVoid.includes('230') && stripAfterPosVoid.includes('250 rev') && stripAfterPosVoid.includes('1 voided'),
         `Unexpected strip after POS void: ${stripAfterPosVoid}`,
       );
       await cdp1.click('[data-testid="dw-ledger-tab-bookings_void"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-member-voided-audit-list\\"]")?.innerText?.includes("RD-88001")', 'RD-88001 visible in Member Voided Bills audit');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-member-voided-audit-list"]')?.innerText?.includes('RD-88001')), 'RD-88001 visible in Member Voided Bills audit');
     });
 
     await step('3. Admin Voids Session Bill SB-88001 & Deletes Active Unbilled Session #104 across views', async () => {
       await cdp1.click('[data-testid="e2e-nav-hist-billed"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"hist-void-session-bill-btn\\"]")', 'History Void Session Bill CTA');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="hist-void-session-bill-btn"]')), 'History Void Session Bill CTA');
       await cdp1.click('[data-testid="hist-void-session-bill-btn"]');
       await cdp1.setInput('[data-testid="hist-void-session-bill-reason"]', 'Wrong station billed');
       await cdp1.click('[data-testid="hist-void-session-bill-confirm"]');
-      await cdp1.waitFor('document.body.innerText.includes("Voided")', 'History Detail updated to Voided');
+      await cdp1.waitForFn(() => document.body.innerText.includes('Voided'), 'History Detail updated to Voided');
 
       await cdp1.click('[data-testid="e2e-nav-session-unbilled"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"session-detail-delete-unbilled-btn\\"]")', 'Live Session Delete Unbilled CTA');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="session-detail-delete-unbilled-btn"]')), 'Live Session Delete Unbilled CTA');
       await cdp1.click('[data-testid="session-detail-delete-unbilled-btn"]');
       await cdp1.setInput('[data-testid="session-detail-delete-reason"]', 'Duplicate counter test session');
       await cdp1.click('[data-testid="session-detail-delete-confirm"]');
 
       await cdp1.click('[data-testid="e2e-nav-wallet"]');
-      await cdp1.waitFor('document.body.innerText.includes("Arjun Mehta")', 'Wallet loaded after session actions');
-      await cdp1.evalExpr(`(() => {
+      await cdp1.waitForFn(() => document.body.innerText.includes('Arjun Mehta'), 'Wallet loaded after session actions');
+      await cdp1.callFn(() => {
         if (!document.querySelector('[data-testid="dw-member-bills-view"]') && !document.querySelector('[data-testid="dw-profile-view-bills-btn"]')) {
           const btns = Array.from(document.querySelectorAll('button'));
-          const row = btns.find(b => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
+          const row = btns.find((b) => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
           if (row) row.click();
         }
-      })()`);
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-profile-view-bills-btn\\"]") || document.querySelector("[data-testid=\\"dw-member-bills-view\\"]")', 'Profile or Ledger ready');
-      await cdp1.evalExpr(`(() => {
+      });
+      await cdp1.waitForFn(
+        () => Boolean(document.querySelector('[data-testid="dw-profile-view-bills-btn"]') || document.querySelector('[data-testid="dw-member-bills-view"]')),
+        'Profile or Ledger ready',
+      );
+      await cdp1.callFn(() => {
         const btn = document.querySelector('[data-testid="dw-profile-view-bills-btn"]');
         if (btn && !document.querySelector('[data-testid="dw-member-bills-view"]')) btn.click();
-      })()`);
-      await cdp1.waitFor(
-        'document.querySelector("[data-testid=\\"dw-member-bills-view\\"]") && document.querySelector("[data-testid=\\"dw-member-reconciled-strip\\"]")?.innerText?.includes("2 voided")',
+      });
+      await cdp1.waitForFn(
+        () => Boolean(
+          document.querySelector('[data-testid="dw-member-bills-view"]')
+          && document.querySelector('[data-testid="dw-member-reconciled-strip"]')?.innerText?.includes('2 voided')
+        ),
         'Wallet view refreshed with 2 voided bills and updated food/revenue',
       );
-      await cdp1.waitFor('!document.querySelector("[data-testid=\\"dw-session-ledger-ses-e2e-unbilled\\"]")', 'Deleted session removed from ledger');
+      await cdp1.waitForFn(() => !document.querySelector('[data-testid="dw-session-ledger-ses-e2e-unbilled"]'), 'Deleted session removed from ledger');
     });
 
     await step('4. Full Page Reload & Independent Second Browser Tab + Mobile 390x844 preserve identical reconciled state', async () => {
       await cdp1.reload();
-      await cdp1.waitFor('document.body.innerText.includes("Arjun Mehta") && document.body.innerText.includes("2,500")', 'Reloaded tab preserves ₹2,500');
-      await cdp1.evalExpr(`(() => {
+      await cdp1.waitForFn(() => document.body.innerText.includes('Arjun Mehta') && document.body.innerText.includes('2,500'), 'Reloaded tab preserves ₹2,500');
+      await cdp1.callFn(() => {
         if (!document.querySelector('[data-testid="dw-profile-view-bills-btn"]')) {
           const btns = Array.from(document.querySelectorAll('button'));
-          const row = btns.find(b => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
+          const row = btns.find((b) => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
           if (row) row.click();
         }
-      })()`);
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-profile-balance\\"]")?.textContent?.includes("2,500")', 'Reloaded Profile preserves ₹2,500');
+      });
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-profile-balance"]')?.textContent?.includes('2,500')), 'Reloaded Profile preserves ₹2,500');
       await cdp1.click('[data-testid="dw-profile-view-bills-btn"]');
       await cdp1.click('[data-testid="dw-ledger-tab-bookings_void"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-member-voided-audit-list\\"]")?.innerText?.includes("RD-88001") && document.querySelector("[data-testid=\\"dw-member-voided-audit-list\\"]")?.innerText?.includes("SB-88001")', 'Reloaded voided audit has both RD-88001 & SB-88001');
+      await cdp1.waitForFn(
+        () => {
+          const txt = document.querySelector('[data-testid="dw-member-voided-audit-list"]')?.innerText || '';
+          return txt.includes('RD-88001') && txt.includes('SB-88001');
+        },
+        'Reloaded voided audit has both RD-88001 & SB-88001',
+      );
 
       // Mobile viewport 390x844 responsiveness check
       await cdp1.setViewport(390, 844, true);
       await new Promise((r) => setTimeout(r, 150));
-      const mobileOverflow = await cdp1.evalExpr('document.documentElement.scrollWidth - window.innerWidth');
+      const mobileOverflow = await cdp1.callFn(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(mobileOverflow <= 1, `Expected <=1px horizontal overflow on 390px mobile, got ${mobileOverflow}px`);
 
       // Second independent browser page (new tab target) reads identical backend state
@@ -1685,14 +1727,14 @@ async function runSuite() {
       await cdp2.connect();
       cdpTargets.push(cdp2);
       await cdp2.setViewport(1440, 900, false);
-      await cdp2.waitFor('document.body.innerText.includes("Arjun Mehta")', 'second tab initial load');
-      await cdp2.evalExpr(`(() => {
+      await cdp2.waitForFn(() => document.body.innerText.includes('Arjun Mehta'), 'second tab initial load');
+      await cdp2.callFn(() => {
         const btns = Array.from(document.querySelectorAll('button'));
-        const row = btns.find(b => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
+        const row = btns.find((b) => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
         row.click();
-      })()`);
-      await cdp2.waitFor('document.querySelector("[data-testid=\\"dw-profile-balance\\"]")?.textContent?.includes("2,500")', 'Second tab shows ₹2,500');
-      const prof2 = await cdp2.evalExpr('document.querySelector("[data-testid=\\"dw-member-profile-view\\"]").innerText');
+      });
+      await cdp2.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-profile-balance"]')?.textContent?.includes('2,500')), 'Second tab shows ₹2,500');
+      const prof2 = await cdp2.callFn(() => document.querySelector('[data-testid="dw-member-profile-view"]').innerText);
       assert.ok(!prof2.includes('#104'), 'Second tab must not show deleted unbilled session #104');
       assert.equal(cdp1.consoleErrors.length, 0, `Page 1 console errors: ${cdp1.consoleErrors.join('; ')}`);
       assert.equal(cdp1.pageErrors.length, 0, `Page 1 errors: ${cdp1.pageErrors.join('; ')}`);
@@ -1711,6 +1753,6 @@ async function runSuite() {
 }
 
 runSuite().catch((err) => {
-  console.error(err);
+  console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

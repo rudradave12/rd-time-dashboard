@@ -116,14 +116,20 @@ class SmokeCdpClient {
     });
   }
 
-  async eval(expression) {
-    const r = await this.send('Runtime.evaluate', {
-      expression: `(async () => { ${expression} })()`,
+  async callFn(fn, ...args) {
+    const win = await this.send('Runtime.evaluate', {
+      expression: 'globalThis',
+      returnByValue: false,
+    });
+    const r = await this.send('Runtime.callFunctionOn', {
+      objectId: win.result.objectId,
+      functionDeclaration: fn.toString(),
+      arguments: args.map((v) => ({ value: v })),
       returnByValue: true,
       awaitPromise: true,
     });
     if (r.exceptionDetails) {
-      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'Eval error');
+      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'CDP callFn error');
     }
     return r.result?.value;
   }
@@ -197,8 +203,8 @@ async function run() {
     console.log(`=== LIVE READ-ONLY AUTH SMOKE (${targetUrl}) ===`);
     await cdp.send('Page.navigate', { url: `${targetUrl}/` });
 
-    const loginReady = await cdp.eval(`
-      const deadline = Date.now() + ${timeoutMs};
+    const loginReady = await cdp.callFn(async (maxWaitMs) => {
+      const deadline = Date.now() + maxWaitMs;
       while (Date.now() < deadline) {
         if (document.querySelector('input[type="email"]') && document.querySelector('input[type="password"]')) {
           return true;
@@ -206,30 +212,30 @@ async function run() {
         await new Promise((r) => setTimeout(r, 150));
       }
       return false;
-    `);
+    }, timeoutMs);
     assert.equal(loginReady, true, 'Login form did not appear cleanly');
     console.log('  [PASS] Login screen loaded');
 
-    // Fill React-controlled inputs cleanly using native value setter + input/change events (never logs secret values)
-    const submitted = await cdp.eval(`
+    // Fill React-controlled inputs cleanly using CDP callFunctionOn arguments (never interpolates secrets into code or logs)
+    const submitted = await cdp.callFn((userEmail, userPass) => {
       const emailEl = document.querySelector('input[type="email"]');
       const passEl = document.querySelector('input[type="password"]');
       const submitBtn = document.querySelector('button[type="submit"]');
       if (!emailEl || !passEl || !submitBtn) return false;
       const setNative = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      setNative.call(emailEl, ${JSON.stringify(email)});
+      setNative.call(emailEl, userEmail);
       emailEl.dispatchEvent(new Event('input', { bubbles: true }));
       emailEl.dispatchEvent(new Event('change', { bubbles: true }));
-      setNative.call(passEl, ${JSON.stringify(password)});
+      setNative.call(passEl, userPass);
       passEl.dispatchEvent(new Event('input', { bubbles: true }));
       passEl.dispatchEvent(new Event('change', { bubbles: true }));
       submitBtn.click();
       return true;
-    `);
+    }, email, password);
     assert.equal(submitted, true, 'Could not submit login form');
 
-    const unlocked = await cdp.eval(`
-      const deadline = Date.now() + ${timeoutMs};
+    const unlocked = await cdp.callFn(async (maxWaitMs) => {
+      const deadline = Date.now() + maxWaitMs;
       while (Date.now() < deadline) {
         if (document.querySelector('.layout-root')) {
           return { ok: true };
@@ -241,7 +247,7 @@ async function run() {
         await new Promise((r) => setTimeout(r, 200));
       }
       return { ok: false, error: 'Timed out waiting for authenticated shell (.layout-root)' };
-    `);
+    }, timeoutMs);
     assert.equal(unlocked.ok, true, `Login did not unlock dashboard: ${unlocked.error || ''}`);
     console.log('  [PASS] Authenticated staff dashboard unlocked');
 
@@ -253,44 +259,42 @@ async function run() {
     ];
 
     for (const route of routesToInspect) {
-      const routeOk = await cdp.eval(`
-        window.history.pushState({}, '', ${JSON.stringify(route.path)});
+      const routeOk = await cdp.callFn(async (targetPath, markerSelector, maxWaitMs) => {
+        window.history.pushState({}, '', targetPath);
         window.dispatchEvent(new PopStateEvent('popstate'));
-        const deadline = Date.now() + ${timeoutMs};
+        const deadline = Date.now() + maxWaitMs;
         while (Date.now() < deadline) {
-          if (document.querySelector(${JSON.stringify(route.marker)})) return true;
+          if (document.querySelector(markerSelector)) return true;
           await new Promise((r) => setTimeout(r, 150));
         }
         return false;
-      `);
+      }, route.path, route.marker, timeoutMs);
       assert.equal(routeOk, true, `Route did not render cleanly: ${route.path}`);
       console.log(`  [PASS] Read-only route inspection OK: ${route.path}`);
     }
 
-    const rd1Seen = await cdp.eval(`
-      return (document.body.innerText || '').includes('RD-000001');
-    `);
+    const rd1Seen = await cdp.callFn(() => (document.body.innerText || '').includes('RD-000001'));
     assert.equal(rd1Seen, true, 'Expected baseline member card RD-000001 to be readable in Digital Members view');
     console.log('  [PASS] Verified RD-000001 read-only visibility without mutations');
 
-    const signedOut = await cdp.eval(`
+    const signedOut = await cdp.callFn(() => {
       const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-        /sign\\s*out/i.test(b.textContent || b.getAttribute('aria-label') || b.getAttribute('title') || ''),
+        /sign\s*out/i.test(b.textContent || b.getAttribute('aria-label') || b.getAttribute('title') || ''),
       );
       if (!btn) return false;
       btn.click();
       return true;
-    `);
+    });
     assert.equal(signedOut, true, 'Sign Out button not found');
 
-    const backToLogin = await cdp.eval(`
-      const deadline = Date.now() + ${timeoutMs};
+    const backToLogin = await cdp.callFn(async (maxWaitMs) => {
+      const deadline = Date.now() + maxWaitMs;
       while (Date.now() < deadline) {
         if (document.querySelector('input[type="email"]')) return true;
         await new Promise((r) => setTimeout(r, 150));
       }
       return false;
-    `);
+    }, timeoutMs);
     assert.equal(backToLogin, true, 'Did not return to login screen after Sign Out');
     console.log('  [PASS] Sign Out returned cleanly to login screen');
 

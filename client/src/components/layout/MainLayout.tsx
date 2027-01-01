@@ -39,6 +39,7 @@ export function MainLayout({
   const hideTopBar = shouldHideGlobalTopBar(currentView);
   const isPosDark = isPosDarkRoute(currentView);
   const isDigitalWalletShell = currentView === 'settings-digital-wallet';
+  const previewRole = previewUser ? ('admin' as const) : undefined;
 
   useEffect(() => {
     if (typeof document === 'undefined' || !document.body) return;
@@ -72,6 +73,7 @@ export function MainLayout({
         onSelectView={onSelectView}
         activeSessionsCount={activeSessionsCount}
         conflictsCount={conflictsCount}
+        previewRole={previewRole}
       />
 
       <div className="layout-main">
@@ -94,6 +96,7 @@ export function MainLayout({
           onSelectView={onSelectView}
           activeSessionsCount={activeSessionsCount}
           conflictsCount={conflictsCount}
+          previewRole={previewRole}
         />
       )}
     </div>

@@ -1,4 +1,5 @@
 import { formatClockTime12 } from '../../utils/timeFormat.js';
+import { cryptoRandomHex } from '../../utils/cryptoRandom.ts';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -256,7 +257,7 @@ export function EndConfirmModal({
     const mutationId =
       pendingSaveMutation && pendingSaveMutation.signature === signature
         ? pendingSaveMutation.mutationId
-        : `sbd_${session.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        : `sbd_${session.id}_${cryptoRandomHex(6)}`;
 
     if (!pendingSaveMutation || pendingSaveMutation.signature !== signature) {
       setPendingSaveMutation({ signature, mutationId });
@@ -317,7 +318,7 @@ export function EndConfirmModal({
     const mutationId =
       pendingMutation && pendingMutation.signature === signature
         ? pendingMutation.mutationId
-        : `sbf_${session.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        : `sbf_${session.id}_${cryptoRandomHex(6)}`;
 
     if (!pendingMutation || pendingMutation.signature !== signature) {
       setPendingMutation({ signature, mutationId });
@@ -380,7 +381,7 @@ export function EndConfirmModal({
     const mutationId =
       pendingMutation && pendingMutation.signature === signature
         ? pendingMutation.mutationId
-        : `sbpend_${session.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        : `sbpend_${session.id}_${cryptoRandomHex(6)}`;
 
     if (!pendingMutation || pendingMutation.signature !== signature) {
       setPendingMutation({ signature, mutationId });

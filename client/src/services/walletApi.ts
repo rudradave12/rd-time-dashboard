@@ -1,3 +1,4 @@
+import { cryptoRandomPrefixedId } from '../utils/cryptoRandom.ts';
 import type {
   DeductWalletMemberInput,
   DigitalWalletHomeOverviewResponse,
@@ -67,10 +68,7 @@ export class WalletApiError extends Error {
 }
 
 function generateIdempotencyKey(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}_${crypto.randomUUID()}`;
-  }
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  return cryptoRandomPrefixedId(prefix);
 }
 
 function classifyWalletError(error: unknown, fallbackMessage: string): WalletApiError {
