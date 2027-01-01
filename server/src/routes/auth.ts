@@ -1,4 +1,5 @@
 import { Request, Response, Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import {
   assertLoginAttemptAllowed,
   clearLoginAttempts,
@@ -19,6 +20,15 @@ import {
 } from '../services/deviceSessionService.js';
 
 export const authRouter = Router();
+
+authRouter.use(
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+  }),
+);
 
 function sendDeviceSessionError(response: Response, err: unknown): void {
   if (err instanceof DeviceSessionBackendError) {

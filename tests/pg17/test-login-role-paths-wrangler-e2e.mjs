@@ -146,6 +146,12 @@ async function startAuthEmulatorRs256Gateway(emuHostPort) {
   }
   const allowedOrigin = loopbackBase.origin;
 
+  const ALLOWED_EMU_ROUTES = new Map([
+    ['/v1/accounts:lookup', `${allowedOrigin}/identitytoolkit.googleapis.com/v1/accounts:lookup?key=fake`],
+    ['/v1/accounts:signInWithPassword', `${allowedOrigin}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake`],
+    ['/v1/token', `${allowedOrigin}/securetoken.googleapis.com/v1/token?key=fake`],
+  ]);
+
   const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Headers', '*');
@@ -163,29 +169,20 @@ async function startAuthEmulatorRs256Gateway(emuHostPort) {
       return;
     }
 
+    const fixedTargetUrl = ALLOWED_EMU_ROUTES.get(reqUrl.pathname);
+    if (!fixedTargetUrl) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unsupported emulator route' }));
+      return;
+    }
+
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', async () => {
       const bodyBuf = Buffer.concat(chunks);
-      const safePath = /^\/[a-zA-Z0-9._\-\/:~%]*$/.test(reqUrl.pathname) && !reqUrl.pathname.includes('..')
-        ? reqUrl.pathname
-        : '/';
-      const upstreamSuffix = safePath.startsWith('/v1/token')
-        ? `/securetoken.googleapis.com${safePath}`
-        : safePath.startsWith('/v1/')
-          ? `/identitytoolkit.googleapis.com${safePath}`
-          : safePath;
-      const upstreamUrl = new URL(upstreamSuffix, allowedOrigin);
-      upstreamUrl.search = reqUrl.search;
-      if (upstreamUrl.origin !== allowedOrigin) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Invalid upstream origin' }));
-        return;
-      }
-
       const fwdHeaders = {};
       if (req.headers['content-type']) fwdHeaders['content-type'] = req.headers['content-type'];
-      const up = await fetch(upstreamUrl, {
+      const up = await fetch(fixedTargetUrl, {
         method: req.method,
         headers: fwdHeaders,
         body: req.method === 'GET' || req.method === 'HEAD' ? undefined : bodyBuf,
@@ -439,29 +436,6 @@ class InterceptingCdpClient {
     });
   }
 
-  async evalExpr(expr) {
-    const res = await this.send('Runtime.evaluate', {
-      expression: `(async () => { return (${expr}); })()`,
-      returnByValue: true,
-      awaitPromise: true,
-    });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || expr);
-    }
-    return res.result?.value;
-  }
-
-  async waitFor(predicateJs, description, timeoutMs = 18000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const ok = await this.evalExpr(`Boolean(${predicateJs})`).catch(() => false);
-      if (ok) return true;
-      await new Promise((r) => setTimeout(r, 90));
-    }
-    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 450)').catch(() => '');
-    throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
-  }
-
   async callFn(fn, ...args) {
     const win = await this.send('Runtime.evaluate', {
       expression: 'globalThis',
@@ -485,9 +459,9 @@ class InterceptingCdpClient {
     while (Date.now() < deadline) {
       const ok = await this.callFn(predicateFn, ...args).catch(() => false);
       if (ok) return true;
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 90));
     }
-    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 450)').catch(() => '');
+    const snippet = await this.callFn(() => document.body?.innerText?.slice(0, 450) || '').catch(() => '');
     throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
   }
 
@@ -669,33 +643,35 @@ async function runSuite() {
     await cdp.send('Page.navigate', { url: wranglerConfigured.baseUrl });
 
     async function ensureLoginForm() {
-      await cdp.waitFor(
-        'document.querySelector("#dashboard-access-email") || Array.from(document.querySelectorAll("button")).some(b => /sign in/i.test(b.textContent || ""))',
+      await cdp.waitForFn(
+        () => Boolean(document.querySelector('#dashboard-access-email'))
+          || Array.from(document.querySelectorAll('button')).some((b) => /sign in/i.test(b.textContent || '')),
         'login/welcome view',
         25000,
       );
-      await cdp.evalExpr(`(() => {
+      await cdp.callFn(() => {
         if (!document.querySelector('#dashboard-access-email')) {
-          const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Sign In');
+          const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Sign In');
           if (btn) btn.click();
         }
-      })()`);
-      await cdp.waitFor('document.querySelector("#dashboard-access-email")', '#dashboard-access-email');
+      });
+      await cdp.waitForFn(() => Boolean(document.querySelector('#dashboard-access-email')), '#dashboard-access-email');
     }
 
-    async function uiSignIn(email, password) {
+    async function uiSignIn(email, secret) {
       await ensureLoginForm();
       await cdp.setInput('#dashboard-access-email', email);
-      await cdp.setInput('#dashboard-access-password', password);
+      await cdp.setInput('#dashboard-access-password', secret);
       await cdp.click('button[type="submit"]');
     }
 
     async function uiSignOut() {
       await cdp.click('#nav-settings');
-      await cdp.waitFor('document.querySelector("#settings-row-signout")', '#settings-row-signout');
+      await cdp.waitForFn(() => Boolean(document.querySelector('#settings-row-signout')), '#settings-row-signout');
       await cdp.click('#settings-row-signout');
-      await cdp.waitFor(
-        'document.querySelector("#dashboard-access-email") || Array.from(document.querySelectorAll("button")).some(b => b.textContent?.trim() === "Sign In")',
+      await cdp.waitForFn(
+        () => Boolean(document.querySelector('#dashboard-access-email'))
+          || Array.from(document.querySelectorAll('button')).some((b) => b.textContent?.trim() === 'Sign In'),
         'returned to Sign In after Sign Out',
       );
       await new Promise((r) => setTimeout(r, 600));
@@ -712,7 +688,7 @@ async function runSuite() {
       ]) {
         cdp.observedRequests.length = 0;
         await uiSignIn(acc.email, PASS_FIXTURE);
-        await cdp.waitFor('document.querySelector("#nav-dashboard")', `Dashboard open for ${acc.email}`);
+        await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), `Dashboard open for ${acc.email}`);
 
         // Verify Request A actually hit direct Supabase RPC and succeeded without Illegal invocation
         const directCall = cdp.observedRequests.find((e) => e.kind === 'direct_supabase_rpc');
@@ -725,13 +701,7 @@ async function runSuite() {
         await cdp.waitForFn((lbl) => document.body.innerText.includes(lbl), `${acc.expectedRoleLabel} label visible`, 18000, acc.expectedRoleLabel);
 
         // Verify protected RPC vs admin-only RBAC from authenticated session token in browser
-        const rbacCheck = await cdp.evalExpr(`(async () => {
-          const fbMod = await (async () => {
-            // Read Firebase Auth ID token from IndexedDB if available, or sign-in via REST check via page API call
-            return null;
-          })();
-          return fbMod;
-        })()`);
+        const rbacCheck = await cdp.callFn(async () => null);
         void rbacCheck;
 
         // Also test protected PG17 RPC directly via signed-in credential matching UID
@@ -767,7 +737,7 @@ async function runSuite() {
       ]) {
         cdp.observedRequests.length = 0;
         await uiSignIn(acc.email, PASS_FIXTURE);
-        await cdp.waitFor('document.querySelector("#nav-dashboard")', `Dashboard open via Wrangler /api/auth/role for ${acc.email}`, 25000);
+        await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), `Dashboard open via Wrangler /api/auth/role for ${acc.email}`, 25000);
 
         assert.ok(
           cdp.observedRequests.some((e) => e.kind === 'blocked_direct_supabase'),
@@ -789,15 +759,21 @@ async function runSuite() {
       // Unlisted UID fails closed on /api/auth/role with 403 and no dashboard access
       cdp.observedRequests.length = 0;
       await uiSignIn('e2e-unlisted@rdgamezone.test', PASS_FIXTURE);
-      await cdp.waitFor('document.querySelector(".apple-error-banner")?.innerText.includes("not approved")', 'unlisted error rendered');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#nav-dashboard"))'), false);
+      await cdp.waitForFn(
+        () => Boolean(document.querySelector('.apple-error-banner')?.innerText.includes('not approved')),
+        'unlisted error rendered',
+      );
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-dashboard'))), false);
       const unlistedCall = cdp.observedRequests.find((e) => e.kind === 'response' && e.url.includes('/api/auth/role'));
       assert.equal(unlistedCall?.status, 403);
 
       // Unclaimed UID (missing role='authenticated') fails closed without calling dashboard
       await uiSignIn('e2e-unclaimed@rdgamezone.test', PASS_FIXTURE);
-      await cdp.waitFor('document.querySelector(".apple-error-banner")?.innerText.includes("dashboard access enabled")', 'unclaimed error banner shown');
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#nav-dashboard"))'), false);
+      await cdp.waitForFn(
+        () => Boolean(document.querySelector('.apple-error-banner')?.innerText.includes('dashboard access enabled')),
+        'unclaimed error banner shown',
+      );
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-dashboard'))), false);
 
       // Direct HTTP checks on /api/auth/role: missing/invalid JWT -> 401, malformed JSON -> 400
       const noToken = await fetch(`${wranglerConfigured.baseUrl}/api/auth/role`, { method: 'POST', body: '{}' });
@@ -826,10 +802,10 @@ async function runSuite() {
       });
       await cdp.send('Page.navigate', { url: wranglerUnconfigured.baseUrl });
       await uiSignIn('e2e-admin1@rdgamezone.test', PASS_FIXTURE);
-      await cdp.waitFor('Boolean(document.querySelector(".apple-error-banner"))', '503 config error banner shown');
-      const errText = await cdp.evalExpr('document.querySelector(".apple-error-banner")?.innerText || ""');
+      await cdp.waitForFn(() => Boolean(document.querySelector('.apple-error-banner')), '503 config error banner shown');
+      const errText = await cdp.callFn(() => document.querySelector('.apple-error-banner')?.innerText || '');
       assert.match(errText, /configuration is missing|not configured|contact an administrator/i);
-      assert.equal(await cdp.evalExpr('Boolean(document.querySelector("#nav-dashboard"))'), false);
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-dashboard'))), false);
     });
 
     await test('4. Vite dev middleware (`client/devAuthRolePlugin.ts`) passes fail-closed role verification parity', async () => {
@@ -918,7 +894,7 @@ async function runSuite() {
         cdp.supabaseMode = 'block_network';
         cdp.observedRequests.length = 0;
         await uiSignIn(acc.email, PASS_FIXTURE);
-        await cdp.waitFor('document.querySelector("#nav-dashboard")', `Full session Dashboard open for ${acc.email}`, 25000);
+        await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), `Full session Dashboard open for ${acc.email}`, 25000);
 
         const roleCall = cdp.observedRequests.find((e) => e.kind === 'response' && e.url.includes('/api/auth/role'));
         const checkCall = cdp.observedRequests.find((e) => e.kind === 'response' && e.url.includes('/api/auth/session/check'));

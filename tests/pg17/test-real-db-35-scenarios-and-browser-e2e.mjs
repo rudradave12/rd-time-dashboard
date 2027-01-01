@@ -117,31 +117,37 @@ class CdpClient {
     });
   }
 
-  async evalExpr(expr) {
-    const res = await this.send('Runtime.evaluate', {
-      expression: `(async () => { return (${expr}); })()`,
+  async callFn(fn, ...args) {
+    const win = await this.send('Runtime.evaluate', {
+      expression: 'globalThis',
+      returnByValue: false,
+    });
+    const res = await this.send('Runtime.callFunctionOn', {
+      objectId: win.result.objectId,
+      functionDeclaration: fn.toString(),
+      arguments: args.map((v) => ({ value: v })),
       returnByValue: true,
       awaitPromise: true,
     });
     if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || `Eval failed: ${expr}`);
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'CDP callFn error');
     }
     return res.result?.value;
   }
 
-  async waitFor(predicateJs, description, timeoutMs = 15000) {
-    const start = Date.now();
+  async waitForFn(predicateFn, description, timeoutMs = 15000, ...args) {
+    const deadline = Date.now() + timeoutMs;
     let lastErr = null;
-    while (Date.now() - start < timeoutMs) {
+    while (Date.now() < deadline) {
       try {
-        const ok = await this.evalExpr(`Boolean(${predicateJs})`);
+        const ok = await this.callFn(predicateFn, ...args);
         if (ok) return true;
       } catch (err) {
         lastErr = err;
       }
       await new Promise((r) => setTimeout(r, 90));
     }
-    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 500)').catch(() => '');
+    const snippet = await this.callFn(() => document.body?.innerText?.slice(0, 500) || '').catch(() => '');
     throw new Error(
       `Timed out waiting for ${description} (${timeoutMs}ms). Body: ${snippet}`
       + `${lastErr ? ` | Err: ${lastErr.message}` : ''}`
@@ -184,7 +190,7 @@ class CdpClient {
       if (ok) return true;
       await new Promise((r) => setTimeout(r, 80));
     }
-    const snippet = await this.evalExpr('document.body?.innerText?.slice(0, 500)').catch(() => '');
+    const snippet = await this.callFn(() => document.body?.innerText?.slice(0, 500)).catch(() => '');
     throw new Error(`Timed out waiting for ${description}. Body: ${snippet}`);
   }
 
@@ -219,7 +225,11 @@ class CdpClient {
 
   async reload(timeoutMs = 15000) {
     await this.send('Page.reload', { ignoreCache: true });
-    await this.waitFor('document.getElementById("root") && document.getElementById("root").innerHTML.length > 0', 'root after reload', timeoutMs);
+    await this.waitForFn(
+      () => Boolean(document.getElementById('root') && document.getElementById('root').innerHTML.length > 0),
+      'root after reload',
+      timeoutMs,
+    );
   }
 
   async close() {
@@ -491,33 +501,35 @@ async function runSuiteInsideEmulator() {
     await cdp1.setViewport(1440, 900, false);
 
     async function ensureLoginForm(cdp) {
-      await cdp.waitFor(
-        'document.querySelector("#dashboard-access-email") || Array.from(document.querySelectorAll("button")).some(b => /sign in/i.test(b.textContent || ""))',
+      await cdp.waitForFn(
+        () => Boolean(document.querySelector('#dashboard-access-email'))
+          || Array.from(document.querySelectorAll('button')).some((b) => /sign in/i.test(b.textContent || '')),
         'Sign In gate or Welcome carousel',
         30000,
       );
-      await cdp.evalExpr(`(() => {
+      await cdp.callFn(() => {
         if (!document.querySelector('#dashboard-access-email')) {
-          const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Sign In');
+          const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Sign In');
           if (btn) btn.click();
         }
-      })()`);
-      await cdp.waitFor('document.querySelector("#dashboard-access-email")', 'login email input');
+      });
+      await cdp.waitForFn(() => Boolean(document.querySelector('#dashboard-access-email')), 'login email input');
     }
 
-    async function signInViaUi(cdp, email, password) {
+    async function signInViaUi(cdp, email, secret) {
       await ensureLoginForm(cdp);
       await cdp.setInput('#dashboard-access-email', email);
-      await cdp.setInput('#dashboard-access-password', password);
+      await cdp.setInput('#dashboard-access-password', secret);
       await cdp.click('button[type="submit"]');
     }
 
     async function signOutViaUi(cdp) {
       await cdp.click('#nav-settings');
-      await cdp.waitFor('document.querySelector("#settings-row-signout")', 'Settings Sign Out button');
+      await cdp.waitForFn(() => Boolean(document.querySelector('#settings-row-signout')), 'Settings Sign Out button');
       await cdp.click('#settings-row-signout');
-      await cdp.waitFor(
-        'document.querySelector("#dashboard-access-email") || Array.from(document.querySelectorAll("button")).some(b => b.textContent?.trim() === "Sign In")',
+      await cdp.waitForFn(
+        () => Boolean(document.querySelector('#dashboard-access-email'))
+          || Array.from(document.querySelectorAll('button')).some((b) => b.textContent?.trim() === 'Sign In'),
         'returned to Login/Welcome after Sign Out',
       );
       await new Promise((r) => setTimeout(r, 1150));
@@ -527,7 +539,7 @@ async function runSuiteInsideEmulator() {
 
     await check('E01', 'Unauthenticated protected route (/pos/bills & /settings/digital-wallet) blocks dashboard and renders editable Sign In form', async () => {
       await ensureLoginForm(cdp1);
-      const state = await cdp1.evalExpr(`(() => {
+      const state = await cdp1.callFn(() => {
         const el = document.querySelector('#dashboard-access-email');
         return {
           val: el.value,
@@ -535,7 +547,7 @@ async function runSuiteInsideEmulator() {
           dis: el.disabled,
           hasSidebar: Boolean(document.querySelector('#nav-dashboard')),
         };
-      })()`);
+      });
       assert.equal(state.val, '');
       assert.equal(state.ro, false);
       assert.equal(state.dis, false);
@@ -547,28 +559,31 @@ async function runSuiteInsideEmulator() {
 
     await check('E02', 'Wrong password & disabled user surface accurate Firebase Auth messages cleanly', async () => {
       await signInViaUi(cdp1, 'emu-admin1@rdgamezone.test', 'WrongPass!999');
-      await cdp1.waitFor('document.body.innerText.includes("Incorrect email or password.")', 'wrong password error');
+      await cdp1.waitForFn(() => document.body.innerText.includes('Incorrect email or password.'), 'wrong password error');
 
       await signInViaUi(cdp1, 'emu-disabled@rdgamezone.test', PASS_FIXTURE);
-      await cdp1.waitFor('document.body.innerText.toLowerCase().includes("inactive")', 'disabled user error');
+      await cdp1.waitForFn(() => document.body.innerText.toLowerCase().includes('inactive'), 'disabled user error');
     });
 
     await check('E03', 'Unclaimed & unlisted Firebase accounts are rejected fail-closed and signed back out', async () => {
       await signInViaUi(cdp1, 'emu-unclaimed@rdgamezone.test', PASS_FIXTURE);
-      await cdp1.waitFor(
-        'document.body.innerText.toLowerCase().includes("dashboard access enabled") || document.body.innerText.toLowerCase().includes("authenticated") || document.body.innerText.toLowerCase().includes("not approved")',
+      await cdp1.waitForFn(
+        () => {
+          const low = document.body.innerText.toLowerCase();
+          return low.includes('dashboard access enabled') || low.includes('authenticated') || low.includes('not approved');
+        },
         'unclaimed rejection',
       );
 
       await signInViaUi(cdp1, 'emu-unlisted@rdgamezone.test', PASS_FIXTURE);
-      await cdp1.waitFor('document.body.innerText.includes("not approved")', 'unlisted allowlist rejection');
-      assert.equal(await cdp1.evalExpr('Boolean(document.querySelector("#nav-dashboard"))'), false);
+      await cdp1.waitForFn(() => document.body.innerText.includes('not approved'), 'unlisted allowlist rejection');
+      assert.equal(await cdp1.callFn(() => Boolean(document.querySelector('#nav-dashboard'))), false);
     });
 
     await check('E04', 'Transient direct Supabase role network error auto-retries without failing login', async () => {
       bridge.setTransientRoleFailCount(2);
       await signInViaUi(cdp1, 'emu-admin1@rdgamezone.test', PASS_FIXTURE);
-      await cdp1.waitFor('document.querySelector("#nav-dashboard")', 'Admin 1 signed in after transient retry');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Admin 1 signed in after transient retry');
       await signOutViaUi(cdp1);
     });
 
@@ -576,7 +591,7 @@ async function runSuiteInsideEmulator() {
       bridge.setDirectSupabaseOutage(true);
       try {
         await signInViaUi(cdp1, 'emu-admin1@rdgamezone.test', PASS_FIXTURE);
-        await cdp1.waitFor('document.querySelector("#nav-dashboard")', 'Admin 1 signed in via /api/auth/role fallback');
+        await cdp1.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Admin 1 signed in via /api/auth/role fallback');
         await signOutViaUi(cdp1);
       } finally {
         bridge.setDirectSupabaseOutage(false);
@@ -585,21 +600,21 @@ async function runSuiteInsideEmulator() {
 
     await check('E06', 'Admin 2 (6ZLSMy8YlkOLRXQUeXMKpS458Q13) & Staff 1 (WzebEkJzcSWHjTqi1nk48Q7uPN02) sign in with distinct verified roles and clean logout', async () => {
       await signInViaUi(cdp1, 'emu-admin2@rdgamezone.test', PASS_FIXTURE);
-      await cdp1.waitFor('document.querySelector("#nav-dashboard")', 'Admin 2 signed in');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Admin 2 signed in');
       await cdp1.click('#nav-settings');
-      await cdp1.waitFor('document.body.innerText.includes("Admin")', 'Admin 2 role label visible');
+      await cdp1.waitForFn(() => document.body.innerText.includes('Admin'), 'Admin 2 role label visible');
       await signOutViaUi(cdp1);
 
       await signInViaUi(cdp1, 'emu-staff1@rdgamezone.test', PASS_FIXTURE);
-      await cdp1.waitFor('document.querySelector("#nav-dashboard")', 'Staff 1 signed in');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Staff 1 signed in');
       await cdp1.click('#nav-settings');
-      await cdp1.waitFor('document.body.innerText.includes("Staff")', 'Staff 1 role label visible');
+      await cdp1.waitForFn(() => document.body.innerText.includes('Staff'), 'Staff 1 role label visible');
       await signOutViaUi(cdp1);
     });
 
     // Helper for real `@supabase/supabase-js` clients authenticated via real Firebase Auth Emulator + PG17 device session
     async function createRealSupabaseClientFor(email) {
-      const appName = `node-cli-${email}-${Math.random().toString(36).slice(2, 7)}`;
+      const appName = `node-cli-${email}-${crypto.randomUUID().slice(0, 8)}`;
       const fbApp = initClientApp(
         { apiKey: 'fake-emu-key', authDomain: `${PROJECT_ID}.firebaseapp.com`, projectId: PROJECT_ID },
         appName,
@@ -1304,25 +1319,25 @@ async function runSuiteInsideEmulator() {
     await nodeAdmin1.releaseSession();
     await new Promise((r) => setTimeout(r, 1100));
     await signInViaUi(cdp1, 'emu-admin1@rdgamezone.test', PASS_FIXTURE);
-    await cdp1.waitFor('document.querySelector("#nav-dashboard")', 'Admin 1 logged into real dashboard');
+    await cdp1.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Admin 1 logged into real dashboard');
 
     await check('S29 & S30 & S34 (POS)', 'POS Void & Reverse in UI credits Wallet +₹250 in PG17, preserves void snapshot, and idempotent/dup retry creates zero duplicate reversal', async () => {
       await cdp1.click('#nav-pos-bills');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"pos-home-view\\"]")', 'POS Home loaded from PG17');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="pos-home-view"]')), 'POS Home loaded from PG17');
       // Navigate to POS All Bills
       await cdp1.navigateSpa(`/pos/bills/${splitBill.billId}`);
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"pos-bill-detail-page\\"]")', 'POS Bill Detail loaded from PG17');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="pos-bill-detail-page"]')), 'POS Bill Detail loaded from PG17');
 
       // Click Void/Delete button
-      await cdp1.evalExpr(`(() => {
-        const btn = Array.from(document.querySelectorAll('button')).find(b => /delete permanently|void & reverse|void bill/i.test(b.textContent || ''));
+      await cdp1.callFn(() => {
+        const btn = Array.from(document.querySelectorAll('button')).find((b) => /delete permanently|void & reverse|void bill/i.test(b.textContent || ''));
         if (!btn) throw new Error('Void/Delete CTA not found on POS Bill Detail');
         btn.click();
-      })()`);
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"pos-bill-delete-modal\\"]")', 'POS void modal');
+      });
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="pos-bill-delete-modal"]')), 'POS void modal');
       await cdp1.click('[data-testid="pos-delete-confirm-checkbox"]');
       await cdp1.click('[data-testid="pos-delete-confirm-btn"]');
-      await cdp1.waitFor('!document.querySelector("[data-testid=\\"pos-bill-delete-modal\\"]")', 'POS void completed');
+      await cdp1.waitForFn(() => !document.querySelector('[data-testid="pos-bill-delete-modal"]'), 'POS void completed');
 
       // Wallet balance in PG17 MUST now be 2200 + 250 = 2450!
       const postVoidBal = Number(pgHarness.execSql(db, `SELECT balance_inr FROM public.member_wallets WHERE member_uuid = '${m7701Uuid}'::uuid;`));
@@ -1359,11 +1374,11 @@ async function runSuiteInsideEmulator() {
 
     await check('S31 & S34 (Session Bill)', 'Admin voids finalized Session Bill SB-* via History UI against PG17', async () => {
       await cdp1.navigateSpa('/history/sessions/ses-m35-s18');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"hist-void-session-bill-btn\\"]")', 'History Void Session Bill CTA');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="hist-void-session-bill-btn"]')), 'History Void Session Bill CTA');
       await cdp1.click('[data-testid="hist-void-session-bill-btn"]');
       await cdp1.setInput('[data-testid="hist-void-session-bill-reason"]', 'Wrong table settled at counter');
       await cdp1.click('[data-testid="hist-void-session-bill-confirm"]');
-      await cdp1.waitFor('document.body.innerText.includes("Voided")', 'Session Bill Voided reflected in UI');
+      await cdp1.waitForFn(() => document.body.innerText.includes('Voided'), 'Session Bill Voided reflected in UI');
 
       const voidState = pgHarness.execSql(db, `SELECT is_voided FROM public.session_bills WHERE id = '${finalizedSbId}'::uuid;`);
       assert.equal(voidState, 't');
@@ -1374,11 +1389,11 @@ async function runSuiteInsideEmulator() {
 
     await check('S32', 'Admin deletes active unbilled session #710 via Session Detail UI and removes from PG17 active views', async () => {
       await cdp1.navigateSpa('/sessions/ses-m35-unbilled');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"session-detail-delete-unbilled-btn\\"]")', 'Delete Unbilled Session CTA');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="session-detail-delete-unbilled-btn"]')), 'Delete Unbilled Session CTA');
       await cdp1.click('[data-testid="session-detail-delete-unbilled-btn"]');
       await cdp1.setInput('[data-testid="session-detail-delete-reason"]', 'Mistaken test setup start');
       await cdp1.click('[data-testid="session-detail-delete-confirm"]');
-      await cdp1.waitFor('!window.location.pathname.includes("ses-m35-unbilled")', 'navigated back after unbilled session delete');
+      await cdp1.waitForFn(() => !window.location.pathname.includes('ses-m35-unbilled'), 'navigated back after unbilled session delete');
 
       assert.equal(pgHarness.execSql(db, `SELECT count(*) FROM public.sessions WHERE id = 'ses-m35-unbilled';`), '0');
       assert.equal(pgHarness.execSql(db, `SELECT count(*) FROM public.session_deletion_audit WHERE session_id = 'ses-m35-unbilled';`), '1');
@@ -1386,16 +1401,19 @@ async function runSuiteInsideEmulator() {
 
     await check('S33', 'Page reload AND second independent Chromium tab show identical PG17-backed reconciled Member Details + mobile responsive', async () => {
       await cdp1.navigateSpa('/settings/digital-wallet');
-      await cdp1.waitFor('document.body.innerText.includes("Arjun Mehta")', 'Digital Members home loaded from PG17');
-      await cdp1.evalExpr(`(() => {
+      await cdp1.waitForFn(() => document.body.innerText.includes('Arjun Mehta'), 'Digital Members home loaded from PG17');
+      await cdp1.callFn(() => {
         const btns = Array.from(document.querySelectorAll('button'));
-        const row = btns.find(b => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
+        const row = btns.find((b) => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
         if (!row) throw new Error('RD-770001 member card missing');
         row.click();
-      })()`);
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-profile-balance\\"]")?.textContent?.includes("2,450")', 'Member Profile ₹2,450 loaded from PG17');
+      });
+      await cdp1.waitForFn(
+        () => Boolean(document.querySelector('[data-testid="dw-profile-balance"]')?.textContent?.includes('2,450')),
+        'Member Profile ₹2,450 loaded from PG17',
+      );
       await cdp1.click('[data-testid="dw-profile-view-bills-btn"]');
-      await cdp1.waitFor('document.querySelector("[data-testid=\\"dw-member-bills-view\\"]")', 'Member Activity & Bills Ledger loaded');
+      await cdp1.waitForFn(() => Boolean(document.querySelector('[data-testid="dw-member-bills-view"]')), 'Member Activity & Bills Ledger loaded');
       await cdp1.click('[data-testid="dw-ledger-tab-bookings_void"]');
       await cdp1.waitForFn(
         (posNum, sbNum) => {
@@ -1410,12 +1428,12 @@ async function runSuiteInsideEmulator() {
 
       // Hard reload Tab 1 directly on /settings/digital-wallet
       await cdp1.reload();
-      await cdp1.waitFor('document.body.innerText.includes("Arjun Mehta")', 'Tab 1 reloaded cleanly');
+      await cdp1.waitForFn(() => document.body.innerText.includes('Arjun Mehta'), 'Tab 1 reloaded cleanly');
 
       // Mobile viewport check
       await cdp1.setViewport(390, 844, true);
       await new Promise((r) => setTimeout(r, 150));
-      const mobOverflow = await cdp1.evalExpr('document.documentElement.scrollWidth - window.innerWidth');
+      const mobOverflow = await cdp1.callFn(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(mobOverflow <= 1, `Expected <=1px overflow on 390px mobile, got ${mobOverflow}px`);
 
       // Open Tab 2 cleanly against SAME PG17 backend & shared browser session
@@ -1425,14 +1443,17 @@ async function runSuiteInsideEmulator() {
       await cdp2.connect();
       cdpClients.push(cdp2);
       await cdp2.setViewport(1440, 900, false);
-      await cdp2.waitFor('document.body.innerText.includes("Arjun Mehta")', 'Tab 2 loaded RD-770001 from PG17');
-      await cdp2.evalExpr(`(() => {
+      await cdp2.waitForFn(() => document.body.innerText.includes('Arjun Mehta'), 'Tab 2 loaded RD-770001 from PG17');
+      await cdp2.callFn(() => {
         const btns = Array.from(document.querySelectorAll('button'));
-        const row = btns.find(b => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
+        const row = btns.find((b) => b.innerText.includes('Arjun Mehta') && b.innerText.includes('RD-770001'));
         row.click();
-      })()`);
-      await cdp2.waitFor('document.querySelector("[data-testid=\\"dw-profile-balance\\"]")?.textContent?.includes("2,450")', 'Tab 2 verified ₹2,450');
-      const tab2Text = await cdp2.evalExpr('document.querySelector("[data-testid=\\"dw-member-profile-view\\"]").innerText');
+      });
+      await cdp2.waitForFn(
+        () => Boolean(document.querySelector('[data-testid="dw-profile-balance"]')?.textContent?.includes('2,450')),
+        'Tab 2 verified ₹2,450',
+      );
+      const tab2Text = await cdp2.callFn(() => document.querySelector('[data-testid="dw-member-profile-view"]').innerText);
       assert.ok(!tab2Text.includes('#710'), 'Tab 2 must not render deleted unbilled session #710');
       assert.equal(cdp1.pageErrors.length, 0, `Tab 1 page errors: ${cdp1.pageErrors.join('; ')}`);
       assert.equal(cdp2.pageErrors.length, 0, `Tab 2 page errors: ${cdp2.pageErrors.join('; ')}`);
@@ -1670,7 +1691,7 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error('[REAL PG17 SUITE FATAL]', err instanceof Error ? err.message : String(err));
+main().catch(() => {
+  console.error('[REAL PG17 SUITE FATAL] Suite runner aborted with an error.');
   process.exit(1);
 });

@@ -110,7 +110,7 @@ export function createApp(): Express {
   // Serve static client bundle if available (allows tablet/phone direct access on port 3001)
   const clientDistPath = path.resolve(__dirname, '../../client/dist');
   if (fs.existsSync(clientDistPath)) {
-    app.use(express.static(clientDistPath));
+    app.use(staticRateLimiter, express.static(clientDistPath));
 
     app.get('*', staticRateLimiter, (req, res, next) => {
       if (req.path.startsWith('/api')) {
