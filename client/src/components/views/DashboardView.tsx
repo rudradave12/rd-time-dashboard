@@ -21,6 +21,7 @@ import { useBookings } from '../../hooks/useBookings.ts';
 import { useStaffProfile, type PreviewUserSeed } from '../../hooks/useStaffProfile.ts';
 import { fetchConflictsApi } from '../../services/api.ts';
 import { fetchPosFinancials } from '../../services/posApi.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { getSocket } from '../../services/socket.ts';
 import type { SystemStatusState } from '../../hooks/useSystemStatus.ts';
 import type { FullAppRoute } from '../../utils/navigationModel.ts';
@@ -52,6 +53,8 @@ interface DashboardViewProps {
 
 export function DashboardView({ onNavigate, previewData, previewUser }: DashboardViewProps) {
   const isPreview = Boolean(previewData);
+  const { isAdmin } = useVerifiedAccountRole();
+  const canViewFinancials = isPreview || isAdmin;
   const { profile } = useStaffProfile(previewUser);
   const liveSummary = useDashboardSummary({ disabled: isPreview });
   const liveSessions = useLiveSessions({ enableClockTick: !isPreview, disabled: isPreview });
@@ -81,6 +84,10 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
     };
 
     const loadFinancials = async () => {
+      if (!canViewFinancials) {
+        if (active) setTodayFinancials(null);
+        return;
+      }
       try {
         const report = await fetchPosFinancials({ dateRange: 'today' });
         if (active) setTodayFinancials(report);
@@ -90,7 +97,11 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
     };
 
     void loadConflicts();
-    void loadFinancials();
+    if (canViewFinancials) {
+      void loadFinancials();
+    } else {
+      setTodayFinancials(null);
+    }
 
     const socket = getSocket();
     const handleConflictsSync = (list: unknown) => {
@@ -104,16 +115,20 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
     socket.on(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
     socket.on(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
     socket.on(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
-    socket.on(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
+    if (canViewFinancials) {
+      socket.on(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
+    }
 
     return () => {
       active = false;
       socket.off(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
       socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
       socket.off(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
-      socket.off(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
+      if (canViewFinancials) {
+        socket.off(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
+      }
     };
-  }, [isPreview]);
+  }, [isPreview, canViewFinancials]);
 
   const shopClosed = isShopClosed(now) && !isPreview;
   const greetingPrefix = useMemo(() => getTimeOfDayGreeting(now), [now]);
@@ -286,8 +301,8 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
             onNewBooking={() => onNavigate('new-booking')}
           />
 
-          {/* Compact Subtle Revenue Link (detailed analytics stays in Business Analytics & POS) */}
-          {todayFinancials && todayFinancials.billCount > 0 && (
+          {/* Compact Subtle Revenue Link (Admin only — detailed analytics stays in Business Analytics & POS) */}
+          {canViewFinancials && todayFinancials && todayFinancials.billCount > 0 && (
             <button
               type="button"
               className="rd-hd-revenue-strip"

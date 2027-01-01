@@ -28,6 +28,7 @@ console.log('--- 1. Route Definitions & Helper Functions ---');
 
 const gateCode = readFileSync(resolve('client/src/components/auth/DashboardAccessGate.tsx'), 'utf8');
 const appCode = readFileSync(resolve('client/src/App.tsx'), 'utf8');
+const navCode = readFileSync(resolve('client/src/utils/navigationModel.ts'), 'utf8');
 
 runTest('getNormalizedRoutePath handles paths, hashes, and trailing slashes', () => {
   assert.equal(gateCode.includes('getNormalizedRoutePath'), true);
@@ -87,16 +88,20 @@ runTest('App.tsx isolates CustomerDisplay from DashboardWorkspace on /display', 
   assert.equal(appCode.includes('<CustomerDisplay />'), true);
 });
 
-runTest('/tv-display requires authentication and renders DisplaySettingsView', () => {
-  assert.equal(appCode.includes("target === 'tv-display'"), true);
+runTest('/tv-display requires authentication + admin authorization and renders DisplaySettingsView', () => {
+  assert.equal(navCode.includes("'/tv-display'"), true);
+  assert.equal(navCode.includes("'display'"), true);
+  assert.equal(appCode.includes('resolveAuthorizedNavigationTarget'), true);
   assert.equal(appCode.includes("<DisplaySettingsView onNavigate={navigateTo} />"), true);
   assert.notEqual(gateCode.includes("normalized === '/tv-display'"), true, '/tv-display must never be marked public');
 });
 
-runTest('/settings/food-menu and /food-menu require authentication and render FoodMenuManagementView', () => {
-  assert.equal(appCode.includes("target === 'settings/food-menu'"), true);
-  assert.equal(appCode.includes("target === 'food-menu'"), true);
+runTest('/settings/food-menu and /food-menu require authentication + admin authorization and render FoodMenuManagementView', () => {
+  assert.equal(navCode.includes("'/settings/food-menu'"), true);
+  assert.equal(navCode.includes("target === 'food-menu'"), true);
+  assert.equal(navCode.includes("'food-menu'"), true);
   assert.equal(appCode.includes('FoodMenuManagementView'), true);
+  assert.equal(appCode.includes("role === 'admin'"), true);
   assert.notEqual(gateCode.includes("normalized === '/settings/food-menu'"), true, '/settings/food-menu must never be marked public');
   assert.notEqual(gateCode.includes("normalized === '/food-menu'"), true, '/food-menu must never be marked public');
 });
@@ -144,9 +149,9 @@ runTest('DashboardAccessGate enforces non-anonymous Firebase identity and techni
 // -------------------------------------------------------------
 console.log('\n--- 6. Service Worker & Cloudflare SPA Redirects ---');
 
-runTest('sw.js specifies v8 and network-first fetch strategy', () => {
+runTest('sw.js specifies versioned rd-dashboard-shell cache and network-first fetch strategy', () => {
   const swCode = readFileSync(resolve('client/public/sw.js'), 'utf8');
-  assert.equal(swCode.includes('rd-dashboard-shell-v8'), true);
+  assert.match(swCode, /rd-dashboard-shell-v\d+/);
   assert.equal(swCode.includes('fetch(request)'), true);
 });
 

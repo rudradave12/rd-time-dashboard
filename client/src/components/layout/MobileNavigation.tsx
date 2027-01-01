@@ -8,16 +8,22 @@ import {
   Settings,
 } from 'lucide-react';
 import {
+  canRoleAccessRoute,
   FullAppRoute,
   getActiveMobileTab,
   getMobileFabConfig,
 } from '../../utils/navigationModel.ts';
+import {
+  useVerifiedAccountRole,
+  type VerifiedAccountRole,
+} from '../../services/staffRoleService.ts';
 
 interface MobileNavigationProps {
   currentView: FullAppRoute;
   onSelectView: (view: FullAppRoute) => void;
   activeSessionsCount: number;
   conflictsCount?: number;
+  previewRole?: VerifiedAccountRole;
 }
 
 const primaryTabs = [
@@ -33,14 +39,19 @@ export function MobileNavigation({
   onSelectView,
   activeSessionsCount,
   conflictsCount = 0,
+  previewRole,
 }: MobileNavigationProps) {
+  const { role } = useVerifiedAccountRole();
+  const effectiveRole: VerifiedAccountRole | null = previewRole ?? role;
   const activeTab = getActiveMobileTab(currentView);
   const fab = getMobileFabConfig(currentView);
+  const visibleTabs = primaryTabs.filter((tab) => canRoleAccessRoute(effectiveRole, tab.id));
+  const showFab = fab.visible && canRoleAccessRoute(effectiveRole, fab.target);
 
   return (
-    <div className={`mobile-nav-dock ${fab.visible ? 'has-fab' : 'no-fab'}`}>
+    <div className={`mobile-nav-dock ${showFab ? 'has-fab' : 'no-fab'}`}>
       <nav className="mobile-nav-pill" aria-label="Primary mobile navigation">
-        {primaryTabs.map((tab) => {
+        {visibleTabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           const badge =
@@ -74,7 +85,7 @@ export function MobileNavigation({
         })}
       </nav>
 
-      {fab.visible && (
+      {showFab && (
         <button
           id="mobile-nav-fab-action"
           type="button"

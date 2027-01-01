@@ -29,6 +29,7 @@ const MIGRATION_STACK = [
   '20261227150000_rd_member_activity_ledger_and_void_integrity.sql',
   '20270101120000_rd_security_gate_hardening.sql',
   '20270101140000_rd_production_security_remediation.sql',
+  '20270101160000_rd_rbac_display_and_role_enforcement.sql',
 ];
 
 function claimWithExtras(uid, { role = 'authenticated', iss = 'https://securetoken.google.com/rd-time-management-web', aud = 'rd-time-management-web', provider = 'password', sessionVer = null, authTime = null, extraClaims = {} } = {}) {
@@ -124,12 +125,18 @@ await runTestRunner('SECURITY GATE NEGATIVE REGRESSION SUITE (PG17)', async (tes
         `SELECT public.rd_delete_unbilled_session('missing-sess', 'Staff attempt', null, 'stf-sess-del');`,
         `SELECT public.rd_void_session_bill('00000000-0000-4000-8000-000000000001'::uuid, 'Staff attempt', 'NONE', 0, 0, 'stf-sb-void');`,
         `SELECT public.rd_resolve_member_link_conflict('POS_BILL', '${posBillId}', '${memberCode}', 'Staff attempt');`,
+        `SELECT public.rd_apply_mutation('save_display_profile', '{"id":"default","name":"Staff Tamper","selectedStationIds":[],"showUpcoming":false,"layoutMode":"board"}'::jsonb, 'stf-disp-1', now());`,
       ];
       for (const stmt of adminOnlyCalls) {
         const res = execSqlAllowError(db, `${jwtSql(STAFF_UID)} ${stmt}`);
         assert.equal(res.ok, false, `staff must be rejected on ${stmt}`);
         assert.equal(res.sqlstate, '42501', `expected 42501 for staff on ${stmt}, got ${res.sqlstate} (${res.stderr})`);
       }
+      const adminDisp = execSqlAllowError(
+        db,
+        `${jwtSql(ADMIN_UID)} SELECT public.rd_apply_mutation('save_display_profile', '{"id":"default","name":"Main Display","selectedStationIds":[],"showUpcoming":true,"layoutMode":"board"}'::jsonb, 'adm-disp-1', now());`,
+      );
+      assert.equal(adminDisp.ok, true, `admin save_display_profile must succeed: ${adminDisp.stderr}`);
       const canOvr = execSql(db, `${jwtSql(STAFF_UID)} SELECT public.rd_can_override_session_conflict();`);
       assert.equal(canOvr.split('\n').pop().trim(), 'f');
     });

@@ -844,3 +844,62 @@ Remaining external blockers required before marking `READY`:
 5. **Default Function Privilege Hardening:** Added `ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, anon, authenticated` globally and per schema (`public`, `rd_internal`), blocking un-granted execution on newly created functions unless explicitly allowed.
 6. **Verified Intentional Exceptions Retained:** `public.get_public_display()` remains `anon`-executable (no PII/phone/payment fields); remaining `authenticated` `SECURITY DEFINER` RPCs enforce verified Firebase allowlist, role separation, and active device-session watermarks over a read-restricted table model; `pg_net` remains in `public` because `extrelocatable = false`.
 
+---
+
+## L. Staff Role Access, RBAC UI/Route Gating & Backend Authorization Hardening (`20270101160000`)
+
+### 1. Role-Permission Matrix Enforced (`rd_internal.firebase_staff_allowlist`)
+- **Admin-Only Routes (Hidden in Sidebar / Mobile More / Settings + Blocked Synchronously in `App.tsx` for `staff` & unverified accounts):**
+  - `/analytics` (`analytics`)
+  - `/pos/financials`, `/pos/financials/food-revenue`, `/pos/financials/setup-revenue`, `/pos/financials/exports`
+  - `/settings/food-menu`, `/food-menu` (`food-menu`)
+  - `/settings/setups` (`settings-setups`)
+  - `/tv-display` (`display`)
+- **Staff-Permitted Routes:** Home Dashboard `/` (without admin analytics financial summary strip), Active Sessions, Next Available, Live Availability, Advance Bookings, Operations Board, Conflicts, POS Counter (Add Sale, All Bills, Bill Detail — Financials hidden & unfetched), History & Food Order History, Digital Wallet, Profile, Preferences, Notifications, Security (own session sign-out), Payment Methods (without Analytics CTA), Printer & Hardware Pairing, Devices & Sync, Help, About.
+- **Public Route:** `/display` remains unauthenticated & read-only via `public.get_public_display()` with zero PII.
+- **Redirect & Notification Contract:** Any direct URL, page refresh, internal callback, `popstate`/`hashchange`, or browser history traversal to an admin route while signed in as `staff` resolves synchronously before admin view mount to `/` and displays `"You don't have permission to access this page."`.
+
+### 2. Frontend, Client Store & Database Hardening Applied
+- **Navigation & Route Enforcement:** Added `ADMIN_ONLY_ROUTES`, `isAdminOnlyRoute`, `canRoleAccessRoute`, `getPermittedLandingRoute`, `resolveAuthorizedNavigationTarget`, and `UNAUTHORIZED_ROUTE_MESSAGE` in `client/src/utils/navigationModel.ts`; enforced synchronously across initial load, `popstate`/`hashchange`, `navigateTo`, and render guards in `client/src/App.tsx`; role-filtered navigation/actions across `Sidebar.tsx`, `MobileNavigation.tsx`, `MainLayout.tsx`, `SettingsView.tsx`, `DashboardView.tsx`, `PosBillsView.tsx`, `SettingsSubPages.tsx` (`PaymentMethodsView`), `AnalyticsView.tsx`, and `DisplayConfigModal.tsx`.
+- **Rate Store Rollback Fix (`client/src/services/gamingRatesStore.ts`):** Captured previous local rule state prior to optimistic updates across all 7 pricing mutation helpers and restored previous rules whenever cloud RPC sync rejects with non-transient authorization/validation errors (`42501`).
+- **Forward-Only Migration #5 (`20270101160000_rd_rbac_display_and_role_enforcement.sql`):**
+  - Enforced `rd_internal.require_rd_admin()` inside `public.rd_apply_mutation_core` prior to executing `save_display_profile` (rejects `staff` and unauthorized callers with SQLSTATE `42501` while allowing `admin` / `service_role`).
+  - Preserved `SET search_path TO ''` and `service_role`-only execution on `public.rd_apply_mutation_core`.
+  - Tightened `public.rd_require_food_menu_firebase_account()` to delegate to `rd_internal.require_rd_admin()` under `SECURITY DEFINER SET search_path TO ''` and `service_role`-only execution.
+- **Cross-Platform Test Runner & Manual Wrangler Policy Checks:** Added `scripts/run-test-suite.mjs` (`package.json` `"test"`) and updated `scripts/test-ci-workflow-and-functions-bundle.mjs` + `scripts/test-routing-and-auth-architecture.mjs` to enforce the manual Wrangler deployment policy (`.github/workflows` free of CI/CD auto-deploy YAML) and updated routing/cache structure.
+
+### 3. Complete 5-Migration Pending Cutover Stack (Unapplied to Live Prod `dlswlqfmxmcbqtdzsfjf`)
+Live Supabase `dlswlqfmxmcbqtdzsfjf` remains untouched at **81** applied migrations (`20261226172557`). Note `npx supabase backups list --project-ref dlswlqfmxmcbqtdzsfjf` reports `walg_enabled: true`, `pitr_enabled: false`, `backups: []` — take a verified manual backup before applying the stack below in exact timestamp order:
+
+| Order | Migration File | SHA-256 |
+|---|---|---|
+| 1 | `20261227120000_rd_device_session_postgrest_enforcement.sql` | `f8e1dedb383a8010b6bacba3efca2d4c688387e0978a202b074d21b9adf755ad` |
+| 2 | `20261227150000_rd_member_activity_ledger_and_void_integrity.sql` | `3848c5811a9151d7522e295d7b6f9823279cf7cbacb28750c17ccca23e868a07` |
+| 3 | `20270101120000_rd_security_gate_hardening.sql` | `89e05948b35f19724b2948f4587dffdca4304e7a11104d5d2120fefded0e9ffd` |
+| 4 | `20270101140000_rd_production_security_remediation.sql` | `3726fdc1c12efb329fa4b5e49d58dc255f4cb999dd9238cc09a8fc1c581c66d4` |
+| 5 | `20270101160000_rd_rbac_display_and_role_enforcement.sql` | `a900c6d59d9a19cd4d62da2a1c34a6f9374a0d483b06e65a2a1ff54ed78acef1` |
+
+### 4. Independent Verification Results (After Final Edits)
+- `npm run lint` & `npx tsc --noEmit -p functions/tsconfig.json` & `npx tsc --noEmit -p client/tsconfig.node.json` & `npm run build`: **PASS**.
+- `npm test` (all 16 scripts via `scripts/run-test-suite.mjs` including 299 TypeScript unit tests in `run-ts-unit-tests.mjs`, 30 server auth/session tests, and `security-audit-gate.mjs` over `client/dist`): **PASS**.
+- `node scripts/test-routing-and-auth-architecture.mjs`: **17/17 PASS**.
+- `node scripts/test-ci-workflow-and-functions-bundle.mjs`: **4/4 PASS** (verifies `.github/workflows/` is clean and `wrangler pages functions build` compiles all 7 `/api/*` routes).
+- `node scripts/test-cloudflare-pages-functions.mjs` (`wrangler pages dev`): **17/17 PASS**.
+- `npm run test:browser` (`scripts/test-mobile-responsive-hardening.mjs`): **222/222 PASS** (`0` console/page errors).
+- Isolated PostgreSQL 17.10 (`127.0.0.1:55439`) + Firebase Auth Emulator + `wrangler pages dev` + Headless Browser E2E:
+  - `scripts/test-postgres17-validation.mjs`: **PASS**.
+  - `scripts/test-postgres17-full-replay.mjs` (prod baseline + 5 pending migrations `13/13`): **PASS**.
+  - `tests/pg17/test-security-gate-negative.mjs`: **6/6 PASS**.
+  - `tests/pg17/test-security-remediation-complete.mjs`: **6/6 PASS**.
+  - `tests/pg17/test-member-activity-accounting-integrity.mjs`: **5/5 PASS**.
+  - `tests/pg17/test-phase2-3-rbac-pricing.mjs`: **5/5 PASS**.
+  - `tests/pg17/test-phase-e-manual-debit.mjs`: **4/4 PASS**.
+  - `tests/pg17/test-phase5to7-linking-history-audit.mjs`: **6/6 PASS**.
+  - `tests/pg17/test-postgrest-session-and-display-privacy.mjs`: **4/4 PASS**.
+  - `tests/pg17/test-real-db-35-scenarios-and-browser-e2e.mjs`: **35/35 PASS**.
+  - `tests/pg17/test-login-role-paths-wrangler-e2e.mjs`: **5/5 PASS**.
+  - `tests/pg17/test-staff-admin-rbac-e2e.mjs`: **6/6 PASS** (verifies Admin full UI, Staff hidden UI + zero admin flash + exact toast on direct URL/reload/popstate/back, 403/42501 admin RPC enforcement, Staff operational persistence visible to Admin, and fail-closed negative auth + PII-free `/display`).
+- Pre-existing untouched drift noted separately outside `npm test`: `scripts/test-pos-ui-integration.mjs` (`0/9` against older UI labels/styles after `stub-client-auth` export fix) and `scripts/test-mobile-portrait-single-column.mjs` (asserts old chunk name `PosBillsView-*.css`).
+
+
+

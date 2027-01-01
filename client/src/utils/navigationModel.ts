@@ -1,3 +1,5 @@
+import type { VerifiedAccountRole } from '../services/staffRoleModel.ts';
+
 export type PrimaryNavRoute =
   | 'dashboard'
   | 'sessions'
@@ -470,4 +472,64 @@ export function buildPathForRoute(view: FullAppRoute, entityId?: string): string
     default:
       return `/${view}`;
   }
+}
+
+export const UNAUTHORIZED_ROUTE_MESSAGE = "You don't have permission to access this page.";
+
+export const ADMIN_ONLY_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
+  'analytics',
+  'pos-financials',
+  'pos-financials-food',
+  'pos-financials-setup',
+  'pos-financials-exports',
+  'food-menu',
+  'settings-setups',
+  'display',
+]);
+
+export function isAdminOnlyRoute(view: FullAppRoute): boolean {
+  return ADMIN_ONLY_ROUTES.has(view);
+}
+
+/**
+ * Authoritative frontend route gate matching database RBAC rules.
+ * Fails closed when role is unknown/null and blocks all admin management,
+ * analytics, financial reporting, menu, rate setup, and TV display settings
+ * routes for non-admin staff accounts.
+ */
+export function canRoleAccessRoute(
+  role: VerifiedAccountRole | null | undefined,
+  view: FullAppRoute,
+): boolean {
+  if (role !== 'admin' && role !== 'staff') return false;
+  if (role === 'admin') return true;
+  return !ADMIN_ONLY_ROUTES.has(view);
+}
+
+export function getPermittedLandingRoute(
+  _role: VerifiedAccountRole | null | undefined,
+): FullAppRoute {
+  return 'dashboard';
+}
+
+export function resolveAuthorizedNavigationTarget(
+  role: VerifiedAccountRole | null | undefined,
+  requestedView: FullAppRoute,
+): {
+  readonly allowed: boolean;
+  readonly targetView: FullAppRoute;
+  readonly deniedView: FullAppRoute | null;
+} {
+  if (canRoleAccessRoute(role, requestedView)) {
+    return {
+      allowed: true,
+      targetView: requestedView,
+      deniedView: null,
+    };
+  }
+  return {
+    allowed: false,
+    targetView: getPermittedLandingRoute(role),
+    deniedView: requestedView,
+  };
 }

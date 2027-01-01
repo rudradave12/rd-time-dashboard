@@ -188,7 +188,7 @@ export function PosBillsView({
   } = usePosBills({
     initialFilter: { dateRange: 'today', page: 1, limit: 50 },
     financialFilter,
-    loadFinancialsOnMount: true,
+    loadFinancialsOnMount: isAdmin,
     onFoodCatalogChanged: () => {
       void loadPricing(true);
     },
@@ -213,9 +213,9 @@ export function PosBillsView({
   const refreshAllPosViews = useCallback(async () => {
     await Promise.all([
       refresh(true),
-      refreshFinancials(true),
+      isAdmin ? refreshFinancials(true) : Promise.resolve(),
     ]);
-  }, [refresh, refreshFinancials]);
+  }, [refresh, refreshFinancials, isAdmin]);
 
   const handleBillCreated = async (bill: PosBill) => {
     const walletPart = (bill.walletAmountInr ?? 0) > 0 ? `Wallet ₹${bill.walletAmountInr} · ` : '';

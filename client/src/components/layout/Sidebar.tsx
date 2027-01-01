@@ -15,7 +15,15 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import { RdBrandIcon } from '../common/RdBrandIcon.tsx';
-import { FullAppRoute, PrimaryNavRoute } from '../../utils/navigationModel.ts';
+import {
+  canRoleAccessRoute,
+  FullAppRoute,
+  PrimaryNavRoute,
+} from '../../utils/navigationModel.ts';
+import {
+  useVerifiedAccountRole,
+  type VerifiedAccountRole,
+} from '../../services/staffRoleService.ts';
 
 export type NavItem = PrimaryNavRoute;
 
@@ -25,6 +33,7 @@ interface SidebarProps {
   activeSessionsCount: number;
   conflictsCount?: number;
   bookingsCount?: number;
+  previewRole?: VerifiedAccountRole;
 }
 
 interface SidebarSection {
@@ -61,7 +70,11 @@ export function Sidebar({
   activeSessionsCount,
   conflictsCount = 0,
   bookingsCount,
+  previewRole,
 }: SidebarProps) {
+  const { role } = useVerifiedAccountRole();
+  const effectiveRole: VerifiedAccountRole | null = previewRole ?? role;
+
   const sections: SidebarSection[] = [
     {
       title: 'Operations',
@@ -144,6 +157,13 @@ export function Sidebar({
     },
   ];
 
+  const visibleSections = sections
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => canRoleAccessRoute(effectiveRole, item.id)),
+    }))
+    .filter((section) => section.items.length > 0);
+
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
       <div className="sidebar-brand">
@@ -156,18 +176,20 @@ export function Sidebar({
         </div>
       </div>
 
-      <button
-        type="button"
-        id="sidebar-quick-new-session"
-        className="sidebar-quick-cta"
-        onClick={() => onSelectView('new-session')}
-      >
-        <Plus size={17} strokeWidth={2.5} />
-        <span>New Session</span>
-      </button>
+      {canRoleAccessRoute(effectiveRole, 'new-session') && (
+        <button
+          type="button"
+          id="sidebar-quick-new-session"
+          className="sidebar-quick-cta"
+          onClick={() => onSelectView('new-session')}
+        >
+          <Plus size={17} strokeWidth={2.5} />
+          <span>New Session</span>
+        </button>
+      )}
 
       <nav className="sidebar-nav" aria-label="Main sections">
-        {sections.map((section) => (
+        {visibleSections.map((section) => (
           <div key={section.title}>
             <div className="sidebar-nav-section-title">{section.title}</div>
             {section.items.map((item) => {

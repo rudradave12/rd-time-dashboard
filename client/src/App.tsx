@@ -1,6 +1,8 @@
 import { getSocket, resetSocket } from './services/socket.ts';
 import { SOCKET_EVENTS, type HistoryRecord } from '@rd-dashboard/shared';
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, useCallback, Suspense } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle } from 'lucide-react';
 import type { SessionFoodOrderRecord } from './utils/historyModel.ts';
 import { MainLayout } from './components/layout/MainLayout.tsx';
 import { DashboardView } from './components/views/DashboardView.tsx';
@@ -8,10 +10,15 @@ import { NewSessionView } from './components/views/NewSessionView.tsx';
 import { RouteErrorBoundary } from './components/common/RouteErrorBoundary.tsx';
 import { lazyWithRetry } from './utils/lazyWithRetry.ts';
 import {
+  canRoleAccessRoute,
   FullAppRoute,
+  getPermittedLandingRoute,
+  resolveAuthorizedNavigationTarget,
+  UNAUTHORIZED_ROUTE_MESSAGE,
   buildPathForRoute,
   parseRouteTarget,
 } from './utils/navigationModel.ts';
+import { useVerifiedAccountRole } from './services/staffRoleService.ts';
 import { useSystemStatus } from './hooks/useSystemStatus.ts';
 import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
 import { useLiveSessions } from './hooks/useLiveSessions.ts';
@@ -248,8 +255,14 @@ function updateBrowserUrl(view: FullAppRoute, entityId?: string) {
 }
 
 function DashboardWorkspace() {
+  const { role } = useVerifiedAccountRole();
   const [initialState] = useState(getInitialLocationState);
-  const [currentView, setCurrentView] = useState<FullAppRoute>(initialState.view);
+  const initialResolution = resolveAuthorizedNavigationTarget(role, initialState.view);
+  const [currentView, setCurrentView] = useState<FullAppRoute>(initialResolution.targetView);
+  const [permissionNotice, setPermissionNotice] = useState<{ id: number; text: string } | null>(() =>
+    initialResolution.allowed ? null : { id: 1, text: UNAUTHORIZED_ROUTE_MESSAGE },
+  );
+  const permissionToastTimerRef = useRef<number | null>(null);
   const [walletReturnRoute, setWalletReturnRoute] = useState<FullAppRoute>('settings');
   const [nextAvailableReturnRoute, setNextAvailableReturnRoute] = useState<FullAppRoute>('sessions');
   const [walletInitialMemberId, setWalletInitialMemberId] = useState<string | null>(null);
@@ -278,10 +291,57 @@ function DashboardWorkspace() {
   const { sessions, refreshSessions } = useLiveSessions();
   useOverlayScrollLock();
 
-  // URL sync on browser back/forward
+  const showPermissionDeniedNotice = useCallback(() => {
+    if (permissionToastTimerRef.current !== null) {
+      window.clearTimeout(permissionToastTimerRef.current);
+    }
+    setPermissionNotice({ id: Date.now(), text: UNAUTHORIZED_ROUTE_MESSAGE });
+    permissionToastTimerRef.current = window.setTimeout(() => {
+      setPermissionNotice(null);
+      permissionToastTimerRef.current = null;
+    }, 4200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (permissionToastTimerRef.current !== null) {
+        window.clearTimeout(permissionToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Normalize browser URL immediately when landing on a restricted direct URL (e.g. bookmark/deep link after login)
+  useEffect(() => {
+    const parsed = parseRouteTarget(window.location.pathname, window.location.hash);
+    const resolution = resolveAuthorizedNavigationTarget(role, parsed.view);
+    if (!resolution.allowed) {
+      setCurrentView(resolution.targetView);
+      const safePath = buildPathForRoute(resolution.targetView);
+      try {
+        window.history.replaceState({ view: resolution.targetView }, '', safePath);
+      } catch {
+        window.location.hash = `#/${safePath.replace(/^\//, '')}`;
+      }
+      showPermissionDeniedNotice();
+    }
+  }, [role, showPermissionDeniedNotice]);
+
+  // URL sync & role enforcement on browser back/forward
   useEffect(() => {
     const handleUrlChange = () => {
       const next = getInitialLocationState();
+      const resolution = resolveAuthorizedNavigationTarget(role, next.view);
+      if (!resolution.allowed) {
+        setCurrentView(resolution.targetView);
+        const safePath = buildPathForRoute(resolution.targetView);
+        try {
+          window.history.replaceState({ view: resolution.targetView }, '', safePath);
+        } catch {
+          window.location.hash = `#/${safePath.replace(/^\//, '')}`;
+        }
+        showPermissionDeniedNotice();
+        return;
+      }
       setCurrentView(next.view);
       if (next.sessionId) {
         setSelectedSessionId(next.sessionId);
@@ -302,10 +362,18 @@ function DashboardWorkspace() {
       window.removeEventListener('popstate', handleUrlChange);
       window.removeEventListener('hashchange', handleUrlChange);
     };
-  }, []);
+  }, [role, showPermissionDeniedNotice]);
 
   const navigateTo = (view: FullAppRoute | string, entityId?: string) => {
     const target = view as FullAppRoute;
+    const resolution = resolveAuthorizedNavigationTarget(role, target);
+    if (!resolution.allowed) {
+      setCurrentView(resolution.targetView);
+      updateBrowserUrl(resolution.targetView);
+      showPermissionDeniedNotice();
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      return;
+    }
     const isOrderRoute = target === 'history-food-order-detail';
     const isBookingRoute = target === 'booking-detail' || target === 'booking-edit';
     const isPosBillRoute = target === 'pos-bill-detail';
@@ -421,30 +489,34 @@ function DashboardWorkspace() {
     await signOutFromFirebase();
   };
 
+  const effectiveView = canRoleAccessRoute(role, currentView)
+    ? currentView
+    : getPermittedLandingRoute(role);
+
   return (
     <MainLayout
-      currentView={currentView}
+      currentView={effectiveView}
       onSelectView={(view) => navigateTo(view)}
       isOnline={systemStatus.isOnline}
       socketConnected={systemStatus.socketConnected}
       activeSessionsCount={sessions.length}
       conflictsCount={conflictsCount}
       onSignOut={handleSignOut}
-      forceHideMobileNav={isPosFocusedFlow || (currentView === 'operations' && isOpsDetailOpen)}
+      forceHideMobileNav={isPosFocusedFlow || (effectiveView === 'operations' && isOpsDetailOpen)}
     >
       <RouteErrorBoundary
-        resetKey={`${currentView}:${selectedSessionId}:${selectedBookingId}:${selectedPosBillId}:${selectedHistoryOrderId}`}
+        resetKey={`${effectiveView}:${selectedSessionId}:${selectedBookingId}:${selectedPosBillId}:${selectedHistoryOrderId}`}
         onGoHome={() => navigateTo('dashboard')}
       >
         <Suspense fallback={<div className="view-loading-shell" style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#856A5F' }}><span>Loading…</span></div>}>
-        {currentView === 'dashboard' && (
+        {effectiveView === 'dashboard' && (
           <DashboardView
             systemStatus={systemStatus}
             onNavigate={navigateTo}
             onOpenBooking={handleOpenBooking}
           />
         )}
-        {currentView === 'sessions' && (
+        {effectiveView === 'sessions' && (
           <ActiveSessionsView
             onNavigate={navigateTo}
             onOpenBooking={handleOpenBooking}
@@ -453,7 +525,7 @@ function DashboardWorkspace() {
             onSessionBillFinalized={handleSessionBillFinalized}
           />
         )}
-        {currentView === 'session-detail' && (
+        {effectiveView === 'session-detail' && (
           <SessionDetailView
             sessionId={selectedSessionId}
             onBack={() => navigateTo('sessions')}
@@ -466,7 +538,7 @@ function DashboardWorkspace() {
             onSessionBillFinalized={handleSessionBillFinalized}
           />
         )}
-        {currentView === 'session-food' && (
+        {effectiveView === 'session-food' && (
           <SessionFoodView
             sessionId={selectedSessionId}
             sessions={sessions}
@@ -475,14 +547,14 @@ function DashboardWorkspace() {
             onSessionFinalized={() => refreshSessions()}
           />
         )}
-        {currentView === 'new-session' && (
+        {effectiveView === 'new-session' && (
           <NewSessionView
             onNavigate={navigateTo}
             preselectedStationId={selectedStationForBooking}
             onSessionCreated={handleSessionStarted}
           />
         )}
-        {currentView === 'next-available' && (
+        {effectiveView === 'next-available' && (
           <NextAvailableView
             onBack={() => navigateTo(nextAvailableReturnRoute)}
             onSessionStarted={() => {
@@ -495,7 +567,7 @@ function DashboardWorkspace() {
             }}
           />
         )}
-        {currentView === 'operations' && (
+        {effectiveView === 'operations' && (
           <OperationsBoardView
             onNavigate={(view, entityOrPrefill) => {
               if (entityOrPrefill && typeof entityOrPrefill === 'object') {
@@ -524,7 +596,7 @@ function DashboardWorkspace() {
             onDetailOpenChange={setIsOpsDetailOpen}
           />
         )}
-        {currentView === 'availability' && (
+        {effectiveView === 'availability' && (
           <AvailabilityPlanningView
             onNavigate={(view, prefill) => {
               if (prefill && typeof prefill === 'object' && prefill.stationId) {
@@ -547,13 +619,13 @@ function DashboardWorkspace() {
             }}
           />
         )}
-        {currentView === 'bookings' && (
+        {effectiveView === 'bookings' && (
           <BookingsView onNavigate={navigateTo} />
         )}
-        {currentView === 'booking-detail' && (
+        {effectiveView === 'booking-detail' && (
           <BookingDetailView bookingId={selectedBookingId} onNavigate={navigateTo} />
         )}
-        {(currentView === 'new-booking' || currentView === 'booking-edit') && (
+        {(effectiveView === 'new-booking' || effectiveView === 'booking-edit') && (
           <NewBookingView
             onNavigate={(view, entityId) => {
               if (view !== 'new-booking') {
@@ -561,34 +633,34 @@ function DashboardWorkspace() {
               }
               navigateTo(view, entityId);
             }}
-            editBookingId={currentView === 'booking-edit' ? selectedBookingId : undefined}
-            initialStationId={currentView === 'new-booking' ? bookingPrefill?.stationId : undefined}
-            initialDate={currentView === 'new-booking' ? bookingPrefill?.dateStr : undefined}
-            initialStartIso={currentView === 'new-booking' ? bookingPrefill?.startIso : undefined}
-            initialDuration={currentView === 'new-booking' ? bookingPrefill?.durationMinutes : undefined}
-            initialPlayers={currentView === 'new-booking' ? bookingPrefill?.players : undefined}
-            initialSelectedSetups={currentView === 'new-booking' ? bookingPrefill?.selectedSetups : undefined}
+            editBookingId={effectiveView === 'booking-edit' ? selectedBookingId : undefined}
+            initialStationId={effectiveView === 'new-booking' ? bookingPrefill?.stationId : undefined}
+            initialDate={effectiveView === 'new-booking' ? bookingPrefill?.dateStr : undefined}
+            initialStartIso={effectiveView === 'new-booking' ? bookingPrefill?.startIso : undefined}
+            initialDuration={effectiveView === 'new-booking' ? bookingPrefill?.durationMinutes : undefined}
+            initialPlayers={effectiveView === 'new-booking' ? bookingPrefill?.players : undefined}
+            initialSelectedSetups={effectiveView === 'new-booking' ? bookingPrefill?.selectedSetups : undefined}
             onBookingCreated={() => reloadSummary()}
             onPrintBooking={(b) => printerService.printBookingTicket(b)}
           />
         )}
-        {currentView === 'conflicts' && (
+        {effectiveView === 'conflicts' && (
           <ConflictsView onNavigate={navigateTo} onOpenBookingModal={() => handleOpenBooking()} />
         )}
-        {currentView === 'history' && (
+        {effectiveView === 'history' && (
           <HistoryView
             onNavigate={navigateTo}
             onSelectSession={(record) => setSelectedHistoryRecord(record)}
           />
         )}
-        {currentView === 'history-session-detail' && (
+        {effectiveView === 'history-session-detail' && (
           <HistorySessionDetailView
             sessionId={selectedSessionId}
             initialRecord={selectedHistoryRecord}
             onNavigate={navigateTo}
           />
         )}
-        {currentView === 'history-food-orders' && (
+        {effectiveView === 'history-food-orders' && (
           <HistoryFoodOrdersView
             onNavigate={navigateTo}
             onSelectOrder={(order, record) => {
@@ -597,7 +669,7 @@ function DashboardWorkspace() {
             }}
           />
         )}
-        {currentView === 'history-food-order-detail' && (
+        {effectiveView === 'history-food-order-detail' && (
           <HistoryFoodOrderDetailView
             orderId={selectedHistoryOrderId}
             initialOrder={selectedFoodOrder}
@@ -605,29 +677,30 @@ function DashboardWorkspace() {
             onNavigate={navigateTo}
           />
         )}
-        {currentView === 'analytics' && (
+        {effectiveView === 'analytics' && role === 'admin' && (
           <AnalyticsView onNavigate={navigateTo} />
         )}
-        {(currentView === 'pos-bills' ||
-          currentView === 'pos-new-sale' ||
-          currentView === 'pos-collection' ||
-          currentView === 'pos-all-bills' ||
-          currentView === 'pos-bill-detail' ||
-          currentView === 'pos-food' ||
-          currentView === 'pos-cart' ||
-          currentView === 'pos-checkout' ||
-          currentView === 'pos-financials' ||
-          currentView === 'pos-financials-food' ||
-          currentView === 'pos-financials-setup' ||
-          currentView === 'pos-financials-exports') && (
+        {(effectiveView === 'pos-bills' ||
+          effectiveView === 'pos-new-sale' ||
+          effectiveView === 'pos-collection' ||
+          effectiveView === 'pos-all-bills' ||
+          effectiveView === 'pos-bill-detail' ||
+          effectiveView === 'pos-food' ||
+          effectiveView === 'pos-cart' ||
+          effectiveView === 'pos-checkout' ||
+          (role === 'admin' && (
+            effectiveView === 'pos-financials' ||
+            effectiveView === 'pos-financials-food' ||
+            effectiveView === 'pos-financials-setup' ||
+            effectiveView === 'pos-financials-exports'))) && (
           <PosBillsView
-            activeRoute={currentView}
+            activeRoute={effectiveView}
             selectedBillId={selectedPosBillId}
             onNavigate={navigateTo}
             onFocusedFlowChange={setIsPosFocusedFlow}
           />
         )}
-        {(currentView === 'settings' || currentView === 'tools') && (
+        {(effectiveView === 'settings' || effectiveView === 'tools') && (
           <SettingsView
             onNavigate={navigateTo}
             systemStatus={systemStatus}
@@ -635,29 +708,29 @@ function DashboardWorkspace() {
             conflictsCount={conflictsCount}
           />
         )}
-        {currentView === 'profile' && (
+        {effectiveView === 'profile' && (
           <ProfileView
             onNavigate={navigateTo}
             onSignOut={handleSignOut}
             isOnline={systemStatus.isOnline}
           />
         )}
-        {currentView === 'profile-edit' && (
+        {effectiveView === 'profile-edit' && (
           <ProfileEditView onNavigate={navigateTo} />
         )}
-        {currentView === 'settings-notifications' && (
+        {effectiveView === 'settings-notifications' && (
           <NotificationsSettingsView onNavigate={navigateTo} />
         )}
-        {currentView === 'settings-preferences' && (
+        {effectiveView === 'settings-preferences' && (
           <PreferencesSettingsView onNavigate={navigateTo} />
         )}
-        {currentView === 'settings-security' && (
+        {effectiveView === 'settings-security' && (
           <SecuritySettingsView onNavigate={navigateTo} onSignOut={handleSignOut} />
         )}
-        {currentView === 'settings-payments' && (
+        {effectiveView === 'settings-payments' && (
           <PaymentMethodsView onNavigate={navigateTo} />
         )}
-        {currentView === 'settings-digital-wallet' && (
+        {effectiveView === 'settings-digital-wallet' && (
           <DigitalWalletHomeView
             onNavigate={navigateTo}
             onBack={() => {
@@ -668,25 +741,25 @@ function DashboardWorkspace() {
             initialMemberId={walletInitialMemberId}
           />
         )}
-        {currentView === 'settings-setups' && (
+        {effectiveView === 'settings-setups' && role === 'admin' && (
           <GamingSetupsManageView onNavigate={navigateTo} />
         )}
-        {currentView === 'settings-devices' && (
+        {effectiveView === 'settings-devices' && (
           <DeviceLinksSyncView onNavigate={navigateTo} systemStatus={systemStatus} />
         )}
-        {currentView === 'settings-help' && (
+        {effectiveView === 'settings-help' && (
           <HelpSupportView onNavigate={navigateTo} />
         )}
-        {currentView === 'settings-about' && (
+        {effectiveView === 'settings-about' && (
           <AboutRdView onNavigate={navigateTo} />
         )}
-        {currentView === 'display' && (
+        {effectiveView === 'display' && role === 'admin' && (
           <DisplaySettingsView onNavigate={navigateTo} />
         )}
-        {currentView === 'settings-hardware' && (
+        {effectiveView === 'settings-hardware' && (
           <HardwareSettingsView onNavigate={navigateTo} />
         )}
-        {currentView === 'food-menu' && (
+        {effectiveView === 'food-menu' && role === 'admin' && (
           <FoodMenuManagementView
             onBack={() => navigateTo('settings')}
             onOpenPos={() => navigateTo('pos-bills')}
@@ -698,6 +771,22 @@ function DashboardWorkspace() {
         toast={completionToast}
         onDismiss={() => setCompletionToast(null)}
       />
+      {permissionNotice && typeof document !== 'undefined' && createPortal(
+        <div
+          key={permissionNotice.id}
+          role="alert"
+          aria-live="assertive"
+          data-testid="permission-denied-toast"
+          className="rd-stitch-toast is-warning"
+          onClick={() => setPermissionNotice(null)}
+        >
+          <div className="rd-stitch-toast-left">
+            <AlertTriangle size={17} color="#FFAA65" aria-hidden="true" />
+            <span className="rd-stitch-toast-msg">{permissionNotice.text}</span>
+          </div>
+        </div>,
+        document.body,
+      )}
     </MainLayout>
   );
 }

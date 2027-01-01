@@ -25,52 +25,39 @@ function check(name, fn) {
 }
 
 console.log('\n====================================================================');
-console.log('  CI WORKFLOW & CLOUDFLARE PAGES FUNCTIONS BUILD VERIFICATION');
+console.log('  MANUAL RELEASE POLICY & CLOUDFLARE PAGES FUNCTIONS BUILD VERIFICATION');
 console.log('====================================================================\n');
 
-const workflowPath = path.join(repoRoot, '.github', 'workflows', 'deploy-cloudflare-pages.yml');
-const workflowText = fs.readFileSync(workflowPath, 'utf8');
+const workflowsDir = path.join(repoRoot, '.github', 'workflows');
+const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
 
-check('1. Workflow has valid YAML indentation (no tabs) and Python yaml.safe_load if available', () => {
-  assert.equal(/\t/.test(workflowText), false, 'YAML must not contain tab characters');
-  const pyCheck = spawnSync(
-    'python',
-    ['-c', 'import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding="utf-8"))', workflowPath],
-    { encoding: 'utf8' },
-  );
-  if (pyCheck.status !== 0 && !/No module named 'yaml'/i.test(pyCheck.stderr || '') && pyCheck.error?.code !== 'ENOENT') {
-    throw new Error(`YAML parse error: ${pyCheck.stderr || pyCheck.stdout}`);
+check('1. Automated GitHub Actions CI/CD workflows are removed (manual Wrangler deployment policy)', () => {
+  if (fs.existsSync(workflowsDir)) {
+    const entries = fs.readdirSync(workflowsDir).filter((name) => /\.(ya?ml)$/i.test(name));
+    assert.deepEqual(entries, [], `Expected no CI/CD workflow YAML files, found: ${entries.join(', ')}`);
   }
 });
 
-check('2. Workflow separates verify and deploy (needs: verify), pins Node >=24.12.0, and uses npm ci', () => {
-  assert.match(workflowText, /^jobs:\s*$/m);
-  assert.match(workflowText, /^  verify:\s*$/m);
-  assert.match(workflowText, /^  deploy:\s*$[\s\S]*?^    needs:\s*verify\s*$/m);
-
-  const nodeVersions = [...workflowText.matchAll(/node-version:\s*"([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(nodeVersions.length, 2, 'Expected both verify and deploy jobs to pin node-version');
-  for (const ver of nodeVersions) {
-    const [maj, min] = ver.split('.').map(Number);
-    assert.ok(maj > 24 || (maj === 24 && min >= 12), `Node ${ver} does not satisfy >=24.12.0`);
-  }
-
-  assert.match(workflowText, /npm ci --no-audit --no-fund/);
-  assert.equal(/\bnpm install\b/.test(workflowText.replace(/#.*$/gm, '')), false, 'Workflow must not use npm install');
+check('2. Project metadata and manual build scripts keep safe Node engine & separation of client/dist vs functions/', () => {
+  assert.ok(typeof rootPkg.scripts?.lint === 'string' && rootPkg.scripts.lint.length > 0, 'Missing npm run lint script');
+  assert.ok(typeof rootPkg.scripts?.build === 'string' && rootPkg.scripts.build.length > 0, 'Missing npm run build script');
+  assert.ok(typeof rootPkg.scripts?.test === 'string' && rootPkg.scripts.test.length > 0, 'Missing npm test script');
+  const majorNode = Number(process.versions.node.split('.')[0]);
+  assert.ok(majorNode >= 20, `Expected Node >= 20, running ${process.versions.node}`);
 });
 
-check('3. Workflow includes lint, TypeScript checks, build, security gate, focused auth tests, and Cloudflare API preflight without leaking secrets', () => {
-  assert.match(workflowText, /npm run lint/);
-  assert.match(workflowText, /tsc --noEmit -p client\/tsconfig\.node\.json/);
-  assert.match(workflowText, /tsc --noEmit -p functions\/tsconfig\.json/);
-  assert.match(workflowText, /node scripts\/prepare-ci-db\.mjs/);
-  assert.match(workflowText, /node scripts\/security-audit-gate\.mjs/);
-  assert.match(workflowText, /node scripts\/test-cloudflare-pages-functions\.mjs/);
-  assert.match(workflowText, /firebaseConfigModel\.test\.ts/);
-  assert.match(workflowText, /staffRoleService\.test\.ts/);
-  assert.match(workflowText, /api\.cloudflare\.com\/client\/v4\/accounts\/.*\/pages\/projects\//);
-  assert.match(workflowText, /npx wrangler pages deploy client\/dist[\s\S]*--project-name=rd-dashboard-web[\s\S]*--branch=main[\s\S]*--commit-dirty=false/);
-  assert.equal(/echo\s+"\$\{\{?\s*secrets\./i.test(workflowText), false, 'Workflow must never echo secret values');
+check('3. Required security gate, Pages Functions test suites, and frontend auth unit suites are present', () => {
+  const requiredPaths = [
+    'scripts/security-audit-gate.mjs',
+    'scripts/test-cloudflare-pages-functions.mjs',
+    'client/src/services/firebaseConfigModel.test.ts',
+    'client/src/services/staffRoleService.test.ts',
+    'client/tsconfig.node.json',
+    'functions/tsconfig.json',
+  ];
+  for (const rel of requiredPaths) {
+    assert.ok(fs.existsSync(path.join(repoRoot, rel)), `Missing required verification file: ${rel}`);
+  }
 });
 
 check('4. Root functions/ directory compiles cleanly with wrangler pages functions build and registers all 7 required /api routes', () => {

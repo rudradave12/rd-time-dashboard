@@ -313,6 +313,7 @@ async function runSuiteInsideEmulator() {
     '20261227150000_rd_member_activity_ledger_and_void_integrity.sql',
     '20270101120000_rd_security_gate_hardening.sql',
     '20270101140000_rd_production_security_remediation.sql',
+    '20270101160000_rd_rbac_display_and_role_enforcement.sql',
   ];
 
   const adminApp = initAdminApp({ projectId: PROJECT_ID }, 'm35-admin');

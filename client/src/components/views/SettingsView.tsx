@@ -27,7 +27,7 @@ import {
 import { SystemStatusState } from '../../hooks/useSystemStatus.ts';
 import { useStaffProfile, type PreviewUserSeed } from '../../hooks/useStaffProfile.ts';
 import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
-import type { FullAppRoute } from '../../utils/navigationModel.ts';
+import { canRoleAccessRoute, type FullAppRoute } from '../../utils/navigationModel.ts';
 
 interface SettingsViewProps {
   onNavigate: (view: FullAppRoute) => void;
@@ -63,8 +63,9 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [signingOut, setSigningOut] = useState(false);
   const { profile, avatarSrc, initials, email, roleLabel } = useStaffProfile(previewUser);
-  const { isAdmin } = useVerifiedAccountRole();
+  const { role, isAdmin } = useVerifiedAccountRole();
   const showAdminRows = Boolean(previewUser) || isAdmin;
+  const effectiveRole = previewUser ? ('admin' as const) : role;
 
   const handleSignOut = async () => {
     if (!onSignOut || signingOut) return;
@@ -185,6 +186,7 @@ export function SettingsView({
           subtitle: 'Revenue mix, occupancy & daily trends',
           icon: BarChart3,
           route: 'analytics',
+          adminOnly: true,
         },
         {
           id: 'settings-row-operations',
@@ -268,7 +270,9 @@ export function SettingsView({
   const visibleGroups = groups
     .map((group) => ({
       ...group,
-      rows: group.rows.filter((row) => !row.adminOnly || showAdminRows),
+      rows: group.rows.filter(
+        (row) => (!row.adminOnly || showAdminRows) && canRoleAccessRoute(effectiveRole, row.route),
+      ),
     }))
     .filter((group) => group.rows.length > 0);
 
