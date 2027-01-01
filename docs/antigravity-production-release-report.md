@@ -903,3 +903,78 @@ Live Supabase `dlswlqfmxmcbqtdzsfjf` remains untouched at **81** applied migrati
 
 
 
+
+
+---
+
+## M. End-to-End Application Security Audit, Conflict-Override Hardening & Release Gate Verification (`20270101180000`)
+
+**Section Updated (IST):** `2027-01-01 19:45 IST`  
+**Feature Branch:** `fix/tv-display-settings-and-login-release` (PR #3 open, unmerged)  
+**Manual Release Policy Preserved:** `.github/workflows` absent, GitHub hooks/Actions secrets `0`, Cloudflare Pages Git `source = null`.
+
+### 1. Live Infrastructure & Security Advisor Preflight (`dlswlqfmxmcbqtdzsfjf` & `rd-dashboard-web`)
+- **Production Supabase (`rd-time-webapp`, `dlswlqfmxmcbqtdzsfjf`, `ap-south-1`, PostgreSQL `17.6.1.166`, `ACTIVE_HEALTHY`):**
+  - Applied migration state verified untouched at **`81`** migrations up to **`20261226172557`** (`supabase_migrations.schema_migrations`).
+  - Live Security Advisor pre-cutover counts: `1` `anon_security_definer_function_executable` (`public.get_public_display()`), `67` `authenticated_security_definer_function_executable`, `1` `extension_in_public` (`pg_net` in `public`, depended on by `cron.job` `rd_trigger_scheduled_edge_jobs`), and `16` `rls_enabled_no_policy` (`INFO`).
+  - Backup status (`npx supabase backups list --project-ref dlswlqfmxmcbqtdzsfjf`): `walg_enabled: true`, `pitr_enabled: false`, `backups: []` -> **Production migration execution remains `BLOCKED` until an operator-verified backup is taken.**
+- **Production Cloudflare Pages (`rd-dashboard-web`):**
+  - Latest deployment remains `a0c70052-164b-436e-b11d-2b058250dae0` (`af29c49`, `main`, `uses_functions: false`). Server-side secrets (`SUPABASE_SECRET_KEY`, `FIREBASE_ADMIN_REVOCATION_ENABLED`, `GOOGLE_SERVICE_ACCOUNT_JSON`) are not yet bound in Cloudflare Pages (`9` public `VITE_*` vars only).
+- **Decepticon Assessment (`BitterSecurity/Decepticon` release `v2.2.2`, `2026-10-28T05:56:43Z`):**
+  - Automated containerized execution (`recon`, `exploit`, `analyst`, `contract_auditor`, `cloud_hunter`, `supply_chain_operator`, `finding_verifier`, `finding_reporter`) is **`BLOCKED`** because Docker Engine / Docker Compose v2 is not installed on the Windows host. Manual static/dynamic equivalents were executed directly across the codebase and isolated PostgreSQL `17.10`.
+- **Dependency Audit:** `npm audit --omit=dev` -> **`found 0 vulnerabilities`** (`5` dev-only advisories: `2` moderate `minimatch`/`@isaacs/nonrecursive-glob-match` under `eslint`, `3` high `ws` under `miniflare`/`wrangler`).
+
+### 2. Additional Security & Functional Remediations Implemented
+1. **[HIGH] Backend & UI Conflict-Override RBAC (`20270101180000_rd_conflict_override_and_storage_rbac.sql` + Modals):**
+   - Closed missing Admin enforcement on `overrideConflict` / `allowConflict` flags across `public.rd_apply_mutation_core`, `public.rd_transfer_session_group`, `public.rd_reschedule_booking_group`, and `public.rd_start_booking_locked_window` via new `rd_internal.parse_optional_boolean_flag` and `rd_internal.assert_can_override_conflict` (`SQLSTATE 42501` for Staff/anonymous/unauthenticated override attempts; `22023` on malformed boolean flags; `SET search_path TO ''` preserved).
+   - Gated conflict-override actions to Admins (`useVerifiedAccountRole().isAdmin`) in `client/src/components/booking/LateStartConflictModal.tsx`, `client/src/components/session/TransferModal.tsx`, and `client/src/components/session/EditStartTimeModal.tsx` without redesigning existing screens.
+2. **[LOW] Storage Delete Policy Least Privilege (`storage.objects`, `rd-member-avatars`):**
+   - Replaced broad `staff` `DELETE` access on `rd-member-avatars` with `rd_wallet_avatar_staff_draft_delete` (`drafts/%` only) and `rd_wallet_avatar_admin_delete` (Admin-only for permanent `members/%` avatars), guarded cleanly with an `insufficient_privilege` handler where hosted Supabase assigns `storage.objects` ownership to `supabase_storage_admin`.
+3. **[MEDIUM] Cloudflare Pages `/api/health` Wallet-Split Readiness Probe (`functions/_lib/edgeSession.ts`):**
+   - Fixed `probeCapabilitiesEdge` calling `rd_pos_create_bill_with_wallet` with `{ p_payload: {}, p_mutation_id: '' }` to pass all `14` exact SQL parameters matching `server/src/services/supabaseCapabilitiesProbe.ts`, verified by new runtime Test #18 in `scripts/test-cloudflare-pages-functions.mjs`.
+4. **[LOW] Edge Function Constant-Time Secret Verification:**
+   - Replaced `provided === expected` with UTF-8 XOR `constantTimeEquals()` in `supabase/functions/auto-start-bookings/index.ts` and `supabase/functions/google-sheets-backup/index.ts`.
+5. **Test Drift & Regression Coverage Updates:**
+   - Updated `scripts/test-pos-ui-integration.mjs` assertions cleanly to Stitch POS labels/routes (**`9/9 PASS`**).
+   - Fixed CSS chunk lookup (`PosTodaysCollectionView-*.css`) and `import.meta.env` / role-provider shims in `scripts/test-mobile-portrait-single-column.mjs` (reports `0/10` on superseded pre-Stitch `.setup-selection-card` DOM; live Stitch DOM responsive checks are covered by `npm run test:browser` **`222/222 PASS`**).
+   - Added conflict-override `42501` & storage `DELETE` RLS regression coverage to `tests/pg17/test-security-gate-negative.mjs` and updated all 7 PG17 migration stacks.
+
+### 3. Complete Pending Migration Stack (`6` Forward-Only Migrations)
+| Order | Migration File | SHA-256 |
+|---|---|---|
+| 1 | `20261227120000_rd_device_session_postgrest_enforcement.sql` | `f8e1dedb383a8010b6bacba3efca2d4c688387e0978a202b074d21b9adf755ad` |
+| 2 | `20261227150000_rd_member_activity_ledger_and_void_integrity.sql` | `3848c5811a9151d7522e295d7b6f9823279cf7cbacb28750c17ccca23e868a07` |
+| 3 | `20270101120000_rd_security_gate_hardening.sql` | `89e05948b35f19724b2948f4587dffdca4304e7a11104d5d2120fefded0e9ffd` |
+| 4 | `20270101140000_rd_production_security_remediation.sql` | `3726fdc1c12efb329fa4b5e49d58dc255f4cb999dd9238cc09a8fc1c581c66d4` |
+| 5 | `20270101160000_rd_rbac_display_and_role_enforcement.sql` | `a900c6d59d9a19cd4d62da2a1c34a6f9374a0d483b06e65a2a1ff54ed78acef1` |
+| 6 | `20270101180000_rd_conflict_override_and_storage_rbac.sql` | `52d269ee0d58e67fa659365906c59e73507eaddb59227695e1e355d305aff9c2` |
+
+### 4. Final Post-Edit Verification Results (PostgreSQL `17.10` + Node `24.16.0` + Wrangler `4.177.0` + Chromium)
+- `npm run lint` (`client tsc --noEmit`): **PASS**
+- `npx tsc --noEmit -p functions/tsconfig.json`: **PASS**
+- `npx tsc --noEmit -p client/tsconfig.node.json`: **PASS**
+- `npm run build` (`shared` + `client/dist`): **PASS**
+- `npm audit --omit=dev`: **PASS** (`found 0 vulnerabilities`)
+- `npm test` (`scripts/run-test-suite.mjs`, `16` suites incl. `run-ts-unit-tests` `299/299`, server `tsx --test` `30/30`, `security-audit-gate` `0` violations, `test-production-readiness` `59/59`, `test-time-presentation` `46/46`, `test-session-availability-and-state` `38/38`): **PASS**
+- `node scripts/test-routing-and-auth-architecture.mjs`: **PASS** (`17/17`)
+- `node scripts/test-ci-workflow-and-functions-bundle.mjs`: **PASS** (`4/4`)
+- `node scripts/test-cloudflare-pages-functions.mjs` (`wrangler pages dev`): **PASS** (`18/18`)
+- `node scripts/test-pos-ui-integration.mjs`: **PASS** (`9/9`)
+- `npm run test:browser` (`scripts/test-mobile-responsive-hardening.mjs`): **PASS** (`222/222`, `0` console/page errors)
+- `node scripts/test-firebase-auth-emulator.mjs`: **PASS** (`5/5`)
+- Isolated PostgreSQL `17.10` (`127.0.0.1:55439`, stopped & deleted after runs):
+  - `scripts/test-postgres17-validation.mjs`: **PASS** (`16/16`)
+  - `scripts/test-postgres17-full-replay.mjs` (complete prod-baseline + pending `6` migrations `14/14`): **PASS** *(Note: standalone empty-DB replay without baseline fails `16/81` due to historical remote-applied order drift as expected)*
+  - `tests/pg17/test-security-gate-negative.mjs`: **PASS** (`7/7`)
+  - `tests/pg17/test-security-remediation-complete.mjs`: **PASS** (`6/6`, `0` `rls_enabled_no_policy`, `0` mutable `search_path` public/internal functions)
+  - `tests/pg17/test-member-activity-accounting-integrity.mjs`: **PASS** (`5/5`)
+  - `tests/pg17/test-phase2-3-rbac-pricing.mjs`: **PASS** (`5/5`)
+  - `tests/pg17/test-phase-e-manual-debit.mjs`: **PASS** (`4/4`)
+  - `tests/pg17/test-phase5to7-linking-history-audit.mjs`: **PASS** (`6/6`)
+  - `tests/pg17/test-postgrest-session-and-display-privacy.mjs`: **PASS** (`4/4`)
+  - `tests/pg17/test-real-db-35-scenarios-and-browser-e2e.mjs`: **PASS** (`35/35`)
+  - `tests/pg17/test-login-role-paths-wrangler-e2e.mjs`: **PASS** (`5/5`)
+  - `tests/pg17/test-staff-admin-rbac-e2e.mjs`: **PASS** (`6/6`)
+- Legacy / Env-Specific Non-Blocking Notes:
+  - `node scripts/test-mobile-portrait-single-column.mjs`: **`FAIL` (`0/10`)** — legacy pre-Stitch selector `.setup-selection-card` was removed in the `NewSessionView.tsx` Stitch redesign (`npm run test:browser` `222/222 PASS` supersedes it).
+  - `node scripts/test-rd-internal-schema-usage.mjs`: **`BLOCKED` (`pg_isready`/`psql` unix socket `/tmp/pg17/sock` hardcoded by default on Windows)** — all `rd_internal` checks are covered by `PG17 Security Remediation` (`6/6`), `PG17 Security Gate Negative` (`7/7`), and `PG17 Validation` (`16/16`).

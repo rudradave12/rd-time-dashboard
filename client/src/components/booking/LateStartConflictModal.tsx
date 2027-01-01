@@ -2,6 +2,7 @@ import { formatClockTime12 } from '../../utils/timeFormat.js';
 import React from 'react';
 import { AlertTriangle, X, ArrowRight, ShieldAlert } from 'lucide-react';
 import { BookingRecord } from '@rd-dashboard/shared';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 
 interface LateStartConflictModalProps {
   isOpen: boolean;
@@ -17,6 +18,7 @@ interface LateStartConflictModalProps {
   onStartAdjusted: (adjustedMinutes: number) => void;
   onOverride: () => void;
   onNavigateToConflicts?: () => void;
+  canOverride?: boolean;
 }
 
 export const LateStartConflictModal: React.FC<LateStartConflictModalProps> = ({
@@ -27,7 +29,10 @@ export const LateStartConflictModal: React.FC<LateStartConflictModalProps> = ({
   onStartAdjusted,
   onOverride,
   onNavigateToConflicts,
+  canOverride,
 }) => {
+  const { isAdmin } = useVerifiedAccountRole();
+  const allowOverrideAction = canOverride ?? isAdmin;
   if (!isOpen || !conflictData || !booking) return null;
 
   const nextStartTime = formatClockTime12(conflictData.nextBooking.scheduledStartTime);
@@ -139,29 +144,44 @@ export const LateStartConflictModal: React.FC<LateStartConflictModalProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '0.75rem 1rem',
-                border: '1px solid rgba(209, 123, 118, 0.4)',
-                color: '#e1a09a'
-              }}
-              onClick={onOverride}
-            >
-              <div style={{ textAlign: 'left' }}>
-                <span style={{ fontWeight: 700, display: 'block' }}>
-                  Override & Start Full {conflictData.plannedDurationMinutes} Min
-                </span>
-                <span style={{ fontSize: '0.72rem', opacity: 0.85 }}>
-                  Manual override — overlaps next booking by {conflictData.plannedDurationMinutes - conflictData.maxAvailableMinutes} min
-                </span>
+            {allowOverrideAction ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '0.75rem 1rem',
+                  border: '1px solid rgba(209, 123, 118, 0.4)',
+                  color: '#e1a09a'
+                }}
+                onClick={onOverride}
+              >
+                <div style={{ textAlign: 'left' }}>
+                  <span style={{ fontWeight: 700, display: 'block' }}>
+                    Override & Start Full {conflictData.plannedDurationMinutes} Min
+                  </span>
+                  <span style={{ fontSize: '0.72rem', opacity: 0.85 }}>
+                    Manual override — overlaps next booking by {conflictData.plannedDurationMinutes - conflictData.maxAvailableMinutes} min
+                  </span>
+                </div>
+                <AlertTriangle size={18} />
+              </button>
+            ) : (
+              <div
+                style={{
+                  padding: '0.65rem 0.85rem',
+                  borderRadius: '8px',
+                  border: '1px solid rgba(209, 123, 118, 0.25)',
+                  background: 'rgba(209, 123, 118, 0.06)',
+                  fontSize: '0.76rem',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Only Owners or Admins can override a reservation overlap. Adjust the duration or reschedule from Conflict Management.
               </div>
-              <AlertTriangle size={18} />
-            </button>
+            )}
 
             {onNavigateToConflicts && (
               <button

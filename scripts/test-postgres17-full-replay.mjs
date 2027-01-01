@@ -119,6 +119,7 @@ const RELEASE_20261226_VERSIONS = new Set([
   '20261227150000',
   '20270101140000',
   '20270101160000',
+  '20270101180000',
 ]);
 
 function classifyEmptyDbFailure(file, stderr) {

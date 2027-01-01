@@ -76,11 +76,23 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+function constantTimeEquals(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  const len = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < len; i += 1) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}
+
 function isAuthorizedJob(request: Request): boolean {
   const expected = env('EDGE_JOB_SECRET');
   if (!expected) return false;
   const provided = request.headers.get('x-rd-job-secret') || request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') || '';
-  return provided === expected;
+  return constantTimeEquals(provided, expected);
 }
 
 function record(value: unknown): DataRow {

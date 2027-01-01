@@ -30,6 +30,7 @@ const MIGRATION_STACK = [
   '20270101120000_rd_security_gate_hardening.sql',
   '20270101140000_rd_production_security_remediation.sql',
   '20270101160000_rd_rbac_display_and_role_enforcement.sql',
+  '20270101180000_rd_conflict_override_and_storage_rbac.sql',
 ];
 
 function claimWithExtras(uid, { role = 'authenticated', iss = 'https://securetoken.google.com/rd-time-management-web', aud = 'rd-time-management-web', provider = 'password', sessionVer = null, authTime = null, extraClaims = {} } = {}) {
@@ -252,6 +253,126 @@ await runTestRunner('SECURITY GATE NEGATIVE REGRESSION SUITE (PG17)', async (tes
         ),
       );
       assert.equal(revCount, 1);
+    });
+
+    await test('7. Conflict overrides (overrideConflict / allowConflict) denied (42501) for Staff across session, transfer, booking & group reschedule, allowed for Admin, and rd-member-avatars DELETE restricted on members/*', async () => {
+      // Seed clean booking/session fixtures in PostgreSQL without wall-clock flakiness
+      const istTomorrow = execSql(db, `SELECT ((now() AT TIME ZONE 'Asia/Kolkata')::date + 1)::text;`).split('\n').pop();
+      const bkgStart = `${istTomorrow}T16:00:00+05:30`;
+
+      // Conflict-free create_booking by Staff succeeds
+      const okBkg = JSON.parse(
+        execSql(
+          db,
+          `${jwtSql(STAFF_UID)} SELECT public.rd_apply_mutation('create_booking', '{"stationId":"50-ps5-a","playerCount":1,"customerName":"Fair Booking","scheduledStartTime":"${bkgStart}","durationMinutes":60}'::jsonb, 'sec-bkg-ok-1', now());`,
+        ),
+      );
+      assert.equal(okBkg.ok, true);
+      const bkgId = okBkg.booking.id;
+
+      // Staff passing overrideConflict:true / allowConflict:true must FAIL CLOSED with 42501 across every path
+      const staffOverrideAttempts = [
+        `SELECT public.rd_apply_mutation('create_session', '{"stationId":"50-ps5-a","playerCount":1,"mode":"FIXED","plannedDurationMinutes":60,"overrideConflict":true}'::jsonb, 'sec-ovr-cs', now());`,
+        `SELECT public.rd_apply_mutation('extend_session', '{"sessionId":"ses-none","addedMinutes":30,"overrideConflict":true}'::jsonb, 'sec-ovr-ext', now());`,
+        `SELECT public.rd_apply_mutation('transfer_session', '{"sessionId":"ses-none","targetStationId":"50-ps5-b","overrideConflict":true}'::jsonb, 'sec-ovr-ts', now());`,
+        `SELECT public.rd_apply_mutation('transfer_session_group', '{"sessionId":"ses-none","destinations":[{"stationId":"50-ps5-b","playerCount":1}],"overrideConflict":true}'::jsonb, 'sec-ovr-tsg', now());`,
+        `SELECT public.rd_apply_mutation('create_booking', '{"stationId":"50-ps5-a","playerCount":1,"customerName":"Override Probe","scheduledStartTime":"${bkgStart}","durationMinutes":60,"allowConflict":true}'::jsonb, 'sec-ovr-cb', now());`,
+        `SELECT public.rd_apply_mutation('update_booking', '{"bookingId":"${bkgId}","allowConflict":true}'::jsonb, 'sec-ovr-ub', now());`,
+        `SELECT public.rd_apply_mutation('reschedule_booking', '{"bookingId":"${bkgId}","scheduledStartTime":"${bkgStart}","durationMinutes":60,"allowConflict":true}'::jsonb, 'sec-ovr-rb', now());`,
+        `SELECT public.rd_apply_mutation('reschedule_booking_group', '{"assignments":[{"bookingId":"${bkgId}","stationId":"50-ps5-b"}],"scheduledStartTime":"${bkgStart}","durationMinutes":60,"overrideConflict":true}'::jsonb, 'sec-ovr-rbg', now());`,
+        `SELECT public.rd_apply_mutation('start_booking', '{"bookingId":"${bkgId}","overrideConflict":true}'::jsonb, 'sec-ovr-sb', now());`,
+      ];
+      for (const stmt of staffOverrideAttempts) {
+        const res = execSqlAllowError(db, `${jwtSql(STAFF_UID)} ${stmt}`);
+        assert.equal(res.ok, false, `Staff override must fail: ${stmt}`);
+        assert.equal(res.sqlstate, '42501', `Expected 42501 for staff override on ${stmt}, got ${res.sqlstate} (${res.stderr})`);
+      }
+
+      // Invalid boolean flag string rejected cleanly with 22023
+      const badFlagRes = execSqlAllowError(
+        db,
+        `${jwtSql(ADMIN_UID)} SELECT public.rd_apply_mutation('create_booking', '{"stationId":"50-ps5-a","playerCount":1,"scheduledStartTime":"${bkgStart}","durationMinutes":60,"allowConflict":"not-bool"}'::jsonb, 'sec-ovr-badflag', now());`,
+      );
+      assert.equal(badFlagRes.ok, false);
+      assert.equal(badFlagRes.sqlstate, '22023');
+
+      // Direct execute on unlocked sub-dispatchers remains restricted to service_role
+      for (const stmt of [
+        `SELECT public.rd_start_booking_locked_window('{}'::jsonb, 'sec-dir-sb', now());`,
+        `SELECT public.rd_transfer_session_group('{}'::jsonb, 'sec-dir-tsg', now());`,
+        `SELECT public.rd_reschedule_booking_group('{}'::jsonb, 'sec-dir-rbg', now());`,
+      ]) {
+        const dirRes = execSqlAllowError(db, `${jwtSql(ADMIN_UID)} ${stmt}`);
+        assert.equal(dirRes.ok, false);
+        assert.equal(dirRes.sqlstate, '42501', `Expected 42501 for direct call ${stmt}`);
+      }
+
+      // Overlapping booking without allowConflict returns conflict:true for Staff (no bypass)
+      const staffConflict = JSON.parse(
+        execSql(
+          db,
+          `${jwtSql(STAFF_UID)} SELECT public.rd_apply_mutation('create_booking', '{"stationId":"50-ps5-a","playerCount":1,"customerName":"Overlap Staff","scheduledStartTime":"${bkgStart}","durationMinutes":60}'::jsonb, 'sec-bkg-con-1', now());`,
+        ),
+      );
+      assert.equal(staffConflict.ok, false);
+      assert.equal(staffConflict.conflict, true);
+
+      // Admin CAN create an explicitly overridden overlapping booking
+      const admOverlap = JSON.parse(
+        execSql(
+          db,
+          `${jwtSql(ADMIN_UID)} SELECT public.rd_apply_mutation('create_booking', '{"stationId":"50-ps5-a","playerCount":1,"customerName":"Overlap Admin","scheduledStartTime":"${bkgStart}","durationMinutes":60,"allowConflict":true}'::jsonb, 'sec-bkg-adm-1', now());`,
+        ),
+      );
+      assert.equal(admOverlap.ok, true);
+
+      // Storage bucket DELETE policy: staff can delete drafts/*, CANNOT delete members/*; admin CAN delete members/*
+      const storagePolicyNames = execSql(
+        db,
+        `RESET ROLE; SELECT coalesce(string_agg(policyname, ',' ORDER BY policyname), '') FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND cmd = 'DELETE';`,
+      ).split('\n').pop();
+      assert.equal(storagePolicyNames, 'rd_wallet_avatar_admin_delete,rd_wallet_avatar_staff_draft_delete');
+
+      execSql(
+        db,
+        `
+        RESET ROLE;
+        GRANT USAGE ON SCHEMA storage TO authenticated;
+        GRANT SELECT, DELETE ON storage.objects TO authenticated;
+        DROP POLICY IF EXISTS rd_wallet_avatar_staff_read ON storage.objects;
+        CREATE POLICY rd_wallet_avatar_staff_read ON storage.objects FOR SELECT TO authenticated
+          USING (bucket_id = 'rd-member-avatars' AND public.is_rd_firebase_staff());
+        INSERT INTO storage.buckets (id, name, public)
+        VALUES ('rd-member-avatars', 'rd-member-avatars', false)
+        ON CONFLICT (id) DO NOTHING;
+        INSERT INTO storage.objects (bucket_id, name) VALUES
+          ('rd-member-avatars', 'drafts/staff1/temp.webp'),
+          ('rd-member-avatars', 'members/m1/avatar.webp');
+        `,
+      );
+      const staffDelMemberCount = Number(
+        execSql(
+          db,
+          `${jwtSql(STAFF_UID)} WITH deleted AS (DELETE FROM storage.objects WHERE bucket_id = 'rd-member-avatars' AND name = 'members/m1/avatar.webp' RETURNING 1) SELECT count(*) FROM deleted;`,
+        ).split('\n').pop(),
+      );
+      assert.equal(staffDelMemberCount, 0, 'Staff DELETE on permanent members/* avatar must delete 0 rows via RLS');
+
+      const staffDelDraftCount = Number(
+        execSql(
+          db,
+          `${jwtSql(STAFF_UID)} WITH deleted AS (DELETE FROM storage.objects WHERE bucket_id = 'rd-member-avatars' AND name = 'drafts/staff1/temp.webp' RETURNING 1) SELECT count(*) FROM deleted;`,
+        ).split('\n').pop(),
+      );
+      assert.equal(staffDelDraftCount, 1, 'Staff DELETE on temporary drafts/* avatar cleanup must remain allowed');
+
+      const adminDelMemberCount = Number(
+        execSql(
+          db,
+          `${jwtSql(ADMIN_UID)} WITH deleted AS (DELETE FROM storage.objects WHERE bucket_id = 'rd-member-avatars' AND name = 'members/m1/avatar.webp' RETURNING 1) SELECT count(*) FROM deleted;`,
+        ).split('\n').pop(),
+      );
+      assert.equal(adminDelMemberCount, 1, 'Admin DELETE on members/* avatar must be allowed');
     });
   } finally {
     dropIsolatedDb(db);

@@ -181,15 +181,18 @@ class CdpSession {
 
 async function buildHarness() {
   const distAssetsDir = path.join(rootDir, 'client/dist/assets');
-  const cssFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith('.css'));
+  const cssFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith('.css')).sort();
   const indexCss = cssFiles.find((f) => f.startsWith('index-'));
-  const posCss = cssFiles.find((f) => f.startsWith('PosBillsView-'));
-  assert.ok(indexCss && posCss, 'Built production index-*.css and PosBillsView-*.css must exist');
+  const posCss = cssFiles.find((f) => f.startsWith('PosBillsView-') || f.startsWith('PosTodaysCollectionView-'));
+  assert.ok(indexCss && posCss, 'Built production index-*.css and POS CSS chunk must exist');
 
-  const combinedCss = [
-    fs.readFileSync(path.join(distAssetsDir, indexCss), 'utf8'),
-    fs.readFileSync(path.join(distAssetsDir, posCss), 'utf8'),
-  ].join('\n');
+  const orderedCssFiles = [
+    indexCss,
+    ...cssFiles.filter((f) => f !== indexCss),
+  ];
+  const combinedCss = orderedCssFiles
+    .map((f) => fs.readFileSync(path.join(distAssetsDir, f), 'utf8'))
+    .join('\n');
 
   const mockPlugin = {
     name: 'mobile-portrait-qa-mocks',
@@ -201,6 +204,10 @@ async function buildHarness() {
       build.onLoad({ filter: /.*/, namespace: 'mock-firebase' }, () => ({
         contents: `
           export const firebaseAuth = { onIdTokenChanged: () => () => {} };
+          export const auth = firebaseAuth;
+          export const db = null;
+          export const OperationType = { CREATE: 'create', UPDATE: 'update', DELETE: 'delete', LIST: 'list', GET: 'get', WRITE: 'write' };
+          export const handleFirestoreError = () => {};
           export const getFirebaseIdToken = async () => 'qa_firebase_staff_token';
           export default {};
         `,
@@ -259,6 +266,10 @@ async function buildHarness() {
               f.id === 'maggi' ? { ...f, priceInr: 80 } : f
             ),
           };
+
+          export const isSupabaseConfigured = () => true;
+          export const getSupabaseUrl = () => 'https://mock-qa.supabase.co';
+          export const getSupabasePublishableKey = () => 'qa-anon-key';
 
           export const supabase = {
             realtime: { setAuth: async () => {} },
@@ -380,6 +391,7 @@ async function buildHarness() {
     import { DisplaySettingsView } from './src/components/views/DisplaySettingsView.tsx';
     import { BookingModal } from './src/components/booking/BookingModal.tsx';
     import { TransferModal } from './src/components/session/TransferModal.tsx';
+    import { StaffAuthRoleContext } from './src/services/staffRoleService.ts';
 
     const SAMPLE_SESSION = {
       id: 'ses_qa_transfer_1',
@@ -413,8 +425,11 @@ async function buildHarness() {
       const [showBookingModal, setShowBookingModal] = useState(false);
       const [showTransferModal, setShowTransferModal] = useState(false);
       return React.createElement(
-        MainLayout,
-        {
+        StaffAuthRoleContext.Provider,
+        { value: { role: 'admin', isAdmin: true, isStaff: false, roleLabel: 'Admin' } },
+        React.createElement(
+          MainLayout,
+          {
           currentView: tab,
           onSelectView: setTab,
           isOnline: true,
@@ -450,6 +465,7 @@ async function buildHarness() {
           onClose: () => setShowTransferModal(false),
           onTransferred: () => setShowTransferModal(false),
         })
+      )
       );
     }
 
@@ -465,8 +481,14 @@ async function buildHarness() {
     },
     bundle: true,
     platform: 'browser',
-    format: 'iife',
-    define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },
+    format: 'esm',
+    define: {
+      'process.env.NODE_ENV': '"production"',
+      'import.meta.env.DEV': 'false',
+      'import.meta.env.PROD': 'true',
+      'import.meta.env.MODE': '"production"',
+      global: 'globalThis',
+    },
     loader: { '.css': 'empty' },
     plugins: [mockPlugin],
     write: false,
@@ -483,7 +505,7 @@ async function buildHarness() {
 </head>
 <body>
   <div id="root"></div>
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>`;
   return { html, bundleJs, combinedCss };

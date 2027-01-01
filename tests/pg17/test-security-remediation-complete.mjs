@@ -56,6 +56,7 @@ const PENDING_AND_REMEDIATION_STACK = [
   '20270101120000_rd_security_gate_hardening.sql',
   '20270101140000_rd_production_security_remediation.sql',
   '20270101160000_rd_rbac_display_and_role_enforcement.sql',
+  '20270101180000_rd_conflict_override_and_storage_rbac.sql',
 ];
 
 const CATEGORY_A_TABLES = [
@@ -309,6 +310,8 @@ await runTestRunner('SUPABASE PRODUCTION SECURITY REMEDIATION SUITE (PG17)', asy
         `SELECT public.rd_release_staff_session('sess-direct-bypass-0001');`,
         `SELECT public.rd_get_food_menu_role();`,
         `SELECT public.rd_reschedule_booking_group('{}'::jsonb, 'mut-direct-resched', now());`,
+        `SELECT public.rd_start_booking_locked_window('{}'::jsonb, 'mut-direct-startbkg', now());`,
+        `SELECT public.rd_transfer_session_group('{}'::jsonb, 'mut-direct-txgrp', now());`,
       ];
       for (const stmt of directRevoked) {
         const res = execSqlAllowError(afterDb, `${jwtSql(ADMIN_UID)} ${stmt}`);

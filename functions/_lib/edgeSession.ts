@@ -947,7 +947,22 @@ export async function probeCapabilitiesEdge(env: PagesEnv) {
         const r2 = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/rd_pos_create_bill_with_wallet`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ p_payload: {}, p_mutation_id: '' }),
+          body: JSON.stringify({
+            p_business_date: '2026-12-25',
+            p_customer_name: 'probe',
+            p_customer_phone: null,
+            p_initial_subtotal_inr: 0,
+            p_extension_subtotal_inr: 0,
+            p_cash_amount_inr: 0,
+            p_upi_amount_inr: 0,
+            p_wallet_amount_inr: 0,
+            p_wallet_member_uuid: null,
+            p_payment_mode: 'FULL_CASH',
+            p_mutation_id: '',
+            p_allow_partial_due: false,
+            p_note: null,
+            p_food_subtotal_inr: 0,
+          }),
         });
         const r2Body = (await r2.json().catch(() => null)) as Record<string, unknown> | null;
         const r2Code = String(r2Body?.code || '').toUpperCase();

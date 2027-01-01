@@ -324,6 +324,40 @@ async function startMockBackendServer(keys) {
         return;
       }
 
+      if (reqUrl.startsWith('/rest/v1/pos_bills?') || reqUrl.startsWith('/rest/v1/pos_bill_payments?') || reqUrl.startsWith('/rest/v1/wallet_transactions?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('[]');
+        return;
+      }
+
+      if (reqUrl === '/rest/v1/rpc/rd_pos_create_bill_with_wallet') {
+        const expectedKeys = [
+          'p_business_date',
+          'p_customer_name',
+          'p_customer_phone',
+          'p_initial_subtotal_inr',
+          'p_extension_subtotal_inr',
+          'p_cash_amount_inr',
+          'p_upi_amount_inr',
+          'p_wallet_amount_inr',
+          'p_wallet_member_uuid',
+          'p_payment_mode',
+          'p_mutation_id',
+          'p_allow_partial_due',
+          'p_note',
+          'p_food_subtotal_inr',
+        ];
+        const hasAllKeys = expectedKeys.every((k) => Object.prototype.hasOwnProperty.call(jsonBody, k));
+        if (!hasAllKeys || Object.prototype.hasOwnProperty.call(jsonBody, 'p_payload')) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.rd_pos_create_bill_with_wallet with provided parameters' }));
+          return;
+        }
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: '22023', message: 'p_mutation_id is required.' }));
+        return;
+      }
+
       if (reqUrl === '/rest/v1/rpc/rd_backend_release_staff_session') {
         const uid = String(jsonBody.p_firebase_uid || '');
         const existing = state.sessions.get(uid);
@@ -834,6 +868,39 @@ try {
   });
 } finally {
   if (pagesPublicViteOnly) await pagesPublicViteOnly.stop();
+}
+
+// Phase 4: Wallet Split Migration Enabled -> /api/health & /api/ready probe 14-arg RPC cleanly
+let pagesWalletSplit = null;
+try {
+  const escapedSaKey = keys.saPrivatePem.replace(/\n/g, '\\n');
+  pagesWalletSplit = await startWranglerPagesDev({
+    SUPABASE_URL: mockBackend.baseUrl,
+    SUPABASE_PUBLISHABLE_KEY: 'ephemeral-publishable-key',
+    SUPABASE_SECRET_KEY: 'ephemeral-secret-role-key',
+    FIREBASE_PROJECT_ID: projectId,
+    FIREBASE_ADMIN_REVOCATION_ENABLED: 'true',
+    RD_POS_WALLET_SPLIT_MIGRATION_APPLIED: 'true',
+    RD_FIREBASE_JWKS_URL: `${mockBackend.baseUrl}/jwks`,
+    RD_IDENTITY_TOOLKIT_BASE_URL: `${mockBackend.baseUrl}/v1`,
+    RD_OAUTH2_TOKEN_URL: `${mockBackend.baseUrl}/oauth2/token`,
+    FIREBASE_SERVICE_ACCOUNT_CLIENT_EMAIL: 'firebase-adminsdk@rd-time-management-web.iam.gserviceaccount.com',
+    FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: escapedSaKey,
+  });
+
+  await runTest('18. /api/health & /api/ready verify 14-arg rd_pos_create_bill_with_wallet and report walletSplitSupported=true when enabled', async () => {
+    const healthRes = await fetch(`${pagesWalletSplit.baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.capabilities.walletSplitSupported, true);
+
+    const readyRes = await fetch(`${pagesWalletSplit.baseUrl}/api/ready`);
+    assert.equal(readyRes.status, 200);
+    const readyJson = await readyRes.json();
+    assert.equal(readyJson.walletSplitSupported, true);
+  });
+} finally {
+  if (pagesWalletSplit) await pagesWalletSplit.stop();
   await mockBackend.close();
 }
 

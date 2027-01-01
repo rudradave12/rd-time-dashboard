@@ -17,6 +17,7 @@ import {
 import { getPublicSetupName, type BookingRecord, type GameSession } from '@rd-dashboard/shared';
 import { CloudOperationError, editSessionStartTimeApi } from '../../services/api.ts';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import {
   START_TIME_CORRECTION_PRESETS,
   computeEditTimePreview,
@@ -191,6 +192,7 @@ function EditStartTimeModalContent({
   previewNow,
   onPreviewSave,
 }: EditStartTimeModalContentProps) {
+  const { isAdmin } = useVerifiedAccountRole();
   const authoritativeStartIso = session.actualStartTime || session.startTime;
 
   const [proposedStartIso, setProposedStartIso] = useState<string>(authoritativeStartIso);
@@ -724,7 +726,7 @@ function EditStartTimeModalContent({
             <div className="rd-et-alert is-error" role="alert">
               <AlertCircle size={16} />
               <span>{error}</span>
-              {conflictOverrideReady && (
+              {conflictOverrideReady && isAdmin && (
                 <button
                   type="button"
                   className="rd-et-alert-action"
