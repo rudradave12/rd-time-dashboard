@@ -151,7 +151,10 @@ export interface ServerSecurityDiagnostics {
 
 export function getServerSecurityDiagnostics(): ServerSecurityDiagnostics {
   const isProduction = config.nodeEnv === 'production';
-  const supabaseUrl = String(process.env.SUPABASE_URL || '').trim();
+  const supabaseUrl = String(process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
   const serviceRoleKey = String(
     process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '',
   ).trim();

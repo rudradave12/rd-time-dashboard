@@ -80,11 +80,11 @@ test('formatWalletTxTimestampIst and formatWalletTxTypeLabel handle valid and fa
   assert.equal(formatWalletTxTimestampIst('invalid-date'), '—');
 
   assert.equal(
-    formatWalletTxTypeLabel({ txType: 'POS_BILL_DEBIT', txLabel: '' }),
+    formatWalletTxTypeLabel({ txType: 'POS_BILL_DEBIT', referenceType: null, txLabel: '' }),
     'POS Bill Payment',
   );
   assert.equal(
-    formatWalletTxTypeLabel({ txType: 'TOPUP_UPI', txLabel: 'Wallet Top-Up (UPI)' }),
+    formatWalletTxTypeLabel({ txType: 'TOPUP_UPI', referenceType: null, txLabel: 'Wallet Top-Up (UPI)' }),
     'Wallet Top-up',
   );
 });

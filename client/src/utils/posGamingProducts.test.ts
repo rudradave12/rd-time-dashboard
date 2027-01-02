@@ -52,7 +52,7 @@ const SAMPLE_FOODS: readonly PosFoodItem[] = [
     category: 'drinks',
     categoryName: 'Milkshakes & Beverages',
     categoryLabel: 'Milkshakes & Beverages',
-    itemType: 'BEVERAGE',
+    itemType: 'FOOD',
     priceInr: 120,
     isActive: true,
     categoryIsActive: true,

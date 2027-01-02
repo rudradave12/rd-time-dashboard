@@ -1,4 +1,4 @@
-﻿const fs = require('fs');
+const fs = require('fs');
 
 const opCode = `import React, { useState, useEffect } from 'react';
 import { 
@@ -101,7 +101,7 @@ export const OperationsBoardView: React.FC<OperationsBoardViewProps> = ({ onNavi
     const runH = Math.floor(elapsedSec / 3600);
     const runM = Math.floor((elapsedSec % 3600) / 60);
     const runS = elapsedSec % 60;
-    const runningStr = `${String(runH).padStart(2, '0')}:${String(runM).padStart(2, '0')}:${String(runS).padStart(2, '0')}`;
+    const runningStr = \`\${String(runH).padStart(2, '0')}:\${String(runM).padStart(2, '0')}:\${String(runS).padStart(2, '0')}\`;
 
     let remainingStr = '—';
     let isOverdue = false;
@@ -129,7 +129,7 @@ export const OperationsBoardView: React.FC<OperationsBoardViewProps> = ({ onNavi
         const overrunSec = Math.min(600, Math.abs(remainingSec));
         const ovM = Math.floor(overrunSec / 60);
         const ovS = overrunSec % 60;
-        remainingStr = `+${String(ovM).padStart(2, '0')}:${String(ovS).padStart(2, '0')}`;
+        remainingStr = \`+\${String(ovM).padStart(2, '0')}:\${String(ovS).padStart(2, '0')}\`;
         progressPct = 0;
         barColor = '#ef4444';
       } else {
@@ -137,8 +137,8 @@ export const OperationsBoardView: React.FC<OperationsBoardViewProps> = ({ onNavi
         const remM = Math.floor((remainingSec % 3600) / 60);
         const remS = remainingSec % 60;
         remainingStr = remH > 0 
-          ? `${String(remH).padStart(2, '0')}:${String(remM).padStart(2, '0')}:${String(remS).padStart(2, '0')}`
-          : `${String(remM).padStart(2, '0')}:${String(remS).padStart(2, '0')}`;
+          ? \`\${String(remH).padStart(2, '0')}:\${String(remM).padStart(2, '0')}:\${String(remS).padStart(2, '0')}\`
+          : \`\${String(remM).padStart(2, '0')}:\${String(remS).padStart(2, '0')}\`;
         progressPct = Math.min(100, Math.max(0, (elapsedSec / totalDurationSec) * 100));
         barColor = session.bookingId ? 'var(--accent-purple)' : 'var(--accent-cyan)';
       }
@@ -299,7 +299,7 @@ export const OperationsBoardView: React.FC<OperationsBoardViewProps> = ({ onNavi
                     letterSpacing: '0.04em',
                     background: statusBg,
                     color: statusColor,
-                    border: `1px solid ${statusColor}33`,
+                    border: \`1px solid \${statusColor}33\`,
                   }}>
                     <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: statusColor }} />
                     {statusLabel}
@@ -350,7 +350,7 @@ export const OperationsBoardView: React.FC<OperationsBoardViewProps> = ({ onNavi
                             fontFamily: 'monospace', fontWeight: 700, fontSize: '0.78rem',
                             color: timer.isOverdue ? '#ef4444' : timer.isPaused ? '#f59e0b' : 'var(--text-secondary)'
                           }}>
-                            {timer.isOverdue ? `TIME OVER ${timer.remainingStr}` : `${timer.remainingStr} left`}
+                            {timer.isOverdue ? \`TIME OVER \${timer.remainingStr}\` : \`\${timer.remainingStr} left\`}
                           </span>
                         )}
 
@@ -364,7 +364,7 @@ export const OperationsBoardView: React.FC<OperationsBoardViewProps> = ({ onNavi
                           maxWidth: '120px',
                         }}>
                           <div style={{
-                            width: `${timer.progressPct}%`,
+                            width: \`\${timer.progressPct}%\`,
                             height: '100%',
                             backgroundColor: timer.barColor,
                             transition: 'width 0.3s linear',
