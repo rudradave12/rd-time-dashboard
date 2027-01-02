@@ -40,12 +40,12 @@ export const APPROVED_CUTOVER_MIGRATIONS = Object.freeze([
   {
     order: 1,
     file: '20261227120000_rd_device_session_postgrest_enforcement.sql',
-    sha256: 'f8e1dedb383a8010b6bacba3efca2d4c688387e0978a202b074d21b9adf755ad',
+    sha256: 'efcc648b1dd1691494cb258842ffa90fe23f08a9be2a2169f9fa03d9167a2fd7',
   },
   {
     order: 2,
     file: '20261227150000_rd_member_activity_ledger_and_void_integrity.sql',
-    sha256: '3848c5811a9151d7522e295d7b6f9823279cf7cbacb28750c17ccca23e868a07',
+    sha256: '130a39427a3c6499cc3cb759446e2a7c271faf94b0d044153e6c0ff49cde4d8d',
   },
   {
     order: 3,
@@ -147,36 +147,82 @@ function decryptArchive(encPath) {
   }
 }
 
-export function verifyCutoverArtifacts() {
-  const allSql = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
-  const pendingVerified = [];
-  for (const spec of APPROVED_CUTOVER_MIGRATIONS) {
-    const fullPath = path.join(MIGRATIONS_DIR, spec.file);
-    assert.ok(fs.existsSync(fullPath), `Missing migration file: ${spec.file}`);
-    const bytes = fs.readFileSync(fullPath);
-    const actualSha = crypto.createHash('sha256').update(bytes).digest('hex');
-    assert.equal(actualSha, spec.sha256, `SHA-256 mismatch on ${spec.file}: expected ${spec.sha256}, got ${actualSha}`);
-    const text = bytes.toString('utf8');
-    assert.doesNotMatch(text, /^\s*truncate\b/im, `Forbidden TRUNCATE in ${spec.file}`);
-    assert.doesNotMatch(text, /^\s*drop\s+table\b/im, `Forbidden DROP TABLE in ${spec.file}`);
-    pendingVerified.push({ ...spec, bytes: bytes.length });
-  }
+/**
+ * Normalizes Windows CRLF (\r\n) line endings to canonical LF (\n) for
+ * deterministic cross-platform SQL hashing without mutating SQL statements.
+ */
+export function normalizeSqlLineEndingsToLf(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+  return Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+}
 
-  for (const draft of SUPERSEDED_DRAFT_MIGRATIONS) {
-    assert.ok(allSql.includes(draft), `Expected superseded draft marker file present for exclusion check: ${draft}`);
+/**
+ * Computes the canonical SHA-256 hex digest of SQL content using LF (\n) line endings.
+ */
+export function sha256CanonicalSql(input) {
+  return crypto.createHash('sha256').update(normalizeSqlLineEndingsToLf(input)).digest('hex');
+}
+
+/**
+ * Verifies the approved cutover migration stack against hardcoded canonical LF
+ * SHA-256 digests, strict 1..N ordering, and superseded draft exclusions.
+ */
+export function verifyMigrationSet({
+  migrationsDir = MIGRATIONS_DIR,
+  approvedMigrations = APPROVED_CUTOVER_MIGRATIONS,
+  supersededDrafts = SUPERSEDED_DRAFT_MIGRATIONS,
+  preCutoverHead = '20261226172557',
+} = {}) {
+  const allSql = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+
+  for (const draft of supersededDrafts) {
     assert.equal(
-      APPROVED_CUTOVER_MIGRATIONS.some((m) => m.file === draft),
+      approvedMigrations.some((m) => m.file === draft),
       false,
       `Superseded draft ${draft} must never appear in APPROVED_CUTOVER_MIGRATIONS`,
     );
+    assert.ok(allSql.includes(draft), `Expected superseded draft marker file present for exclusion check: ${draft}`);
   }
 
-  const tailAfterHead = allSql.filter((f) => f.split('_')[0] > '20261226172557');
+  assert.equal(
+    approvedMigrations.length,
+    APPROVED_CUTOVER_MIGRATIONS.length,
+    `Expected exact ${APPROVED_CUTOVER_MIGRATIONS.length} approved cutover migrations, got ${approvedMigrations.length}`,
+  );
+
+  const pendingVerified = [];
+  for (let i = 0; i < approvedMigrations.length; i += 1) {
+    const spec = approvedMigrations[i];
+    assert.equal(spec.order, i + 1, `Migration order mismatch at index ${i}: expected order ${i + 1}, got ${spec.order}`);
+    const fullPath = path.join(migrationsDir, spec.file);
+    assert.ok(fs.existsSync(fullPath), `Missing migration file: ${spec.file}`);
+    const rawBytes = fs.readFileSync(fullPath);
+    const canonicalBytes = normalizeSqlLineEndingsToLf(rawBytes);
+    const actualSha = sha256CanonicalSql(canonicalBytes);
+    assert.equal(actualSha, spec.sha256, `SHA-256 mismatch on ${spec.file}: expected ${spec.sha256}, got ${actualSha}`);
+    const text = canonicalBytes.toString('utf8');
+    assert.doesNotMatch(text, /^\s*truncate\b/im, `Forbidden TRUNCATE in ${spec.file}`);
+    assert.doesNotMatch(text, /^\s*drop\s+table\b/im, `Forbidden DROP TABLE in ${spec.file}`);
+    pendingVerified.push({
+      ...spec,
+      canonicalSha256: actualSha,
+      bytes: canonicalBytes.length,
+      rawBytes: rawBytes.length,
+    });
+  }
+
+  const tailAfterHead = allSql.filter((f) => f.split('_')[0] > preCutoverHead);
   assert.deepEqual(
     tailAfterHead,
-    APPROVED_CUTOVER_MIGRATIONS.map((m) => m.file),
+    approvedMigrations.map((m) => m.file),
     'Local migrations newer than live head 20261226172557 must match the exact 6 validated cutover files',
   );
+
+  return pendingVerified;
+}
+
+export function verifyCutoverArtifacts() {
+  const pendingVerified = verifyMigrationSet();
 
   // Verify Edge Functions security posture
   for (const slug of ['auto-start-bookings', 'google-sheets-backup']) {
@@ -198,6 +244,7 @@ export function verifyCutoverArtifacts() {
     targetSupabaseRef: EXPECTED_REF,
     expectedPreCutoverHead: '20261226172557',
     expectedPreCutoverCount: 81,
+    lineEndingNormalization: 'crlf-to-lf',
     excludedSupersededDrafts: SUPERSEDED_DRAFT_MIGRATIONS,
     approvedCutoverMigrations: pendingVerified,
     edgeFunctionsVerified: ['auto-start-bookings', 'google-sheets-backup'],
