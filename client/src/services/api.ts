@@ -45,7 +45,7 @@ import {
   upsertHistoryRecords,
   type OfflineMutation,
 } from './offlineStore.ts';
-import { supabase } from './supabase.ts';
+import { isSupabaseConfigured, supabase } from './supabase.ts';
 import { linkRecordWalletMember } from './walletApi.ts';
 import { notifyWalletMembersChanged } from '../utils/walletEvents.ts';
 import { isSessionActiveInOperatingDay } from '../utils/sessionTiming.ts';
@@ -3062,4 +3062,87 @@ export async function fetchTodayTimeline(): Promise<TimelineItem[]> {
 
 export async function getOfflineQueueState(): Promise<OfflineMutation[]> {
   return readOfflineMutations();
+}
+
+export interface SyncConflictLogRecord {
+  readonly id: string;
+  readonly entityType: string;
+  readonly entityId: string | null;
+  readonly conflictType: string;
+  readonly status: 'OPEN' | 'RESOLVED' | 'DISMISSED';
+  readonly createdAt: string;
+  readonly resolvedAt: string | null;
+  readonly resolution: string | null;
+  readonly localPayload: Record<string, unknown>;
+  readonly authoritativePayload: Record<string, unknown>;
+}
+
+export async function fetchSyncConflictLogsApi(): Promise<SyncConflictLogRecord[]> {
+  if (!isSupabaseConfigured()) return [];
+  const { data, error } = await supabase
+    .from('sync_conflicts')
+    .select(
+      'id, entity_type, entity_id, conflict_type, status, created_at, resolved_at, resolution, local_payload, authoritative_payload',
+    )
+    .order('created_at', { ascending: false })
+    .limit(50);
+
+  if (error || !Array.isArray(data)) {
+    throw new Error(error?.message || 'Unable to load conflict history log.');
+  }
+
+  return data.map((row) => {
+    const rec = row as Record<string, unknown>;
+    const rawStatus = String(rec.status || 'OPEN').toUpperCase();
+    const status: SyncConflictLogRecord['status'] =
+      rawStatus === 'RESOLVED' || rawStatus === 'DISMISSED' ? rawStatus : 'OPEN';
+    return {
+      id: String(rec.id || ''),
+      entityType: String(rec.entity_type || 'BOOKING'),
+      entityId: rec.entity_id ? String(rec.entity_id) : null,
+      conflictType: String(rec.conflict_type || 'BOOKING_VS_BOOKING'),
+      status,
+      createdAt: String(rec.created_at || ''),
+      resolvedAt: rec.resolved_at ? String(rec.resolved_at) : null,
+      resolution: rec.resolution ? String(rec.resolution) : null,
+      localPayload:
+        rec.local_payload && typeof rec.local_payload === 'object'
+          ? (rec.local_payload as Record<string, unknown>)
+          : {},
+      authoritativePayload:
+        rec.authoritative_payload && typeof rec.authoritative_payload === 'object'
+          ? (rec.authoritative_payload as Record<string, unknown>)
+          : {},
+    };
+  });
+}
+
+export async function resolveSyncConflictApi(params: {
+  readonly conflictId: string;
+  readonly status: 'RESOLVED' | 'DISMISSED';
+  readonly resolution?: string;
+}): Promise<SyncConflictLogRecord> {
+  const { data, error } = await supabase.rpc('rd_resolve_sync_conflict', {
+    p_conflict_id: params.conflictId,
+    p_status: params.status,
+    p_resolution: params.resolution ?? null,
+  });
+  if (error) {
+    throw new Error(error.message || 'Unable to update conflict status.');
+  }
+  const obj = (data || {}) as Record<string, unknown>;
+  const conflict = (obj.conflict || {}) as Record<string, unknown>;
+  const rawStatus = String(conflict.status || params.status).toUpperCase();
+  return {
+    id: String(conflict.id || params.conflictId),
+    entityType: String(conflict.entityType || 'BOOKING'),
+    entityId: conflict.entityId ? String(conflict.entityId) : null,
+    conflictType: String(conflict.conflictType || 'BOOKING_VS_BOOKING'),
+    status: rawStatus === 'DISMISSED' ? 'DISMISSED' : 'RESOLVED',
+    createdAt: String(conflict.createdAt || ''),
+    resolvedAt: conflict.resolvedAt ? String(conflict.resolvedAt) : null,
+    resolution: conflict.resolution ? String(conflict.resolution) : null,
+    localPayload: {},
+    authoritativePayload: {},
+  };
 }

@@ -1,4 +1,16 @@
+import {
+  DEFAULT_NEW_STAFF_PERMISSIONS,
+  EMPTY_STAFF_PERMISSIONS,
+  FULL_ADMIN_STAFF_PERMISSIONS,
+  type StaffAccessPermissions,
+  type StaffOperationalModeKey,
+  type StaffOperationalPageKey,
+} from '@rd-dashboard/shared';
 import type { VerifiedAccountRole } from '../services/staffRoleModel.ts';
+import {
+  hasOperationalModeAccess,
+  hasOperationalPageAccess,
+} from './staffAccessModel.ts';
 
 export type PrimaryNavRoute =
   | 'dashboard'
@@ -47,6 +59,7 @@ export type FullAppRoute =
   | 'settings-payments'
   | 'settings-digital-wallet'
   | 'settings-setups'
+  | 'settings-staff-access'
   | 'settings-devices'
   | 'settings-help'
   | 'settings-about';
@@ -320,6 +333,9 @@ export function parseRouteTarget(pathname: string, hash: string): {
     return { view: 'settings-digital-wallet' };
   }
   if (target === 'settings/setups') return { view: 'settings-setups' };
+  if (target === 'settings/staff-access' || target === 'staff-access') {
+    return { view: 'settings-staff-access' };
+  }
   if (target === 'settings/devices') return { view: 'settings-devices' };
   if (target === 'settings/help') return { view: 'settings-help' };
   if (target === 'settings/about') return { view: 'settings-about' };
@@ -461,6 +477,8 @@ export function buildPathForRoute(view: FullAppRoute, entityId?: string): string
       return '/settings/digital-wallet';
     case 'settings-setups':
       return '/settings/setups';
+    case 'settings-staff-access':
+      return '/settings/staff-access';
     case 'settings-devices':
       return '/settings/devices';
     case 'settings-help':
@@ -478,12 +496,22 @@ export const UNAUTHORIZED_ROUTE_MESSAGE = "You don't have permission to access t
 
 export const ADMIN_ONLY_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute>([
   'analytics',
+  'history',
+  'history-session-detail',
+  'history-food-orders',
+  'history-food-order-detail',
+  'pos-collection',
+  'pos-all-bills',
+  'pos-bill-detail',
   'pos-financials',
   'pos-financials-food',
   'pos-financials-setup',
   'pos-financials-exports',
   'food-menu',
   'settings-setups',
+  'settings-digital-wallet',
+  'settings-payments',
+  'settings-staff-access',
   'display',
 ]);
 
@@ -491,19 +519,99 @@ export function isAdminOnlyRoute(view: FullAppRoute): boolean {
   return ADMIN_ONLY_ROUTES.has(view);
 }
 
+export function canStaffOperateSessionMode(
+  role: VerifiedAccountRole | null | undefined,
+  permissions: StaffAccessPermissions | null | undefined,
+  sessionMode?: string | null,
+): boolean {
+  if (role === 'admin') return true;
+  if (role !== 'staff') return false;
+  const effPerms = permissions ?? EMPTY_STAFF_PERMISSIONS;
+  const normalized = String(sessionMode || 'FIXED').trim().toUpperCase();
+  if (normalized === 'OPEN_TIMER') {
+    return hasOperationalModeAccess(role, effPerms, 'openTimer');
+  }
+  return hasOperationalModeAccess(role, effPerms, 'fixedTimer');
+}
+
 /**
- * Authoritative frontend route gate matching database RBAC rules.
- * Fails closed when role is unknown/null and blocks all admin management,
- * analytics, financial reporting, menu, rate setup, and TV display settings
- * routes for non-admin staff accounts.
+ * Authoritative frontend route gate matching database RBAC + granular Staff
+ * operational permissions. Fails closed when role is unknown/null or when
+ * Staff lacks the required mode/page permission.
  */
 export function canRoleAccessRoute(
   role: VerifiedAccountRole | null | undefined,
   view: FullAppRoute,
+  permissions?: StaffAccessPermissions | null,
 ): boolean {
   if (role !== 'admin' && role !== 'staff') return false;
   if (role === 'admin') return true;
-  return !ADMIN_ONLY_ROUTES.has(view);
+  if (ADMIN_ONLY_ROUTES.has(view)) return false;
+
+  const effPerms = permissions ?? DEFAULT_NEW_STAFF_PERMISSIONS;
+  switch (view) {
+    case 'new-session':
+    case 'sessions':
+    case 'session-detail':
+    case 'session-food':
+      return (
+        hasOperationalModeAccess(role, effPerms, 'fixedTimer') ||
+        hasOperationalModeAccess(role, effPerms, 'openTimer')
+      );
+    case 'next-available':
+      return hasOperationalModeAccess(role, effPerms, 'nextAvailable');
+    case 'bookings':
+    case 'new-booking':
+    case 'booking-detail':
+    case 'booking-edit':
+      return hasOperationalModeAccess(role, effPerms, 'advancedBooking');
+    case 'pos-bills':
+    case 'pos-new-sale':
+    case 'pos-food':
+    case 'pos-cart':
+    case 'pos-checkout':
+      return hasOperationalModeAccess(role, effPerms, 'posBills');
+    case 'operations':
+      return hasOperationalPageAccess(role, effPerms, 'operationsBoard');
+    case 'availability':
+      return hasOperationalPageAccess(role, effPerms, 'livePage');
+    case 'settings-hardware':
+      return hasOperationalPageAccess(role, effPerms, 'printSettings');
+    case 'dashboard':
+    case 'tools':
+    case 'conflicts':
+    case 'settings':
+    case 'profile':
+    case 'profile-edit':
+    case 'settings-notifications':
+    case 'settings-preferences':
+    case 'settings-security':
+    case 'settings-devices':
+    case 'settings-help':
+    case 'settings-about':
+      return true;
+    default:
+      return false;
+  }
+}
+
+export function getRequiredPermissionForRoute(view: FullAppRoute): {
+  readonly mode?: StaffOperationalModeKey;
+  readonly page?: StaffOperationalPageKey;
+  readonly adminOnly?: boolean;
+} {
+  if (ADMIN_ONLY_ROUTES.has(view)) return { adminOnly: true };
+  if (view === 'next-available') return { mode: 'nextAvailable' };
+  if (view === 'bookings' || view === 'new-booking' || view === 'booking-detail' || view === 'booking-edit') {
+    return { mode: 'advancedBooking' };
+  }
+  if (view === 'pos-bills' || view === 'pos-new-sale' || view === 'pos-food' || view === 'pos-cart' || view === 'pos-checkout') {
+    return { mode: 'posBills' };
+  }
+  if (view === 'operations') return { page: 'operationsBoard' };
+  if (view === 'availability') return { page: 'livePage' };
+  if (view === 'settings-hardware') return { page: 'printSettings' };
+  return {};
 }
 
 export function getPermittedLandingRoute(
@@ -515,12 +623,13 @@ export function getPermittedLandingRoute(
 export function resolveAuthorizedNavigationTarget(
   role: VerifiedAccountRole | null | undefined,
   requestedView: FullAppRoute,
+  permissions?: StaffAccessPermissions | null,
 ): {
   readonly allowed: boolean;
   readonly targetView: FullAppRoute;
   readonly deniedView: FullAppRoute | null;
 } {
-  if (canRoleAccessRoute(role, requestedView)) {
+  if (canRoleAccessRoute(role, requestedView, permissions ?? (role === 'admin' ? FULL_ADMIN_STAFF_PERMISSIONS : undefined))) {
     return {
       allowed: true,
       targetView: requestedView,

@@ -110,6 +110,7 @@ import {
   reconcileSplitStringsOnTotalChange,
 } from './PosPaymentSplitPanel.tsx';
 import { WalletAmountNumpadModal } from '../wallet/WalletAmountNumpadModal.tsx';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import '../../styles/food-catalogue.css';
 
 function isConfiguredFoodPrice(priceInr: number | null | undefined): priceInr is number {
@@ -146,8 +147,8 @@ export interface PosBillBuilderProps {
   readonly pricingError: string | null;
   readonly onRetryPricing: () => void;
   readonly onBillCreated: (bill: PosBill) => void;
-  readonly onViewBill: (bill: PosBill) => void;
-  readonly onOpenAllBills: () => void;
+  readonly onViewBill?: (bill: PosBill) => void;
+  readonly onOpenAllBills?: () => void;
   readonly onBackToPosHome?: () => void;
   readonly onUnresolvedCreate: () => void;
   readonly onOpenFoodCounter?: () => void;
@@ -524,10 +525,14 @@ export function PosBillBuilder({
     () => buildPosSelectionSummary(calculatedPricing),
     [calculatedPricing],
   );
+  const { isAdmin } = useVerifiedAccountRole();
+  const allowMemberWalletControls = isAdmin || Boolean(previewMembers);
   const totalBillAmountInr = selectionSummary.totalBillInr;
-  const isWalletPaymentEnabled = resolvePosWalletSplitCapability({
-    allowPrototypeWalletSplit: walletSplitSupported,
-  });
+  const isWalletPaymentEnabled =
+    allowMemberWalletControls &&
+    resolvePosWalletSplitCapability({
+      allowPrototypeWalletSplit: walletSplitSupported,
+    });
 
   useEffect(() => {
     if (!preselectedMember) return;
@@ -1693,7 +1698,8 @@ export function PosBillBuilder({
                 <button
                   type="button"
                   className="rd-pos-v3-sec-btn is-dark"
-                  onClick={() => onViewBill(createdBill)}
+                  onClick={() => onViewBill?.(createdBill)}
+                  style={onViewBill ? undefined : { display: 'none' }}
                 >
                   <Eye size={15} />
                   <span>View Bill</span>
@@ -1804,21 +1810,25 @@ export function PosBillBuilder({
                 </div>
               </div>
 
-              {/* 3. Digital Wallet Member Search & Compact Summary (Optional) */}
+              {/* 3. Digital Wallet Member Search (Admin only) or Walk-in Customer Details */}
               <div className="rd-pos-summary-section rd-pos-step2-member-section" data-testid="pos-step2-member-section">
                 <div className="rd-pos-summary-sec-head">
-                  <h3 className="rd-pos-summary-sec-title">Member Wallet (Optional)</h3>
-                  {!selectedMember && <span className="rd-pos-summary-sec-hint">Walk-in billing supported</span>}
+                  <h3 className="rd-pos-summary-sec-title">
+                    {allowMemberWalletControls ? 'Member Wallet (Optional)' : 'Walk-in Customer (Optional)'}
+                  </h3>
+                  {!selectedMember && <span className="rd-pos-summary-sec-hint">Walk-in Cash / UPI billing</span>}
                 </div>
 
-                <PosInlineMemberControl
-                  selectedMember={selectedMember}
-                  onSelectMember={handleSelectMember}
-                  previewMembers={previewMembers}
-                  disabled={isSubmitting}
-                />
+                {allowMemberWalletControls && (
+                  <PosInlineMemberControl
+                    selectedMember={selectedMember}
+                    onSelectMember={handleSelectMember}
+                    previewMembers={previewMembers}
+                    disabled={isSubmitting}
+                  />
+                )}
 
-                {selectedMember ? (() => {
+                {allowMemberWalletControls && selectedMember ? (() => {
                   const walletSummary = computeProjectedWalletSummary(
                     selectedMember.balanceInr,
                     parsedPayment.walletAmountInr,
@@ -2039,9 +2049,11 @@ export function PosBillBuilder({
                         <RefreshCw size={13} />
                         <span>{isRetryingUnresolved ? 'Verifying...' : 'Verify & Retry Safely'}</span>
                       </button>
-                      <button type="button" className="btn btn-secondary compact" onClick={onOpenAllBills}>
-                        Verify All Bills
-                      </button>
+                      {onOpenAllBills && (
+                        <button type="button" className="btn btn-secondary compact" onClick={onOpenAllBills}>
+                          Verify All Bills
+                        </button>
+                      )}
                       <button type="button" className="btn btn-secondary compact" onClick={clearWholeDraft}>
                         Discard Draft
                       </button>

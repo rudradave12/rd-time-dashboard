@@ -41,12 +41,16 @@ export function MobileNavigation({
   conflictsCount = 0,
   previewRole,
 }: MobileNavigationProps) {
-  const { role } = useVerifiedAccountRole();
+  const { role, permissions } = useVerifiedAccountRole();
   const effectiveRole: VerifiedAccountRole | null = previewRole ?? role;
+  const effectivePermissions = previewRole === 'admin' ? null : permissions;
   const activeTab = getActiveMobileTab(currentView);
   const fab = getMobileFabConfig(currentView);
-  const visibleTabs = primaryTabs.filter((tab) => canRoleAccessRoute(effectiveRole, tab.id));
-  const showFab = fab.visible && canRoleAccessRoute(effectiveRole, fab.target);
+  const visibleTabs = primaryTabs.filter((tab) =>
+    canRoleAccessRoute(effectiveRole, tab.id, effectivePermissions),
+  );
+  const showFab =
+    fab.visible && canRoleAccessRoute(effectiveRole, fab.target, effectivePermissions);
 
   return (
     <div className={`mobile-nav-dock ${showFab ? 'has-fab' : 'no-fab'}`}>

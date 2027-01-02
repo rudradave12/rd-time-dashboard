@@ -56,6 +56,7 @@ const VIEW_TITLES: Record<FullAppRoute, string> = {
   'settings-security': 'Security & Sessions',
   'settings-payments': 'Payment Methods',
   'settings-digital-wallet': 'Digital Wallet',
+  'settings-staff-access': 'Staff Access & Permissions',
   'settings-setups': 'Gaming Setups',
   'settings-devices': 'Device Links & Sync',
   'settings-help': 'Help & Support',

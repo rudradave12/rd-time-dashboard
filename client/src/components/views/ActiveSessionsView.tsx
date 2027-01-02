@@ -28,6 +28,8 @@ import {
   fetchUpcomingBookings,
 } from '../../services/api.ts';
 import { getSocket } from '../../services/socket.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
+import { canRoleAccessRoute, canStaffOperateSessionMode } from '../../utils/navigationModel.ts';
 import { ExtendModal } from '../session/ExtendModal.tsx';
 import { PlayerChangeModal } from '../session/PlayerChangeModal.tsx';
 import { EndConfirmModal, type FinalizedBillOutcome } from '../session/EndConfirmModal.tsx';
@@ -91,6 +93,9 @@ export function ActiveSessionsView({
   onPreviewPauseToggle,
 }: ActiveSessionsViewProps) {
   const isPreview = previewSessions !== undefined;
+  const { role, permissions } = useVerifiedAccountRole();
+  const canUseNextAvailable = isPreview || canRoleAccessRoute(role, 'next-available', permissions);
+  const canCreateSession = isPreview || canRoleAccessRoute(role, 'new-session', permissions);
   const live = useLiveSessions({ enableClockTick: !isPreview, disabled: isPreview });
   const sessions = isPreview ? previewSessions : live.sessions;
   const now = isPreview ? (previewNow ?? Date.now()) : live.now;
@@ -336,25 +341,29 @@ export function ActiveSessionsView({
           </div>
 
           <div className="rd-as-hero-triggers">
-            <button
-              id="btn-next-available-sessions"
-              type="button"
-              className="rd-as-hero-glass-btn"
-              onClick={() => (onNavigate ? onNavigate('next-available') : setIsNextAvailableOpen(true))}
-              title="Find Next Available Slot Instantly"
-            >
-              <Zap size={15} />
-              <span>Next Free</span>
-            </button>
+            {canUseNextAvailable && (
+              <button
+                id="btn-next-available-sessions"
+                type="button"
+                className="rd-as-hero-glass-btn"
+                onClick={() => (onNavigate ? onNavigate('next-available') : setIsNextAvailableOpen(true))}
+                title="Find Next Available Slot Instantly"
+              >
+                <Zap size={15} />
+                <span>Next Free</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              className="rd-as-hero-primary-btn"
-              onClick={() => (onNavigate ? onNavigate('new-session') : onOpenBooking())}
-            >
-              <Plus size={16} strokeWidth={2.5} />
-              <span>New Session</span>
-            </button>
+            {canCreateSession && (
+              <button
+                type="button"
+                className="rd-as-hero-primary-btn"
+                onClick={() => (onNavigate ? onNavigate('new-session') : onOpenBooking())}
+              >
+                <Plus size={16} strokeWidth={2.5} />
+                <span>New Session</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -679,22 +688,28 @@ export function ActiveSessionsView({
                       )}
 
                       {/* Clearly Bounded Secondary Actions Footer */}
+                      {(() => {
+                        const canControlRow =
+                          isPreview || canStaffOperateSessionMode(role, permissions, session.mode);
+                        return (
                       <div className="rd-as-row-actions">
                         <button
                           type="button"
                           className="rd-as-row-action-btn"
-                          disabled={busySessionId === session.id}
-                          onClick={(e) => handleTogglePauseForSession(session, e)}
+                          disabled={busySessionId === session.id || !canControlRow}
+                          onClick={(e) => canControlRow && handleTogglePauseForSession(session, e)}
                         >
                           {session.status === 'paused' ? <Play size={13} /> : <Pause size={13} />}
-                          <span>{session.status === 'paused' ? 'Resume' : 'Pause'}</span>
+                          <span>{canControlRow ? (session.status === 'paused' ? 'Resume' : 'Pause') : 'No Permission'}</span>
                         </button>
 
                         <button
                           type="button"
                           className="rd-as-row-action-btn"
+                          disabled={!canControlRow}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (!canControlRow) return;
                             if (onOpenFoodItems) {
                               onOpenFoodItems(session);
                             } else if (onNavigate) {
@@ -718,6 +733,8 @@ export function ActiveSessionsView({
                           <ArrowRight size={13} />
                         </button>
                       </div>
+                        );
+                      })()}
                     </article>
                   );
                 })}

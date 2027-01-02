@@ -1,9 +1,12 @@
+import type { StaffAccessPermissions } from '@rd-dashboard/shared';
+
 export interface DevAuthFixture {
   readonly uid: string;
   readonly role: 'admin' | 'staff' | null;
   readonly email?: string;
   readonly token?: string;
   readonly unknownUid?: boolean;
+  readonly permissions?: StaffAccessPermissions;
   readonly deviceConflict?: {
     readonly activeDeviceLabel: string;
     readonly lastActiveAtIso: string;
@@ -47,6 +50,10 @@ export function getActiveDevAuthFixture(): DevAuthFixture | null {
       email: typeof parsed.email === 'string' ? parsed.email : `${role || 'unknown'}@rdgamezone.local`,
       token: typeof parsed.token === 'string' ? parsed.token : `dev-fixture-jwt-${uid}`,
       unknownUid: Boolean(parsed.unknownUid),
+      permissions:
+        parsed.permissions && typeof parsed.permissions === 'object'
+          ? (parsed.permissions as StaffAccessPermissions)
+          : undefined,
       deviceConflict,
     };
   } catch {

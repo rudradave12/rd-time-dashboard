@@ -63,9 +63,10 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [signingOut, setSigningOut] = useState(false);
   const { profile, avatarSrc, initials, email, roleLabel } = useStaffProfile(previewUser);
-  const { role, isAdmin } = useVerifiedAccountRole();
+  const { role, isAdmin, permissions } = useVerifiedAccountRole();
   const showAdminRows = Boolean(previewUser) || isAdmin;
   const effectiveRole = previewUser ? ('admin' as const) : role;
+  const effectivePermissions = previewUser ? null : permissions;
 
   const handleSignOut = async () => {
     if (!onSignOut || signingOut) return;
@@ -152,6 +153,7 @@ export function SettingsView({
           subtitle: 'Cash, UPI / QR & counter split settlement',
           icon: CreditCard,
           route: 'settings-payments',
+          adminOnly: true,
         },
         {
           id: 'settings-row-digital-wallet',
@@ -159,6 +161,7 @@ export function SettingsView({
           subtitle: 'Total wallet pool, member passes & membership settings',
           icon: Wallet,
           route: 'settings-digital-wallet',
+          adminOnly: true,
         },
       ],
     },
@@ -179,6 +182,7 @@ export function SettingsView({
           subtitle: 'Completed sessions & played time log',
           icon: History,
           route: 'history',
+          adminOnly: true,
         },
         {
           id: 'settings-row-analytics',
@@ -229,6 +233,14 @@ export function SettingsView({
           adminOnly: true,
         },
         {
+          id: 'btn-open-staff-access',
+          label: 'Staff Access Management',
+          subtitle: 'Register staff logins & assign operational mode/page permissions',
+          icon: ShieldCheck,
+          route: 'settings-staff-access',
+          adminOnly: true,
+        },
+        {
           id: 'btn-open-hardware-settings',
           label: 'Printer & Hardware Settings',
           subtitle: '58mm receipt printer & test print',
@@ -271,7 +283,9 @@ export function SettingsView({
     .map((group) => ({
       ...group,
       rows: group.rows.filter(
-        (row) => (!row.adminOnly || showAdminRows) && canRoleAccessRoute(effectiveRole, row.route),
+        (row) =>
+          (!row.adminOnly || showAdminRows) &&
+          canRoleAccessRoute(effectiveRole, row.route, effectivePermissions),
       ),
     }))
     .filter((group) => group.rows.length > 0);

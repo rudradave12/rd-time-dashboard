@@ -43,6 +43,7 @@ import {
   splitFormattedClockTime,
 } from '../../utils/newSessionGroupsModel.ts';
 import { SelectedMemberSummary } from '../wallet/SelectedMemberSummary.tsx';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import '../../styles/new-session.css';
 
 export type SessionBookingMode = 'REGULAR' | 'OPEN_TIMER';
@@ -87,7 +88,25 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
   initialMode = 'REGULAR',
   previewData,
 }) => {
-  const [mode, setMode] = useState<SessionBookingMode>(initialMode);
+  const { isAdmin, hasModePermission } = useVerifiedAccountRole();
+  const isPreviewMode = Boolean(previewData);
+  const canFixedMode = isPreviewMode || isAdmin || hasModePermission('fixedTimer');
+  const canOpenMode = isPreviewMode || isAdmin || hasModePermission('openTimer');
+  const canAttachMember = isPreviewMode || isAdmin;
+  const resolvedInitialMode: SessionBookingMode =
+    initialMode === 'OPEN_TIMER'
+      ? (canOpenMode ? 'OPEN_TIMER' : 'REGULAR')
+      : (canFixedMode ? 'REGULAR' : canOpenMode ? 'OPEN_TIMER' : 'REGULAR');
+
+  const [mode, setMode] = useState<SessionBookingMode>(resolvedInitialMode);
+
+  useEffect(() => {
+    if (mode === 'REGULAR' && !canFixedMode && canOpenMode) {
+      setMode('OPEN_TIMER');
+    } else if (mode === 'OPEN_TIMER' && !canOpenMode && canFixedMode) {
+      setMode('REGULAR');
+    }
+  }, [mode, canFixedMode, canOpenMode]);
 
   // Live session and booking data with 1-second clock tick
   const liveSessionsHook = useLiveSessions({
@@ -476,7 +495,8 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
             type="button"
             className={`rd-ns-mode-btn ${mode === 'REGULAR' ? 'is-active-fixed' : ''}`}
             aria-pressed={mode === 'REGULAR'}
-            onClick={() => handleModeChange('REGULAR')}
+            disabled={!canFixedMode}
+            onClick={() => canFixedMode && handleModeChange('REGULAR')}
             data-testid="ns-mode-fixed-btn"
           >
             <Clock size={16} aria-hidden="true" />
@@ -487,7 +507,8 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
             type="button"
             className={`rd-ns-mode-btn ${mode === 'OPEN_TIMER' ? 'is-active' : ''}`}
             aria-pressed={mode === 'OPEN_TIMER'}
-            onClick={() => handleModeChange('OPEN_TIMER')}
+            disabled={!canOpenMode}
+            onClick={() => canOpenMode && handleModeChange('OPEN_TIMER')}
             data-testid="ns-mode-open-btn"
           >
             <Timer size={16} aria-hidden="true" />
@@ -810,12 +831,14 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
               <span className="rd-ns-section-meta">Optional phone</span>
             </div>
 
-            <SelectedMemberSummary
-              selectedMember={selectedMember}
-              onSelectMember={handleSelectMember}
-              previewMembers={previewData?.members}
-              surface="light"
-            />
+            {canAttachMember && (
+              <SelectedMemberSummary
+                selectedMember={selectedMember}
+                onSelectMember={handleSelectMember}
+                previewMembers={previewData?.members}
+                surface="light"
+              />
+            )}
 
             <div className="rd-ns-guest-fields">
               <div className="rd-ns-field">

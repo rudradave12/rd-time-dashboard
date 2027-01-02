@@ -37,6 +37,8 @@ import {
   deleteUnbilledSessionApi,
 } from '../../services/api.ts';
 import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
+import { canStaffOperateSessionMode } from '../../utils/navigationModel.ts';
+import { NO_PERMISSION_LABEL } from '../../utils/staffAccessModel.ts';
 import { getSocket } from '../../services/socket.ts';
 import { getSessionTiming } from '../../utils/sessionTiming.ts';
 import {
@@ -104,7 +106,7 @@ export function SessionDetailView({
   const isPreview = previewSession !== undefined || previewSessions !== undefined;
   const live = useLiveSessions({ enableClockTick: !isPreview, disabled: isPreview });
   const now = isPreview ? (previewNow ?? Date.now()) : live.now;
-  const { isAdmin } = useVerifiedAccountRole();
+  const { role, isAdmin, permissions } = useVerifiedAccountRole();
 
   const [upcomingBookings, setUpcomingBookings] = useState<BookingRecord[]>([]);
   const [isActionLoading, setIsActionLoading] = useState(false);
@@ -196,6 +198,10 @@ export function SessionDetailView({
   const session = resolved.session;
   const timing = resolved.timing;
   const upcomingBooking = resolved.upcomingBooking;
+  const canOperateCurrentSession =
+    isPreview ||
+    !session ||
+    canStaffOperateSessionMode(role, permissions, session.mode);
 
   const handleTogglePause = async () => {
     if (!session) return;
@@ -571,8 +577,9 @@ export function SessionDetailView({
             <button
               type="button"
               className="rd-sd-triad-btn rd-sd-rail-btn"
-              disabled={isOpenTimer}
+              disabled={!canOperateCurrentSession || isOpenTimer}
               onClick={() => {
+                if (!canOperateCurrentSession) return;
                 if (isPreview && onPreviewAction) {
                   onPreviewAction('extend', session);
                 } else {
@@ -581,11 +588,13 @@ export function SessionDetailView({
               }}
               aria-label={isOpenTimer ? 'Open timer cannot be extended' : 'Extend session time'}
               title={
-                isOpenTimer
-                  ? 'Open mode runs until ended'
-                  : upcomingBooking
-                    ? 'Upcoming booking queued'
-                    : 'Extend Time (5m – 3h)'
+                !canOperateCurrentSession
+                  ? NO_PERMISSION_LABEL
+                  : isOpenTimer
+                    ? 'Open mode runs until ended'
+                    : upcomingBooking
+                      ? 'Upcoming booking queued'
+                      : 'Extend Time (5m – 3h)'
               }
             >
               <AlarmClockPlus size={18} />
@@ -595,7 +604,7 @@ export function SessionDetailView({
             <button
               type="button"
               className="rd-sd-triad-btn rd-sd-rail-btn is-hero"
-              disabled={isActionLoading}
+              disabled={!canOperateCurrentSession || isActionLoading}
               onClick={handleTogglePause}
               aria-label={session.status === 'paused' ? 'Resume session timer' : 'Pause session timer'}
             >
@@ -610,7 +619,9 @@ export function SessionDetailView({
             <button
               type="button"
               className="rd-sd-triad-btn rd-sd-rail-btn"
+              disabled={!canOperateCurrentSession}
               onClick={() => {
+                if (!canOperateCurrentSession) return;
                 if (onOpenFoodItems) {
                   onOpenFoodItems(session);
                 } else if (isPreview && onPreviewAction) {
@@ -619,7 +630,7 @@ export function SessionDetailView({
                 }
               }}
               aria-label="Manage food orders and session bill"
-              title="Food Orders & Bill"
+              title={!canOperateCurrentSession ? NO_PERMISSION_LABEL : 'Food Orders & Bill'}
             >
               <Utensils size={18} />
               <span>Food</span>
@@ -633,7 +644,9 @@ export function SessionDetailView({
             <button
               type="button"
               className="rd-sd-triad-btn rd-sd-rail-btn"
+              disabled={!canOperateCurrentSession}
               onClick={() => {
+                if (!canOperateCurrentSession) return;
                 if (isPreview && onPreviewAction) {
                   onPreviewAction('players', session);
                   setPreviewNotice('Player count editor opened.');
@@ -642,7 +655,7 @@ export function SessionDetailView({
                 }
               }}
               aria-label={`Change players (currently ${session.playerCount})`}
-              title={`Change Players (${session.playerCount}P)`}
+              title={!canOperateCurrentSession ? NO_PERMISSION_LABEL : `Change Players (${session.playerCount}P)`}
             >
               <Users size={18} />
               <span>Players</span>
@@ -651,7 +664,9 @@ export function SessionDetailView({
             <button
               type="button"
               className="rd-sd-triad-btn rd-sd-rail-btn"
+              disabled={!canOperateCurrentSession}
               onClick={() => {
+                if (!canOperateCurrentSession) return;
                 if (isPreview && onPreviewAction) {
                   onPreviewAction('transfer', session);
                 } else {
@@ -659,7 +674,7 @@ export function SessionDetailView({
                 }
               }}
               aria-label="Transfer setup to another station"
-              title="Transfer Setup"
+              title={!canOperateCurrentSession ? NO_PERMISSION_LABEL : 'Transfer Setup'}
             >
               <ArrowRightLeft size={18} />
               <span>Transfer</span>
@@ -668,7 +683,9 @@ export function SessionDetailView({
             <button
               type="button"
               className="rd-sd-triad-btn rd-sd-rail-btn"
+              disabled={!canOperateCurrentSession}
               onClick={() => {
+                if (!canOperateCurrentSession) return;
                 if (isPreview && onPreviewAction) {
                   onPreviewAction('edit-time', session);
                 } else {
@@ -676,12 +693,17 @@ export function SessionDetailView({
                 }
               }}
               aria-label="Edit start time"
-              title="Edit Start Time"
+              title={!canOperateCurrentSession ? NO_PERMISSION_LABEL : 'Edit Start Time'}
             >
               <PencilLine size={18} />
               <span>Edit Time</span>
             </button>
           </div>
+          {!canOperateCurrentSession && (
+            <div className="rd-inline-alert" role="status" data-testid="session-mode-no-permission" style={{ marginTop: 10 }}>
+              <strong>{NO_PERMISSION_LABEL}:</strong> Operating {isOpenTimer ? 'Open Timer' : 'Fixed Timer'} sessions is restricted for your account.
+            </div>
+          )}
         </section>
 
         {/* ================================================================
@@ -789,7 +811,7 @@ export function SessionDetailView({
                   <dd className="tabular-nums">{session.customerPhone}</dd>
                 </div>
               )}
-              {session.memberCode && (
+              {isAdmin && session.memberCode && (
                 <div>
                   <dt>
                     <User size={13} aria-hidden="true" /> Digital Wallet
@@ -839,7 +861,9 @@ export function SessionDetailView({
               <button
                 type="button"
                 className="btn btn-secondary compact"
+                disabled={!canOperateCurrentSession}
                 onClick={() => {
+                  if (!canOperateCurrentSession) return;
                   if (onOpenFoodItems) {
                     onOpenFoodItems(session);
                   } else if (isPreview && onPreviewAction) {
@@ -849,7 +873,7 @@ export function SessionDetailView({
                 }}
               >
                 <Receipt size={15} />
-                <span>Food &amp; Bill</span>
+                <span>{canOperateCurrentSession ? 'Food & Bill' : NO_PERMISSION_LABEL}</span>
               </button>
             </div>
 
@@ -996,7 +1020,7 @@ export function SessionDetailView({
       </div>
 
       {/* Detached Red Circular End Session Button (Mobile: beside bottom nav pill) */}
-      {navTrailingSlot &&
+      {canOperateCurrentSession && navTrailingSlot &&
         createPortal(
           <button
             type="button"
@@ -1018,6 +1042,7 @@ export function SessionDetailView({
         )}
 
       {/* Detached Red Circular End Session Button (Desktop: floating bottom-right) */}
+      {canOperateCurrentSession && (
       <button
         type="button"
         className="rd-sd-end-desktop-fab"
@@ -1034,6 +1059,7 @@ export function SessionDetailView({
       >
         <Square size={20} fill="currentColor" strokeWidth={2.2} />
       </button>
+      )}
 
       {/* Production Action Modals (Preserving 100% of existing business logic) */}
       {!isPreview && (

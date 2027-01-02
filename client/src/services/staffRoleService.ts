@@ -1,5 +1,16 @@
 import { createContext, useContext } from 'react';
+import {
+  EMPTY_STAFF_PERMISSIONS,
+  FULL_ADMIN_STAFF_PERMISSIONS,
+  type StaffAccessPermissions,
+  type StaffOperationalModeKey,
+  type StaffOperationalPageKey,
+} from '@rd-dashboard/shared';
 import { getFirebaseIdToken } from './firebase.ts';
+import {
+  hasOperationalModeAccess,
+  hasOperationalPageAccess,
+} from '../utils/staffAccessModel.ts';
 import {
   getSupabasePublishableKey,
   getSupabaseUrl,
@@ -138,6 +149,11 @@ export interface StaffAuthRoleContextValue {
   readonly isAdmin: boolean;
   readonly isStaff: boolean;
   readonly roleLabel: string;
+  readonly permissions: StaffAccessPermissions;
+  readonly hasModePermission: (mode: StaffOperationalModeKey) => boolean;
+  readonly hasPagePermission: (page: StaffOperationalPageKey) => boolean;
+  readonly globalDeploymentGeneration?: number;
+  readonly forceDeploymentLogout?: (message?: string) => Promise<void>;
 }
 
 const defaultRoleContext: StaffAuthRoleContextValue = {
@@ -145,7 +161,39 @@ const defaultRoleContext: StaffAuthRoleContextValue = {
   isAdmin: false,
   isStaff: false,
   roleLabel: 'Unauthorized',
+  permissions: EMPTY_STAFF_PERMISSIONS,
+  hasModePermission: () => false,
+  hasPagePermission: () => false,
+  globalDeploymentGeneration: 0,
 };
+
+export function createStaffAuthRoleContextValue(params: {
+  readonly role: VerifiedAccountRole | null;
+  readonly roleLabel: string;
+  readonly permissions?: StaffAccessPermissions | null;
+  readonly globalDeploymentGeneration?: number;
+  readonly forceDeploymentLogout?: (message?: string) => Promise<void>;
+}): StaffAuthRoleContextValue {
+  const isAdmin = params.role === 'admin';
+  const isStaff = params.role === 'staff';
+  const effectivePermissions: StaffAccessPermissions = isAdmin
+    ? FULL_ADMIN_STAFF_PERMISSIONS
+    : isStaff
+      ? (params.permissions ?? EMPTY_STAFF_PERMISSIONS)
+      : EMPTY_STAFF_PERMISSIONS;
+
+  return {
+    role: params.role,
+    isAdmin,
+    isStaff,
+    roleLabel: params.roleLabel,
+    permissions: effectivePermissions,
+    hasModePermission: (mode) => hasOperationalModeAccess(params.role, effectivePermissions, mode),
+    hasPagePermission: (page) => hasOperationalPageAccess(params.role, effectivePermissions, page),
+    globalDeploymentGeneration: params.globalDeploymentGeneration ?? 0,
+    forceDeploymentLogout: params.forceDeploymentLogout,
+  };
+}
 
 export const StaffAuthRoleContext = createContext<StaffAuthRoleContextValue>(defaultRoleContext);
 

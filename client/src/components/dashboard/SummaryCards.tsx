@@ -7,6 +7,8 @@ interface SummaryCardsProps {
   attentionCount?: number;
   conflictsCount?: number;
   onNavigate?: (view: FullAppRoute) => void;
+  canNavigateSessions?: boolean;
+  canNavigateAvailability?: boolean;
 }
 
 export function SummaryCards({
@@ -14,6 +16,8 @@ export function SummaryCards({
   attentionCount = 0,
   conflictsCount = 0,
   onNavigate,
+  canNavigateSessions = true,
+  canNavigateAvailability = true,
 }: SummaryCardsProps) {
   const totalSetups = summary.totalSetupsCount || 16;
   const totalAlerts = conflictsCount > 0 ? conflictsCount : attentionCount;
@@ -28,7 +32,8 @@ export function SummaryCards({
       <button
         type="button"
         className="rd-hd-kpi-card"
-        onClick={() => onNavigate?.('sessions')}
+        disabled={!canNavigateSessions}
+        onClick={() => canNavigateSessions && onNavigate?.('sessions')}
         aria-label={`Active Sessions: ${summary.activeSessionsCount}`}
       >
         <div className="rd-hd-kpi-top">
@@ -47,7 +52,8 @@ export function SummaryCards({
       <button
         type="button"
         className="rd-hd-kpi-card"
-        onClick={() => onNavigate?.('availability')}
+        disabled={!canNavigateAvailability}
+        onClick={() => canNavigateAvailability && onNavigate?.('availability')}
         aria-label={`Available Setups: ${summary.availableSetupsCount} of ${totalSetups}`}
       >
         <div className="rd-hd-kpi-top">
