@@ -15,11 +15,22 @@ import {
 } from '@rd-dashboard/database';
 import { getIO } from '../sockets/index.js';
 import { SOCKET_EVENTS, isShopClosed } from '@rd-dashboard/shared';
-import { requireRole } from '../middleware/auth.js';
+import { requireRole, requireStaffMode, type RoleScopedRequest } from '../middleware/auth.js';
 import { scheduleGoogleSheetsMirror } from '../services/googleSheetsSync.js';
 
 export const sessionsRouter = Router();
 sessionsRouter.use(requireRole(['admin', 'staff']));
+
+function rejectNonAdminConflictOverride(req: RoleScopedRequest, res: Response): boolean {
+  if (Boolean(req.body?.overrideConflict) && req.userRole !== 'admin') {
+    res.status(403).json({
+      error: 'Administrator permission is required to override booking conflicts.',
+      code: 'ROLE_FORBIDDEN',
+    });
+    return true;
+  }
+  return false;
+}
 
 // GET active sessions
 sessionsRouter.get('/active', (_req: Request, res: Response) => {
@@ -32,7 +43,10 @@ sessionsRouter.get('/active', (_req: Request, res: Response) => {
 });
 
 // POST start session (manual staff click, supports single or multi-setup)
-sessionsRouter.post('/', (req: Request, res: Response) => {
+sessionsRouter.post(
+  '/',
+  requireStaffMode((req) => (req.body?.mode === 'OPEN_ENDED' ? 'openTimer' : 'fixedTimer')),
+  (req: Request, res: Response) => {
   try {
     if (isShopClosed()) {
       return res.status(403).json({ error: 'Shop is closed. Operating hours: 10:00 AM – 11:30 PM IST.' });
@@ -170,6 +184,7 @@ sessionsRouter.get('/:id/check-conflict', (req: Request, res: Response) => {
 // POST extend session
 sessionsRouter.post('/:id/extend', (req: Request, res: Response) => {
   try {
+    if (rejectNonAdminConflictOverride(req as RoleScopedRequest, res)) return;
     if (isShopClosed()) {
       return res.status(403).json({ error: 'Shop is closed. Operating hours: 10:00 AM – 11:30 PM IST.' });
     }
@@ -247,6 +262,7 @@ sessionsRouter.post('/:id/players/remove', (req: Request, res: Response) => {
 // POST transfer setup
 sessionsRouter.post('/:id/transfer', (req: Request, res: Response) => {
   try {
+    if (rejectNonAdminConflictOverride(req as RoleScopedRequest, res)) return;
     const sessionId = String(req.params.id);
     const targetStationId = String(req.body.targetStationId);
     const reason = String(req.body.reason || 'Staff Adjustment');

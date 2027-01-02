@@ -1,7 +1,10 @@
 import {
   callSupabaseRpcWithCallerToken,
+  DEPLOYMENT_INVALIDATED_MESSAGE,
+  fetchDeploymentSessionStateEdge,
   jsonResponse,
   type PagesHandler,
+  parseStaffRolePayload,
   readJsonObjectBody,
   resolveBackendConfig,
   verifyFirebaseJwtEdge,
@@ -72,6 +75,30 @@ export const onRequestPost: PagesHandler = async (context) => {
       );
     }
 
+    const deploymentCutoffState = cfg.serviceRoleKey
+      ? await fetchDeploymentSessionStateEdge(context.env)
+      : null;
+
+    if (
+      deploymentCutoffState
+      && deploymentCutoffState.ok
+      && deploymentCutoffState.supported
+      && deploymentCutoffState.state.minAuthTimeEpoch > 0
+      && jwtCheck.identity.authTime < deploymentCutoffState.state.minAuthTimeEpoch
+    ) {
+      return jsonResponse(
+        {
+          allowed: false,
+          role: null,
+          code: 'DEPLOYMENT_INVALIDATED',
+          error: DEPLOYMENT_INVALIDATED_MESSAGE,
+          globalDeploymentGeneration: deploymentCutoffState.state.generation,
+          minAuthTimeEpoch: deploymentCutoffState.state.minAuthTimeEpoch,
+        },
+        401,
+      );
+    }
+
     const roleRpc = await callSupabaseRpcWithCallerToken<unknown>(
       'rd_get_current_firebase_role',
       token,
@@ -79,23 +106,15 @@ export const onRequestPost: PagesHandler = async (context) => {
     );
 
     if (roleRpc.ok) {
-      if (roleRpc.data && typeof roleRpc.data === 'object' && !Array.isArray(roleRpc.data)) {
-        const obj = roleRpc.data as Record<string, unknown>;
-        if (obj.active === false) {
-          return jsonResponse(
-            { allowed: false, role: null, code: 'ACCOUNT_INACTIVE', error: 'This staff account is currently inactive.' },
-            403,
-          );
-        }
-        const roleFromObj = parseVerifiedRole(obj.role);
-        if (roleFromObj) {
-          return jsonResponse({ allowed: true, role: roleFromObj }, 200);
-        }
+      const parsed = parseStaffRolePayload(roleRpc.data);
+      if (parsed.status === 'INACTIVE') {
+        return jsonResponse(
+          { allowed: false, role: null, code: 'ACCOUNT_INACTIVE', error: 'This staff account is currently inactive.' },
+          403,
+        );
       }
-
-      const role = parseVerifiedRole(roleRpc.data);
-      if (role) {
-        return jsonResponse({ allowed: true, role }, 200);
+      if (parsed.status === 'VALID') {
+        return jsonResponse({ allowed: true, role: parsed.role }, 200);
       }
 
       return jsonResponse(

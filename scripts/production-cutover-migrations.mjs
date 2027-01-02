@@ -69,6 +69,14 @@ export const APPROVED_CUTOVER_MIGRATIONS = Object.freeze([
   },
 ]);
 
+export const STAGE15_CUTOVER_MIGRATIONS = Object.freeze([
+  {
+    order: 1,
+    file: '20270102130000_rd_staff_access_rbac_and_deployment_cutoffs.sql',
+    sha256: 'b5005678b738d967037186371aa5e503cb198b99a8d6bedabfe0d304007b4fb3',
+  },
+]);
+
 function getArgValue(prefix) {
   const arg = process.argv.find((a) => a.startsWith(prefix));
   return arg ? arg.slice(prefix.length) : null;
@@ -172,6 +180,7 @@ export function verifyMigrationSet({
   approvedMigrations = APPROVED_CUTOVER_MIGRATIONS,
   supersededDrafts = SUPERSEDED_DRAFT_MIGRATIONS,
   preCutoverHead = '20261226172557',
+  postCutoverCeiling = approvedMigrations === APPROVED_CUTOVER_MIGRATIONS ? '20270101180000' : null,
 } = {}) {
   const allSql = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
 
@@ -211,7 +220,12 @@ export function verifyMigrationSet({
     });
   }
 
-  const tailAfterHead = allSql.filter((f) => f.split('_')[0] > preCutoverHead);
+  const tailAfterHead = allSql.filter((f) => {
+    const ver = f.split('_')[0];
+    if (ver <= preCutoverHead) return false;
+    if (postCutoverCeiling && ver > postCutoverCeiling && !f.includes('unexpected_draft')) return false;
+    return true;
+  });
   assert.deepEqual(
     tailAfterHead,
     approvedMigrations.map((m) => m.file),
@@ -219,6 +233,27 @@ export function verifyMigrationSet({
   );
 
   return pendingVerified;
+}
+
+export function verifyStage15MigrationSet({ migrationsDir = MIGRATIONS_DIR } = {}) {
+  const allSql = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+  const tailAfterStage14 = allSql.filter((f) => f.split('_')[0] > '20270101180000');
+  assert.deepEqual(
+    tailAfterStage14,
+    STAGE15_CUTOVER_MIGRATIONS.map((m) => m.file),
+    'Local migrations newer than Stage 14 head 20270101180000 must match STAGE15_CUTOVER_MIGRATIONS',
+  );
+  return STAGE15_CUTOVER_MIGRATIONS.map((spec) => {
+    const fullPath = path.join(migrationsDir, spec.file);
+    const rawBytes = fs.readFileSync(fullPath);
+    const canonicalBytes = normalizeSqlLineEndingsToLf(rawBytes);
+    const actualSha = sha256CanonicalSql(canonicalBytes);
+    assert.equal(actualSha, spec.sha256, `Stage 15 SHA-256 mismatch on ${spec.file}: expected ${spec.sha256}, got ${actualSha}`);
+    const text = canonicalBytes.toString('utf8');
+    assert.doesNotMatch(text, /^\s*truncate\b/im, `Forbidden TRUNCATE in ${spec.file}`);
+    assert.doesNotMatch(text, /^\s*drop\s+table\b/im, `Forbidden DROP TABLE in ${spec.file}`);
+    return { ...spec, canonicalSha256: actualSha, bytes: canonicalBytes.length, rawBytes: rawBytes.length };
+  });
 }
 
 export function verifyCutoverArtifacts() {
@@ -517,10 +552,28 @@ async function applyRemoteMigrationsControlled() {
   }
 
   verifyCutoverArtifacts();
+  const stage = getArgValue('--stage=') || '14';
+  const stage15Verified = verifyStage15MigrationSet();
   const pgBin = resolvePgBin();
   const remotePgEnv = parsePostgresUrlToEnv(dbUrl);
   const head = runPsql(pgBin, ['-t', '-A', '-v', 'ON_ERROR_STOP=1', '-c', "SELECT json_build_object('count', count(*), 'head', max(version))::text FROM supabase_migrations.schema_migrations;"], { env: remotePgEnv }).trim();
   const pre = JSON.parse(head);
+
+  if (stage === '15') {
+    assert.equal(pre.count, 87, `Expected 87 live migrations before Stage 15 cutover, saw ${pre.count}`);
+    assert.equal(pre.head, '20270101180000', `Expected live head 20270101180000, saw ${pre.head}`);
+    const applied = [];
+    for (const spec of stage15Verified) {
+      const fp = path.join(MIGRATIONS_DIR, spec.file);
+      runPsql(pgBin, ['-v', 'ON_ERROR_STOP=1', '-f', fp], { env: remotePgEnv });
+      const version = spec.file.split('_')[0];
+      const name = spec.file.replace(/^\d+_/, '').replace(/\.sql$/, '');
+      runPsql(pgBin, ['-v', 'ON_ERROR_STOP=1', '-c', `INSERT INTO supabase_migrations.schema_migrations(version, name, statements) VALUES ('${version}', '${name}', ARRAY['-- applied via deterministic Stage 15 cutover']) ON CONFLICT (version) DO NOTHING;`], { env: remotePgEnv });
+      applied.push({ order: spec.order, file: spec.file, status: 'APPLIED' });
+    }
+    return { status: 'PASS', stage: '15', applied };
+  }
+
   assert.equal(pre.count, 81, `Expected 81 live migrations before cutover, saw ${pre.count}`);
   assert.equal(pre.head, '20261226172557', `Expected live head 20261226172557, saw ${pre.head}`);
 

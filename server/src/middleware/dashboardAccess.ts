@@ -1,9 +1,18 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { NextFunction, Request, Response } from 'express';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import {
+  FULL_ADMIN_STAFF_PERMISSIONS,
+  STAFF_OPERATIONAL_MODE_KEYS,
+  STAFF_OPERATIONAL_PAGE_KEYS,
+  type StaffAccessPermissions,
+  type StaffOperationalModeKey,
+  type StaffOperationalPageKey,
+} from '@rd-dashboard/shared';
 import { config } from '../config/index.js';
 import type { RoleScopedRequest, UserRole } from './auth.js';
 import {
+  DEPLOYMENT_INVALIDATED_MESSAGE,
   DeviceSessionBackendError,
   deviceSessionRegistry,
   sanitizeSessionId,
@@ -465,8 +474,9 @@ export function clearLoginAttempts(request: Request): void {
 }
 
 export type AuthorizedFirebaseUserResult =
-  | { readonly ok: true; readonly identity: FirebaseDashboardIdentity }
+  | { readonly ok: true; readonly identity: FirebaseDashboardIdentity; readonly authTime: number | null }
   | FirebaseIdTokenVerificationFailure
+  | { readonly ok: false; readonly status: 401; readonly code: 'DEPLOYMENT_INVALIDATED'; readonly error: string }
   | { readonly ok: false; readonly status: 403; readonly code: 'ROLE_UNAUTHORIZED'; readonly error: string }
   | {
       readonly ok: false;
@@ -474,6 +484,163 @@ export type AuthorizedFirebaseUserResult =
       readonly code: 'ROLE_VERIFICATION_UNAVAILABLE';
       readonly error: string;
     };
+
+export function decodeVerifiedJwtAuthTime(token: string): number | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(Buffer.from(b64, 'base64').toString('utf8')) as { auth_time?: unknown };
+    return typeof json.auth_time === 'number' && Number.isFinite(json.auth_time)
+      ? Math.floor(json.auth_time)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function verifyServerReleaseInvalidationSecret(providedSecret: string): boolean {
+  const configured = String(process.env.DEPLOYMENT_INVALIDATION_SECRET || '').trim();
+  const provided = providedSecret.trim();
+  if (!configured || !provided) return false;
+  const hashA = createHash('sha256').update(configured, 'utf8').digest();
+  const hashB = createHash('sha256').update(provided, 'utf8').digest();
+  return timingSafeEqual(hashA, hashB) && Buffer.byteLength(configured, 'utf8') === Buffer.byteLength(provided, 'utf8');
+}
+
+export async function checkServerDeploymentCutoff(
+  authTime: number | null,
+): Promise<{ readonly invalidated: boolean; readonly generation: number; readonly minAuthTimeEpoch: number }> {
+  const memState = deviceSessionRegistry.getDeploymentCutoffState();
+  if (memState.minAuthTimeEpoch > 0 && authTime !== null && authTime < memState.minAuthTimeEpoch) {
+    return {
+      invalidated: true,
+      generation: memState.generation,
+      minAuthTimeEpoch: memState.minAuthTimeEpoch,
+    };
+  }
+
+  const supabaseUrl = String(process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+  const serviceKey = String(process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supabaseUrl || !serviceKey || authTime === null) {
+    return { invalidated: false, generation: memState.generation, minAuthTimeEpoch: memState.minAuthTimeEpoch };
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/rest/v1/rpc/rd_get_deployment_session_state`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      },
+      body: '{}',
+    });
+    if (!res.ok) {
+      return { invalidated: false, generation: 0, minAuthTimeEpoch: 0 };
+    }
+    const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const minAuthTimeEpoch =
+      typeof raw?.minAuthTimeEpoch === 'number' && Number.isFinite(raw.minAuthTimeEpoch)
+        ? Math.floor(raw.minAuthTimeEpoch)
+        : 0;
+    const generation =
+      typeof raw?.generation === 'number' && Number.isFinite(raw.generation)
+        ? Math.floor(raw.generation)
+        : 0;
+    return {
+      invalidated: minAuthTimeEpoch > 0 && authTime < minAuthTimeEpoch,
+      generation,
+      minAuthTimeEpoch,
+    };
+  } catch {
+    return { invalidated: false, generation: 0, minAuthTimeEpoch: 0 };
+  }
+}
+
+function sanitizeServerStaffAccessPermissions(raw: unknown): StaffAccessPermissions {
+  const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const validModeSet = new Set<string>(STAFF_OPERATIONAL_MODE_KEYS);
+  const validPageSet = new Set<string>(STAFF_OPERATIONAL_PAGE_KEYS);
+  const allowedModes: StaffOperationalModeKey[] = Array.isArray(row.allowedModes)
+    ? row.allowedModes.filter((item): item is StaffOperationalModeKey => typeof item === 'string' && validModeSet.has(item))
+    : [];
+  const allowedPages: StaffOperationalPageKey[] = Array.isArray(row.allowedPages)
+    ? row.allowedPages.filter((item): item is StaffOperationalPageKey => typeof item === 'string' && validPageSet.has(item))
+    : [];
+  return {
+    allowedModes: [...new Set(allowedModes)],
+    allowedPages: [...new Set(allowedPages)],
+  };
+}
+
+async function resolveServerStaffAccessPermissions(
+  token: string,
+  role: UserRole,
+): Promise<
+  | { readonly ok: true; readonly permissions: StaffAccessPermissions }
+  | { readonly ok: false; readonly status: 403 | 503; readonly code: string; readonly error: string }
+> {
+  if (role === 'admin') {
+    return { ok: true, permissions: FULL_ADMIN_STAFF_PERMISSIONS };
+  }
+  const supabaseUrl = String(process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+  const publishableKey = String(
+    process.env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_SECRET_KEY || '',
+  ).trim();
+
+  if (!supabaseUrl || !publishableKey) {
+    return { ok: true, permissions: { allowedModes: [], allowedPages: [] } };
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/rest/v1/rpc/rd_get_current_staff_access`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: publishableKey,
+        Authorization: `Bearer ${token}`,
+      },
+      body: '{}',
+    });
+    const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) {
+      const pgCode = String(payload?.code || '').toUpperCase();
+      if (pgCode === 'PGRST202' || pgCode === '42883' || res.status === 404) {
+        return { ok: true, permissions: { allowedModes: [], allowedPages: [] } };
+      }
+      if (pgCode === '42501' || res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'ROLE_UNAUTHORIZED',
+          error: 'This staff account does not have active permissions.',
+        };
+      }
+      return {
+        ok: false,
+        status: 503,
+        code: 'ROLE_VERIFICATION_UNAVAILABLE',
+        error: 'Could not verify staff operational permissions.',
+      };
+    }
+
+    return { ok: true, permissions: sanitizeServerStaffAccessPermissions(payload) };
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      code: 'ROLE_VERIFICATION_UNAVAILABLE',
+      error: 'Could not verify staff operational permissions.',
+    };
+  }
+}
 
 export async function verifyAuthorizedFirebaseUserDetailed(
   token: unknown,
@@ -486,6 +653,17 @@ export async function verifyAuthorizedFirebaseUserDetailed(
       status: 401,
       code: 'FIREBASE_AUTH_REQUIRED',
       error: 'Firebase authentication is required.',
+    };
+  }
+
+  const authTime = decodeVerifiedJwtAuthTime(token);
+  const cutoffCheck = await checkServerDeploymentCutoff(authTime);
+  if (cutoffCheck.invalidated) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'DEPLOYMENT_INVALIDATED',
+      error: DEPLOYMENT_INVALIDATED_MESSAGE,
     };
   }
 
@@ -513,6 +691,7 @@ export async function verifyAuthorizedFirebaseUserDetailed(
       ...verified.identity,
       role: roleRes.role,
     },
+    authTime,
   };
 }
 
@@ -543,6 +722,18 @@ export async function requireDashboardAccess(request: Request, response: Respons
       return;
     }
     const identity = verified.identity;
+    const authTime = decodeVerifiedJwtAuthTime(token);
+
+    const cutoffCheck = await checkServerDeploymentCutoff(authTime);
+    if (cutoffCheck.invalidated) {
+      response.status(401).json({
+        error: DEPLOYMENT_INVALIDATED_MESSAGE,
+        code: 'DEPLOYMENT_INVALIDATED',
+        globalDeploymentGeneration: cutoffCheck.generation,
+        minAuthTimeEpoch: cutoffCheck.minAuthTimeEpoch,
+      });
+      return;
+    }
 
     const roleRes = await resolveVerifiedFirebaseAccountRoleDetailed(token);
     if (roleRes.status === 'UNAVAILABLE') {
@@ -560,6 +751,15 @@ export async function requireDashboardAccess(request: Request, response: Respons
       return;
     }
     const role = roleRes.role;
+
+    const permsRes = await resolveServerStaffAccessPermissions(token, role);
+    if (!permsRes.ok) {
+      response.status(permsRes.status).json({
+        error: permsRes.error,
+        code: permsRes.code,
+      });
+      return;
+    }
 
     const headerSessionRaw = request.headers['x-rd-device-session-id'];
     const headerSessionId = typeof headerSessionRaw === 'string' ? sanitizeSessionId(headerSessionRaw) : null;
@@ -583,8 +783,16 @@ export async function requireDashboardAccess(request: Request, response: Respons
           identity.uid,
           headerSessionId,
           headerVersion,
+          authTime,
         );
         if (!sessionCheck.valid) {
+          if (sessionCheck.deploymentInvalidated) {
+            response.status(401).json({
+              error: sessionCheck.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+              code: 'DEPLOYMENT_INVALIDATED',
+            });
+            return;
+          }
           response.status(409).json({
             error: sessionCheck.message || SESSION_SUPERSEDED_MESSAGE,
             code: 'SESSION_SUPERSEDED',
@@ -610,6 +818,7 @@ export async function requireDashboardAccess(request: Request, response: Respons
     const scoped = request as RoleScopedRequest;
     scoped.firebaseUid = identity.uid;
     scoped.userRole = role;
+    scoped.staffPermissions = permsRes.permissions;
     if (headerSessionId) {
       scoped.deviceSessionId = headerSessionId;
     }

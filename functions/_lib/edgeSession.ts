@@ -10,6 +10,7 @@ export interface PagesEnv {
   FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY?: string;
   DEVICE_SESSION_TTL_HOURS?: string;
   RD_POS_WALLET_SPLIT_MIGRATION_APPLIED?: string;
+  DEPLOYMENT_INVALIDATION_SECRET?: string;
   RD_FIREBASE_JWKS_URL?: string;
   RD_IDENTITY_TOOLKIT_BASE_URL?: string;
   RD_OAUTH2_TOKEN_URL?: string;
@@ -782,11 +783,275 @@ export async function callServiceRoleRpc<T>(
   return { ok: true, data: (await response.json()) as T };
 }
 
+export const DEPLOYMENT_INVALIDATED_MESSAGE =
+  'A new application version has been deployed. Please sign in again to continue.';
+
+export interface DeploymentSessionState {
+  readonly generation: number;
+  readonly minAuthTimeEpoch: number;
+  readonly lastReleaseId: string | null;
+  readonly lastCommitSha: string | null;
+  readonly lastDeploymentUrl: string | null;
+  readonly invalidatedAtIso: string | null;
+  readonly invalidatedBy: string | null;
+  readonly updatedAtIso: string | null;
+}
+
+export interface AdvanceDeploymentCutoffResult {
+  readonly ok: boolean;
+  readonly idempotentReplay: boolean;
+  readonly releaseId: string;
+  readonly generation: number;
+  readonly minAuthTimeEpoch: number;
+  readonly invalidatedSessionsCount: number;
+}
+
+export async function constantTimeEqualEdge(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const encoder = new TextEncoder();
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= (bytesA[i] ?? 0) ^ (bytesB[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+export async function fetchDeploymentSessionStateEdge(env: PagesEnv): Promise<
+  | { readonly ok: true; readonly supported: boolean; readonly state: DeploymentSessionState }
+  | { readonly ok: false; readonly status: number; readonly code: string; readonly error: string }
+> {
+  const rpcRes = await callServiceRoleRpc<Partial<DeploymentSessionState>>(
+    'rd_get_deployment_session_state',
+    {},
+    env,
+  );
+  if (!rpcRes.ok) {
+    if (rpcRes.code === 'MIGRATION_NOT_APPLIED') {
+      return {
+        ok: true,
+        supported: false,
+        state: {
+          generation: 0,
+          minAuthTimeEpoch: 0,
+          lastReleaseId: null,
+          lastCommitSha: null,
+          lastDeploymentUrl: null,
+          invalidatedAtIso: null,
+          invalidatedBy: null,
+          updatedAtIso: null,
+        },
+      };
+    }
+    return rpcRes;
+  }
+
+  const raw = rpcRes.data && typeof rpcRes.data === 'object' ? rpcRes.data : {};
+  const generation = typeof raw.generation === 'number' && Number.isFinite(raw.generation)
+    ? Math.max(0, Math.floor(raw.generation))
+    : 0;
+  const minAuthTimeEpoch = typeof raw.minAuthTimeEpoch === 'number' && Number.isFinite(raw.minAuthTimeEpoch)
+    ? Math.max(0, Math.floor(raw.minAuthTimeEpoch))
+    : 0;
+
+  return {
+    ok: true,
+    supported: true,
+    state: {
+      generation,
+      minAuthTimeEpoch,
+      lastReleaseId: typeof raw.lastReleaseId === 'string' ? raw.lastReleaseId : null,
+      lastCommitSha: typeof raw.lastCommitSha === 'string' ? raw.lastCommitSha : null,
+      lastDeploymentUrl: typeof raw.lastDeploymentUrl === 'string' ? raw.lastDeploymentUrl : null,
+      invalidatedAtIso: typeof raw.invalidatedAtIso === 'string' ? raw.invalidatedAtIso : null,
+      invalidatedBy: typeof raw.invalidatedBy === 'string' ? raw.invalidatedBy : null,
+      updatedAtIso: typeof raw.updatedAtIso === 'string' ? raw.updatedAtIso : null,
+    },
+  };
+}
+
+export async function advanceDeploymentCutoffEdge(
+  params: {
+    readonly releaseId: string;
+    readonly commitSha?: string | null;
+    readonly deploymentUrl?: string | null;
+    readonly environment: string;
+    readonly actor?: string | null;
+    readonly minAuthTimeEpoch?: number | null;
+  },
+  env: PagesEnv,
+) {
+  return callServiceRoleRpc<AdvanceDeploymentCutoffResult>(
+    'rd_backend_advance_deployment_cutoff',
+    {
+      p_release_id: params.releaseId,
+      p_commit_sha: params.commitSha ?? null,
+      p_deployment_url: params.deploymentUrl ?? null,
+      p_environment: params.environment,
+      p_actor: params.actor ?? 'cloudflare-release-cutover',
+      p_min_auth_time_epoch:
+        typeof params.minAuthTimeEpoch === 'number' && Number.isFinite(params.minAuthTimeEpoch)
+          ? Math.floor(params.minAuthTimeEpoch)
+          : null,
+    },
+    env,
+  );
+}
+
+export async function createOrLookupFirebaseStaffUserEdge(
+  params: {
+    readonly email: string;
+    readonly password: string;
+    readonly displayName?: string | null;
+  },
+  env: PagesEnv,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly uid: string;
+      readonly email: string;
+      readonly displayName: string | null;
+      readonly createdNew: boolean;
+    }
+  | { readonly ok: false; readonly status: number; readonly code: string; readonly error: string }
+> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const cfg = resolveBackendConfig(env);
+  const access = await mintGoogleAdminAccessToken(env);
+  if (!access.ok) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'FIREBASE_ADMIN_UNAVAILABLE',
+      error: `Firebase Admin SDK credential is required to provision accounts (${access.reason}).`,
+    };
+  }
+
+  try {
+    const lookupRes = await fetch(
+      `${cfg.identityToolkitBaseUrl}/projects/${encodeURIComponent(cfg.firebaseProjectId)}/accounts:lookup`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${access.accessToken}`,
+        },
+        body: JSON.stringify({ email: [normalizedEmail] }),
+      },
+    );
+
+    if (lookupRes.ok) {
+      const lookupJson = (await lookupRes.json().catch(() => ({}))) as {
+        users?: Array<{ localId?: string; email?: string; displayName?: string; disabled?: boolean }>;
+      };
+      const existingUser = Array.isArray(lookupJson.users) ? lookupJson.users[0] : undefined;
+      if (existingUser?.localId) {
+        if (existingUser.disabled) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'FIREBASE_USER_DISABLED',
+            error: 'An existing Firebase user with this email is disabled in Firebase Authentication.',
+          };
+        }
+        return {
+          ok: true,
+          uid: existingUser.localId,
+          email: (existingUser.email || normalizedEmail).toLowerCase(),
+          displayName: existingUser.displayName || params.displayName?.trim() || null,
+          createdNew: false,
+        };
+      }
+    }
+
+    const createPayload: Record<string, unknown> = {
+      email: normalizedEmail,
+      password: params.password,
+      emailVerified: true,
+      disabled: false,
+    };
+    if (params.displayName?.trim()) {
+      createPayload.displayName = params.displayName.trim();
+    }
+
+    const createRes = await fetch(
+      `${cfg.identityToolkitBaseUrl}/projects/${encodeURIComponent(cfg.firebaseProjectId)}/accounts`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${access.accessToken}`,
+        },
+        body: JSON.stringify(createPayload),
+      },
+    );
+
+    const createJson = (await createRes.json().catch(() => ({}))) as {
+      localId?: string;
+      email?: string;
+      displayName?: string;
+      error?: { message?: string };
+    };
+
+    if (!createRes.ok || !createJson.localId) {
+      const errMsg = createJson?.error?.message || `HTTP_${createRes.status}`;
+      return {
+        ok: false,
+        status: createRes.status >= 400 && createRes.status < 500 ? 400 : 503,
+        code: 'FIREBASE_USER_PROVISION_FAILED',
+        error: `Could not create Firebase account (${errMsg}).`,
+      };
+    }
+
+    // Never store admin/staff privileges in custom claims; keep neutral technical marker only.
+    await fetch(
+      `${cfg.identityToolkitBaseUrl}/projects/${encodeURIComponent(cfg.firebaseProjectId)}/accounts:update`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${access.accessToken}`,
+        },
+        body: JSON.stringify({
+          localId: createJson.localId,
+          customAttributes: JSON.stringify({ role: 'authenticated' }),
+        }),
+      },
+    ).catch(() => null);
+
+    return {
+      ok: true,
+      uid: createJson.localId,
+      email: (createJson.email || normalizedEmail).toLowerCase(),
+      displayName: createJson.displayName || params.displayName?.trim() || null,
+      createdNew: true,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'FIREBASE_ADMIN_UNAVAILABLE',
+      error: err instanceof Error ? err.message : 'Firebase Admin request failed.',
+    };
+  }
+}
+
 export async function authenticateStaffRequestEdge(
   request: Request,
   env: PagesEnv,
 ): Promise<
-  | { readonly ok: true; readonly uid: string; readonly role: 'admin' | 'staff'; readonly sessionVerClaim: number | null }
+  | {
+      readonly ok: true;
+      readonly uid: string;
+      readonly role: 'admin' | 'staff';
+      readonly sessionVerClaim: number | null;
+      readonly authTime: number;
+    }
   | { readonly ok: false; readonly response: Response }
 > {
   const cfg = resolveBackendConfig(env);
@@ -831,6 +1096,27 @@ export async function authenticateStaffRequestEdge(
   }
 
   const { identity } = jwtCheck;
+
+  const deploymentCutoffState = await fetchDeploymentSessionStateEdge(env);
+  if (
+    deploymentCutoffState.ok
+    && deploymentCutoffState.supported
+    && deploymentCutoffState.state.minAuthTimeEpoch > 0
+    && identity.authTime < deploymentCutoffState.state.minAuthTimeEpoch
+  ) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          code: 'DEPLOYMENT_INVALIDATED',
+          error: DEPLOYMENT_INVALIDATED_MESSAGE,
+          globalDeploymentGeneration: deploymentCutoffState.state.generation,
+          minAuthTimeEpoch: deploymentCutoffState.state.minAuthTimeEpoch,
+        },
+        401,
+      ),
+    };
+  }
 
   if (cfg.revocationEnabled) {
     const revCheck = await checkFirebaseUserRevocationEdge(identity.uid, identity.authTime, env);
@@ -926,7 +1212,13 @@ export async function authenticateStaffRequestEdge(
       };
     }
 
-    return { ok: true, uid: identity.uid, role: parsedRole.role, sessionVerClaim: identity.sessionVerClaim };
+    return {
+      ok: true,
+      uid: identity.uid,
+      role: parsedRole.role,
+      sessionVerClaim: identity.sessionVerClaim,
+      authTime: identity.authTime,
+    };
   } catch {
     return {
       ok: false,
@@ -1060,6 +1352,14 @@ export async function probeCapabilitiesEdge(env: PagesEnv) {
     }
   }
 
+  const deploymentStateRes = supabaseBackendConfigured
+    ? await fetchDeploymentSessionStateEdge(env)
+    : null;
+  const globalDeploymentGeneration = deploymentStateRes?.ok ? deploymentStateRes.state.generation : 0;
+  const deploymentInvalidatedAtIso = deploymentStateRes?.ok ? deploymentStateRes.state.invalidatedAtIso : null;
+  const lastDeploymentReleaseId = deploymentStateRes?.ok ? deploymentStateRes.state.lastReleaseId : null;
+  const deploymentCutoffsSupported = Boolean(deploymentStateRes?.ok && deploymentStateRes.supported);
+
   const deviceSessionsPersistent = Boolean(supabaseBackendConfigured && cfg.publishableKey && deviceSessionsPersistentReady);
   const productionReady = Boolean(deviceSessionsPersistent);
 
@@ -1072,6 +1372,10 @@ export async function probeCapabilitiesEdge(env: PagesEnv) {
     revocationReason: revocationStatus.reason,
     supabaseBackendConfigured,
     walletSplitSupported,
+    deploymentCutoffsSupported,
+    globalDeploymentGeneration,
+    deploymentInvalidatedAtIso,
+    lastDeploymentReleaseId,
     productionReady,
   };
 }

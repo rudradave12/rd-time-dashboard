@@ -9,7 +9,7 @@ import { requireRole } from '../middleware/auth.js';
 import { HistoryFilterParams } from '@rd-dashboard/shared';
 
 export const historyRouter = Router();
-historyRouter.use(requireRole(['admin', 'staff']));
+historyRouter.use(requireRole(['admin']));
 
 // GET /api/history
 historyRouter.get('/', (req: Request, res: Response) => {
