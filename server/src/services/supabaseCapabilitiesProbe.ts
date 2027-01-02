@@ -33,6 +33,65 @@ export interface LiveSupabaseCapabilitiesSnapshot {
   readonly walletSplit: WalletSplitReadinessProbeResult;
 }
 
+export interface DeploymentSessionStateProbeResult {
+  readonly configured: boolean;
+  readonly generation: number;
+  readonly minAuthTimeEpoch: number;
+  readonly invalidatedAtIso: string | null;
+}
+
+export async function probeDeploymentSessionState(
+  options?: SupabaseCapabilitiesProbeOptions,
+): Promise<DeploymentSessionStateProbeResult> {
+  const { supabaseUrl, serviceRoleKey } = resolveEnvCreds(options);
+  if (!supabaseUrl || !serviceRoleKey) {
+    return {
+      configured: false,
+      generation: 0,
+      minAuthTimeEpoch: 0,
+      invalidatedAtIso: null,
+    };
+  }
+
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? 2500;
+  try {
+    const res = await fetchJsonWithTimeout(
+      fetchImpl,
+      `${supabaseUrl}/rest/v1/rpc/rd_get_deployment_session_state`,
+      {
+        method: 'POST',
+        headers: serviceHeaders(serviceRoleKey),
+        body: '{}',
+      },
+      timeoutMs,
+    );
+    if (res.status >= 200 && res.status < 300 && res.body) {
+      const generation = typeof res.body.generation === 'number' && Number.isFinite(res.body.generation)
+        ? Math.max(0, Math.floor(res.body.generation))
+        : 0;
+      const minAuthTimeEpoch = typeof res.body.minAuthTimeEpoch === 'number' && Number.isFinite(res.body.minAuthTimeEpoch)
+        ? Math.max(0, Math.floor(res.body.minAuthTimeEpoch))
+        : 0;
+      return {
+        configured: true,
+        generation,
+        minAuthTimeEpoch,
+        invalidatedAtIso: typeof res.body.invalidatedAtIso === 'string' ? res.body.invalidatedAtIso : null,
+      };
+    }
+  } catch {
+    // Non-fatal readiness telemetry
+  }
+
+  return {
+    configured: true,
+    generation: 0,
+    minAuthTimeEpoch: 0,
+    invalidatedAtIso: null,
+  };
+}
+
 function resolveEnvCreds(options?: SupabaseCapabilitiesProbeOptions) {
   const supabaseUrl = String(options?.supabaseUrl ?? process.env.SUPABASE_URL ?? '')
     .trim()

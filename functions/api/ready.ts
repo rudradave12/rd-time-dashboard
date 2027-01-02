@@ -37,6 +37,8 @@ export const onRequestGet: PagesHandler = async (context) => {
       firebaseAdminRevocationConfigured: probe.revocationConfigured,
       walletSplitSupported: probe.walletSplitSupported,
       firebaseAuthEnabled: true,
+      globalDeploymentGeneration: probe.globalDeploymentGeneration,
+      deploymentInvalidatedAtIso: probe.deploymentInvalidatedAtIso,
       warnings,
     },
     ready ? 200 : 503,

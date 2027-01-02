@@ -6,7 +6,10 @@ import { getConnectedClientsCount } from '../sockets/index.js';
 import { getGoogleSheetsMirrorStatus } from '../services/googleSheetsSync.js';
 import { getDashboardAuthenticationProvider } from '../middleware/dashboardAccess.js';
 import { deviceSessionRegistry } from '../services/deviceSessionService.js';
-import { supabaseCapabilitiesProbe } from '../services/supabaseCapabilitiesProbe.js';
+import {
+  probeDeploymentSessionState,
+  supabaseCapabilitiesProbe,
+} from '../services/supabaseCapabilitiesProbe.js';
 
 export const healthRouter = Router();
 
@@ -30,7 +33,10 @@ healthRouter.get('/health', async (req: Request, res: Response) => {
   const googleSheets = getGoogleSheetsMirrorStatus();
   const protocol = getRequestProtocol(req);
   const sec = getServerSecurityDiagnostics();
-  const probe = await supabaseCapabilitiesProbe.getSnapshot();
+  const [probe, deploymentState] = await Promise.all([
+    supabaseCapabilitiesProbe.getSnapshot(),
+    sec.supabaseBackendConfigured ? probeDeploymentSessionState() : Promise.resolve(null),
+  ]);
   const deviceSessionsPersistentReady = !deviceSessionRegistry.isPersistent || probe.deviceSessions.ready;
   const productionReady = Boolean(
     dbHealth.healthy
@@ -81,6 +87,8 @@ healthRouter.get('/health', async (req: Request, res: Response) => {
       walletSplitSupported: probe.walletSplit.supported,
       corsConfigured: sec.corsConfigured,
       productionReady,
+      globalDeploymentGeneration: deploymentState?.generation ?? 0,
+      deploymentInvalidatedAtIso: deploymentState?.invalidatedAtIso ?? null,
     },
   };
 
@@ -90,7 +98,10 @@ healthRouter.get('/health', async (req: Request, res: Response) => {
 healthRouter.get('/ready', async (_req: Request, res: Response) => {
   const dbHealth = isDatabaseHealthy();
   const sec = getServerSecurityDiagnostics();
-  const probe = await supabaseCapabilitiesProbe.getSnapshot();
+  const [probe, deploymentState] = await Promise.all([
+    supabaseCapabilitiesProbe.getSnapshot(),
+    sec.supabaseBackendConfigured ? probeDeploymentSessionState() : Promise.resolve(null),
+  ]);
   const deviceSessionsPersistentReady = !deviceSessionRegistry.isPersistent || probe.deviceSessions.ready;
   const warnings = [...sec.warnings];
   if (deviceSessionRegistry.isPersistent && !probe.deviceSessions.ready) {
@@ -112,6 +123,8 @@ healthRouter.get('/ready', async (_req: Request, res: Response) => {
     deviceSessionsUnavailable: deviceSessionRegistry.isUnavailable,
     walletSplitSupported: probe.walletSplit.supported,
     firebaseAuthEnabled: sec.firebaseAuthEnabled,
+    globalDeploymentGeneration: deploymentState?.generation ?? 0,
+    deploymentInvalidatedAtIso: deploymentState?.invalidatedAtIso ?? null,
     warnings,
   });
 });

@@ -39,6 +39,8 @@ export interface HealthCapabilitiesInfo {
   walletSplitSupported: boolean;
   corsConfigured: boolean;
   productionReady: boolean;
+  globalDeploymentGeneration?: number;
+  deploymentInvalidatedAtIso?: string | null;
 }
 
 export interface HealthCheckResponse {
