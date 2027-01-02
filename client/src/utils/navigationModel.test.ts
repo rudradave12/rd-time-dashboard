@@ -223,6 +223,8 @@ test('role route gating fails closed when role is unknown/null and enforces Stag
     'pos-financials-setup',
     'pos-financials-exports',
     'food-menu',
+    'conflicts',
+    'tools',
     'settings-setups',
     'settings-digital-wallet',
     'settings-payments',
@@ -231,9 +233,7 @@ test('role route gating fails closed when role is unknown/null and enforces Stag
   ];
   const coreStaffRoutes: FullAppRoute[] = [
     'dashboard',
-    'conflicts',
     'settings',
-    'tools',
     'profile',
     'profile-edit',
     'settings-notifications',

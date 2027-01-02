@@ -3,7 +3,7 @@ import { requireRole } from '../middleware/auth.js';
 import { getAllConflictsFromDb } from '@rd-dashboard/database';
 
 export const conflictsRouter = Router();
-conflictsRouter.use(requireRole(['admin', 'staff']));
+conflictsRouter.use(requireRole(['admin']));
 
 // GET all conflicts
 conflictsRouter.get('/', (_req: Request, res: Response) => {

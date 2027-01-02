@@ -103,6 +103,35 @@ export function buildReleaseMetadata(input) {
   };
 }
 
+export function validateDeploymentInvalidationResult(result, expectedReleaseId) {
+  if (!result || typeof result !== 'object') {
+    throw new Error('Deployment invalidation failed: response payload is missing or not an object.');
+  }
+  if (result.ok !== true) {
+    throw new Error(`Deployment invalidation failed: expected ok=true, got ${JSON.stringify(result.ok)}.`);
+  }
+  if (typeof expectedReleaseId === 'string' && expectedReleaseId.trim()) {
+    if (result.releaseId !== expectedReleaseId) {
+      throw new Error(
+        `Deployment invalidation releaseId mismatch: expected '${expectedReleaseId}', got '${String(result.releaseId || '')}'.`,
+      );
+    }
+  } else if (typeof result.releaseId !== 'string' || !result.releaseId.trim()) {
+    throw new Error('Deployment invalidation failed: missing releaseId in response.');
+  }
+  if (!Number.isInteger(result.generation) || result.generation < 1) {
+    throw new Error(
+      `Deployment invalidation failed: expected positive integer generation, got ${JSON.stringify(result.generation)}.`,
+    );
+  }
+  if (!Number.isInteger(result.minAuthTimeEpoch) || result.minAuthTimeEpoch < 1) {
+    throw new Error(
+      `Deployment invalidation failed: expected positive integer minAuthTimeEpoch, got ${JSON.stringify(result.minAuthTimeEpoch)}.`,
+    );
+  }
+  return result;
+}
+
 export async function invokeReleaseInvalidationEndpoint({
   productionUrl,
   releaseSecret,
@@ -134,7 +163,7 @@ export async function invokeReleaseInvalidationEndpoint({
       `Release invalidation endpoint failed (${res.status}): ${payload?.error || payload?.code || 'Unknown error'}`,
     );
   }
-  return payload;
+  return validateDeploymentInvalidationResult(payload, releaseId);
 }
 
 function runCommandOrThrow(cmd, args, options = {}) {
@@ -188,8 +217,9 @@ function copyDirectoryRecursive(src, dest) {
   }
 }
 
-function resolvePgBin() {
+function resolvePgBin(overrideBinDir = null) {
   const candidates = [
+    overrideBinDir,
     process.env.RD_PG17_BIN_DIR,
     'C:\\Program Files\\PostgreSQL\\17\\bin',
     '/usr/lib/postgresql/17/bin',
@@ -217,49 +247,260 @@ function parsePostgresUrlToEnv(dbUrl) {
   };
 }
 
-function invokeInvalidationViaPostgresSql({ releaseId, commitSha, deploymentUrl, environment, actor }) {
-  const dbUrl = String(process.env.RD_CUTOVER_PG_URL || '').trim();
+function redactPgCredentials(text, pgEnv, rawDbUrl = '') {
+  let out = String(text || '');
+  if (rawDbUrl) {
+    out = out.split(rawDbUrl).join('<REDACTED_PG_URL>');
+  }
+  if (pgEnv?.PGPASSWORD) {
+    out = out.split(pgEnv.PGPASSWORD).join('<REDACTED_PG_PASSWORD>');
+  }
+  out = out.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '<REDACTED_PG_URL>');
+  return out;
+}
+
+function escapeSqlLiteral(val) {
+  return val == null ? 'NULL' : `'${String(val).replace(/'/g, "''")}'`;
+}
+
+export function buildPostgresInvalidationTransactionSql({
+  releaseId,
+  commitSha = null,
+  deploymentUrl = null,
+  environment = 'production',
+  actor = 'manual-wrangler-cutover',
+  minAuthTimeEpoch = null,
+}) {
+  const cleanReleaseId = String(releaseId || '').trim();
+  if (!cleanReleaseId) {
+    throw new Error('releaseId is required to build PostgreSQL invalidation transaction.');
+  }
+  const epochExpr =
+    minAuthTimeEpoch === null || minAuthTimeEpoch === undefined
+      ? 'NULL::bigint'
+      : `${Math.trunc(Number(minAuthTimeEpoch))}::bigint`;
+
+  return [
+    'BEGIN;',
+    '',
+    'DO $$',
+    'BEGIN',
+    "  IF session_user <> 'postgres' THEN",
+    "    RAISE EXCEPTION 'Trusted postgres session required';",
+    '  END IF;',
+    'END;',
+    '$$;',
+    '',
+    "SET LOCAL request.jwt.claim.role = 'service_role';",
+    '',
+    'DO $$',
+    'DECLARE',
+    `  v_expected_release_id text := ${escapeSqlLiteral(cleanReleaseId)};`,
+    '  v_result jsonb;',
+    'BEGIN',
+    '  v_result := public.rd_backend_advance_deployment_cutoff(',
+    '    v_expected_release_id,',
+    `    ${escapeSqlLiteral(commitSha)},`,
+    `    ${escapeSqlLiteral(deploymentUrl)},`,
+    `    ${escapeSqlLiteral(environment)},`,
+    `    ${escapeSqlLiteral(actor)},`,
+    `    ${epochExpr}`,
+    '  );',
+    "  IF v_result IS NULL OR coalesce((v_result->>'ok')::boolean, false) IS DISTINCT FROM true THEN",
+    "    RAISE EXCEPTION 'Deployment cutoff returned non-ok payload.';",
+    '  END IF;',
+    "  IF coalesce(v_result->>'releaseId', '') IS DISTINCT FROM v_expected_release_id THEN",
+    "    RAISE EXCEPTION 'Deployment cutoff releaseId mismatch.';",
+    '  END IF;',
+    "  IF coalesce(v_result->>'generation', '') !~ '^[1-9][0-9]*$' THEN",
+    "    RAISE EXCEPTION 'Deployment cutoff generation must be a positive integer.';",
+    '  END IF;',
+    "  IF coalesce(v_result->>'minAuthTimeEpoch', '') !~ '^[1-9][0-9]*$' THEN",
+    "    RAISE EXCEPTION 'Deployment cutoff minAuthTimeEpoch must be a positive integer.';",
+    '  END IF;',
+    "  PERFORM pg_catalog.set_config('rd.cutover_invalidation_result', v_result::text, true);",
+    'END;',
+    '$$;',
+    '',
+    "SELECT pg_catalog.current_setting('rd.cutover_invalidation_result', true);",
+    '',
+    'COMMIT;',
+    '',
+  ].join('\n');
+}
+
+export function invokeInvalidationViaPostgresSql({
+  releaseId,
+  commitSha = null,
+  deploymentUrl = null,
+  environment = 'production',
+  actor = 'manual-wrangler-cutover',
+  minAuthTimeEpoch = null,
+  pgUrl = process.env.RD_CUTOVER_PG_URL,
+  pgBinDir = null,
+}) {
+  const dbUrl = String(pgUrl || '').trim();
   if (!dbUrl) {
     throw new Error(
       'Neither DEPLOYMENT_INVALIDATION_SECRET nor RD_CUTOVER_PG_URL is available to advance deployment cutoff.',
     );
   }
-  const pgBin = resolvePgBin();
+  const pgBin = resolvePgBin(pgBinDir);
   const psqlBin = path.join(pgBin, process.platform === 'win32' ? 'psql.exe' : 'psql');
-  const remoteEnv = { ...process.env, ...parsePostgresUrlToEnv(dbUrl) };
-  const esc = (val) => (val == null ? 'NULL' : `'${String(val).replace(/'/g, "''")}'`);
-  const sql = `
-    SELECT public.rd_backend_advance_deployment_cutoff(
-      ${esc(releaseId)},
-      ${esc(commitSha)},
-      ${esc(deploymentUrl)},
-      ${esc(environment)},
-      ${esc(actor)},
-      NULL
-    )::text;
-  `;
-  const res = spawnSync(psqlBin, ['-t', '-A', '-v', 'ON_ERROR_STOP=1', '-c', sql], {
+  const pgConnEnv = parsePostgresUrlToEnv(dbUrl);
+  const remoteEnv = { ...process.env, ...pgConnEnv };
+  const sql = buildPostgresInvalidationTransactionSql({
+    releaseId,
+    commitSha,
+    deploymentUrl,
+    environment,
+    actor,
+    minAuthTimeEpoch,
+  });
+
+  const res = spawnSync(psqlBin, ['-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-f', '-'], {
     env: remoteEnv,
+    input: sql,
     encoding: 'utf8',
     stdio: 'pipe',
   });
-  if (res.error) throw res.error;
-  if (res.status !== 0) {
-    throw new Error(`psql rd_backend_advance_deployment_cutoff failed (${res.status}): ${res.stderr || res.stdout}`);
+  if (res.error) {
+    throw new Error(redactPgCredentials(res.error.message, pgConnEnv, dbUrl));
   }
-  return JSON.parse(String(res.stdout || '').trim());
+  if (res.status !== 0) {
+    const detail = redactPgCredentials(`${res.stderr || ''}\n${res.stdout || ''}`.trim(), pgConnEnv, dbUrl);
+    throw new Error(`psql rd_backend_advance_deployment_cutoff failed (${res.status}): ${detail}`);
+  }
+  const lines = String(res.stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const jsonLine = lines[lines.length - 1] || '';
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonLine);
+  } catch {
+    throw new Error('PostgreSQL invalidation fallback did not return valid JSON.');
+  }
+  return validateDeploymentInvalidationResult(parsed, releaseId);
 }
 
-async function fetchJsonWithRetries(url, validateFn, attempts = 6, delayMs = 2000) {
+export function verifyPostgresCutoffPersisted({
+  expectedReleaseId,
+  expectedGeneration,
+  expectedMinAuthTimeEpoch,
+  pgUrl = process.env.RD_CUTOVER_PG_URL,
+  pgBinDir = null,
+}) {
+  const dbUrl = String(pgUrl || '').trim();
+  if (!dbUrl) {
+    throw new Error('RD_CUTOVER_PG_URL is missing for cutoff persistence verification.');
+  }
+  const pgBin = resolvePgBin(pgBinDir);
+  const psqlBin = path.join(pgBin, process.platform === 'win32' ? 'psql.exe' : 'psql');
+  const pgConnEnv = parsePostgresUrlToEnv(dbUrl);
+  const remoteEnv = { ...process.env, ...pgConnEnv };
+  const sql = `
+    SELECT jsonb_build_object(
+      'cutoffGeneration', c.generation,
+      'cutoffMinAuthTimeEpoch', c.min_auth_time_epoch,
+      'cutoffReleaseId', c.last_release_id,
+      'receiptExists', exists(
+        SELECT 1 FROM rd_internal.deployment_invalidation_receipts r
+        WHERE r.release_id = ${escapeSqlLiteral(expectedReleaseId)}
+          AND r.generation = c.generation
+          AND r.min_auth_time_epoch = c.min_auth_time_epoch
+      )
+    )::text
+    FROM rd_internal.deployment_session_cutoffs c
+    WHERE c.id = 1;
+  `;
+  const res = spawnSync(psqlBin, ['-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-f', '-'], {
+    env: remoteEnv,
+    input: sql,
+    encoding: 'utf8',
+    stdio: 'pipe',
+  });
+  if (res.error) {
+    throw new Error(redactPgCredentials(res.error.message, pgConnEnv, dbUrl));
+  }
+  if (res.status !== 0) {
+    const detail = redactPgCredentials(`${res.stderr || ''}\n${res.stdout || ''}`.trim(), pgConnEnv, dbUrl);
+    throw new Error(`psql cutoff persistence check failed (${res.status}): ${detail}`);
+  }
+  const raw = String(res.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+  const row = JSON.parse(raw);
+  if (
+    !row ||
+    row.cutoffReleaseId !== expectedReleaseId ||
+    !Number.isInteger(row.cutoffGeneration) ||
+    row.cutoffGeneration < expectedGeneration ||
+    !Number.isInteger(row.cutoffMinAuthTimeEpoch) ||
+    row.cutoffMinAuthTimeEpoch < expectedMinAuthTimeEpoch ||
+    row.receiptExists !== true
+  ) {
+    throw new Error(
+      `PostgreSQL deployment cutoff persistence verification failed: ${JSON.stringify(row)}`,
+    );
+  }
+  return row;
+}
+
+export async function verifyPostInvalidationReadiness({
+  productionUrl,
+  invalidationResult,
+  expectedReleaseId,
+  fetchImpl = fetch,
+  attempts = 6,
+  delayMs = 1500,
+}) {
+  const validatedInvalidation = validateDeploymentInvalidationResult(
+    invalidationResult,
+    expectedReleaseId,
+  );
+  const baseUrl = String(productionUrl || DEFAULT_PRODUCTION_URL).replace(/\/+$/, '');
+  const readyCheck = await fetchJsonWithRetries(
+    `${baseUrl}/api/ready`,
+    (data) =>
+      Boolean(
+        data &&
+          typeof data === 'object' &&
+          data.ready === true &&
+          data.deviceSessionsPersistentReady === true &&
+          data.firebaseAdminRevocationConfigured === true &&
+          Number.isInteger(data.globalDeploymentGeneration) &&
+          data.globalDeploymentGeneration >= 1 &&
+          data.globalDeploymentGeneration >= validatedInvalidation.generation,
+      ),
+    attempts,
+    delayMs,
+    fetchImpl,
+  );
+
+  if (!readyCheck.ok || !readyCheck.data) {
+    throw new Error(
+      `Post-invalidation /api/ready verification failed: ${readyCheck.error || 'missing or stale globalDeploymentGeneration'}`,
+    );
+  }
+
+  return readyCheck.data;
+}
+
+async function fetchJsonWithRetries(url, validateFn, attempts = 6, delayMs = 2000, fetchImpl = fetch) {
   let lastError = 'No attempts made.';
   for (let i = 1; i <= attempts; i += 1) {
     try {
-      const res = await fetch(url, { headers: { 'Cache-Control': 'no-cache' } });
-      const data = await res.json().catch(() => null);
-      if (res.ok && validateFn(data)) {
-        return { ok: true, status: res.status, data };
+      const res = await fetchImpl(url, { headers: { 'Cache-Control': 'no-cache' } });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        lastError = `HTTP ${res.status} non-JSON response (${contentType || 'unknown'})`;
+      } else {
+        const data = await res.json().catch(() => null);
+        if (res.ok && validateFn(data)) {
+          return { ok: true, status: res.status, data };
+        }
+        lastError = `HTTP ${res.status}: ${JSON.stringify(data)}`;
       }
-      lastError = `HTTP ${res.status}: ${JSON.stringify(data)}`;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
     }
@@ -320,6 +561,8 @@ async function main() {
     throw new Error('Missing functions/ directory.');
   }
 
+  let deployedToProduction = false;
+  let invalidationVerified = false;
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-pages-stage-'));
   try {
     console.log('2. Staging clean Pages deployment bundle (without wrangler.toml)...');
@@ -378,6 +621,7 @@ async function main() {
       ],
       { cwd: stageDir, capture: true },
     );
+    deployedToProduction = true;
     process.stdout.write(deployOut.stdout || '');
     process.stderr.write(deployOut.stderr || '');
 
@@ -413,7 +657,8 @@ async function main() {
 
     console.log(`5. Triggering idempotent global session invalidation for release ${releaseMeta.releaseId}...`);
     const releaseSecret = String(process.env.DEPLOYMENT_INVALIDATION_SECRET || '').trim();
-    const invalidationResult = releaseSecret
+    const usedPostgresFallback = !releaseSecret;
+    const rawInvalidationResult = releaseSecret
       ? await invokeReleaseInvalidationEndpoint({
           productionUrl,
           releaseSecret,
@@ -430,14 +675,29 @@ async function main() {
           environment,
           actor,
         });
+    const invalidationResult = validateDeploymentInvalidationResult(
+      rawInvalidationResult,
+      releaseMeta.releaseId,
+    );
+
+    let dbCutoffVerification = null;
+    if (usedPostgresFallback || String(process.env.RD_CUTOVER_PG_URL || '').trim()) {
+      dbCutoffVerification = verifyPostgresCutoffPersisted({
+        expectedReleaseId: releaseMeta.releaseId,
+        expectedGeneration: invalidationResult.generation,
+        expectedMinAuthTimeEpoch: invalidationResult.minAuthTimeEpoch,
+      });
+    }
 
     console.log('6. Confirming live /api/ready reflects new globalDeploymentGeneration...');
-    const postReady = await fetchJsonWithRetries(
-      `${productionUrl}/api/ready`,
-      (data) => Boolean(data && data.ready === true && Number(data.globalDeploymentGeneration) >= Number(invalidationResult.generation || 1)),
-      5,
-      1500,
-    );
+    const postReadyData = await verifyPostInvalidationReadiness({
+      productionUrl,
+      invalidationResult,
+      expectedReleaseId: releaseMeta.releaseId,
+      attempts: 6,
+      delayMs: 1500,
+    });
+    invalidationVerified = true;
 
     console.log('\n====================================================================');
     console.log('  PRODUCTION CUTOVER & GLOBAL SESSION INVALIDATION SUCCEEDED');
@@ -447,12 +707,20 @@ async function main() {
         {
           releaseMeta,
           invalidationResult,
-          postReady: postReady.ok ? postReady.data : postReady.error,
+          dbCutoffVerification,
+          postReady: postReadyData,
         },
         null,
         2,
       ),
     );
+  } catch (err) {
+    if (deployedToProduction && !invalidationVerified) {
+      console.error('\n====================================================================');
+      console.error('  DEPLOYED — SESSION INVALIDATION INCOMPLETE');
+      console.error('====================================================================');
+    }
+    throw err;
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

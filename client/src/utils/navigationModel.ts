@@ -508,6 +508,8 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<FullAppRoute> = new Set<FullAppRoute
   'pos-financials-setup',
   'pos-financials-exports',
   'food-menu',
+  'conflicts',
+  'tools',
   'settings-setups',
   'settings-digital-wallet',
   'settings-payments',
@@ -578,8 +580,6 @@ export function canRoleAccessRoute(
     case 'settings-hardware':
       return hasOperationalPageAccess(role, effPerms, 'printSettings');
     case 'dashboard':
-    case 'tools':
-    case 'conflicts':
     case 'settings':
     case 'profile':
     case 'profile-edit':

@@ -431,8 +431,12 @@ function DashboardWorkspace() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  // Supabase Realtime sync for the conflict count.
+  // Supabase Realtime sync for Admin conflict count only.
   useEffect(() => {
+    if (role !== 'admin') {
+      setConflictsCount(0);
+      return;
+    }
     const syncConflicts = async () => {
       try {
         const list = await fetchConflictsApi();
@@ -460,7 +464,7 @@ function DashboardWorkspace() {
       socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, syncConflicts);
       socket.off(SOCKET_EVENTS.SESSIONS_SYNC, syncConflicts);
     };
-  }, []);
+  }, [role]);
 
   const handleOpenBooking = (stationId?: string) => {
     setSelectedStationForBooking(stationId);
@@ -510,7 +514,7 @@ function DashboardWorkspace() {
       isOnline={systemStatus.isOnline}
       socketConnected={systemStatus.socketConnected}
       activeSessionsCount={sessions.length}
-      conflictsCount={conflictsCount}
+      conflictsCount={role === 'admin' ? conflictsCount : 0}
       onSignOut={handleSignOut}
       forceHideMobileNav={isPosFocusedFlow || (effectiveView === 'operations' && isOpsDetailOpen)}
     >
@@ -664,7 +668,7 @@ function DashboardWorkspace() {
             onPrintBooking={(b) => printerService.printBookingTicket(b)}
           />
         )}
-        {effectiveView === 'conflicts' && (
+        {effectiveView === 'conflicts' && role === 'admin' && (
           <ConflictsView onNavigate={navigateTo} onOpenBookingModal={() => handleOpenBooking()} />
         )}
         {effectiveView === 'history' && role === 'admin' && (
@@ -720,12 +724,12 @@ function DashboardWorkspace() {
             onFocusedFlowChange={setIsPosFocusedFlow}
           />
         )}
-        {(effectiveView === 'settings' || effectiveView === 'tools') && (
+        {(effectiveView === 'settings' || (effectiveView === 'tools' && role === 'admin')) && (
           <SettingsView
             onNavigate={navigateTo}
             systemStatus={systemStatus}
             onSignOut={handleSignOut}
-            conflictsCount={conflictsCount}
+            conflictsCount={role === 'admin' ? conflictsCount : 0}
           />
         )}
         {effectiveView === 'profile' && (

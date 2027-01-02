@@ -207,6 +207,7 @@ export function SettingsView({
           route: 'conflicts',
           badgeText: conflictsCount > 0 ? String(conflictsCount) : undefined,
           badgeTone: conflictsCount > 0 ? 'danger' : undefined,
+          adminOnly: true,
         },
         {
           id: 'btn-open-tv-settings',

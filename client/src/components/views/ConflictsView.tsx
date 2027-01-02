@@ -34,6 +34,7 @@ import { getSocket } from '../../services/socket.ts';
 import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { canRoleAccessRoute } from '../../utils/navigationModel.ts';
 import { RescheduleModal } from '../booking/RescheduleModal.tsx';
+import { NoPermissionView } from './NoPermissionView.tsx';
 import { useModalScrollLock } from '../../hooks/useModalScrollLock.ts';
 import '../../styles/conflicts-view.css';
 
@@ -165,6 +166,12 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
   useModalScrollLock(Boolean(pendingConfirm));
 
   const loadData = useCallback(async (silent = false) => {
+    if (!isAdmin) {
+      setConflicts([]);
+      setSyncLogs([]);
+      setLoading(false);
+      return;
+    }
     if (!silent) setLoading(true);
     setLoadError(null);
     try {
@@ -183,7 +190,7 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     void loadData(false);
@@ -375,6 +382,16 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
       </div>
     );
   };
+
+  if (!isAdmin) {
+    return (
+      <NoPermissionView
+        areaTitle="Conflict Management"
+        reason="Only verified Administrators can view or resolve scheduling conflicts."
+        onNavigate={(view) => onNavigate?.(view)}
+      />
+    );
+  }
 
   const impactedStations = new Set(conflicts.map((c) => c.stationId)).size;
 

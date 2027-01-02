@@ -55,6 +55,7 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
   const isPreview = Boolean(previewData);
   const { role, isAdmin, permissions } = useVerifiedAccountRole();
   const canViewFinancials = isPreview || isAdmin;
+  const canViewConflicts = isPreview || isAdmin;
   const canStartNewSession = isPreview || canRoleAccessRoute(role, 'new-session', permissions);
   const canViewSessions = isPreview || canRoleAccessRoute(role, 'sessions', permissions);
   const canViewLiveFloor = isPreview || canRoleAccessRoute(role, 'availability', permissions);
@@ -80,6 +81,10 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
     let active = true;
 
     const loadConflicts = async () => {
+      if (!canViewConflicts) {
+        if (active) setConflictsCount(0);
+        return;
+      }
       try {
         const list = await fetchConflictsApi();
         if (active) setConflictsCount(list.length);
@@ -101,7 +106,11 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
       }
     };
 
-    void loadConflicts();
+    if (canViewConflicts) {
+      void loadConflicts();
+    } else {
+      setConflictsCount(0);
+    }
     if (canViewFinancials) {
       void loadFinancials();
     } else {
@@ -110,6 +119,7 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
 
     const socket = getSocket();
     const handleConflictsSync = (list: unknown) => {
+      if (!canViewConflicts) return;
       if (Array.isArray(list)) {
         setConflictsCount(list.length);
       } else {
@@ -117,23 +127,27 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
       }
     };
 
-    socket.on(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
-    socket.on(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
-    socket.on(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+    if (canViewConflicts) {
+      socket.on(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
+      socket.on(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
+      socket.on(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+    }
     if (canViewFinancials) {
       socket.on(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
     }
 
     return () => {
       active = false;
-      socket.off(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
-      socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
-      socket.off(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+      if (canViewConflicts) {
+        socket.off(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
+        socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
+        socket.off(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+      }
       if (canViewFinancials) {
         socket.off(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
       }
     };
-  }, [isPreview, canViewFinancials]);
+  }, [isPreview, canViewFinancials, canViewConflicts]);
 
   const shopClosed = isShopClosed(now) && !isPreview;
   const greetingPrefix = useMemo(() => getTimeOfDayGreeting(now), [now]);
@@ -180,7 +194,7 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
             </p>
           </div>
 
-          {!shopClosed && (
+          {!shopClosed && canStartNewSession && (
             <button
               id="btn-home-new-session"
               type="button"
@@ -196,15 +210,15 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
         <SummaryCards
           summary={summary}
           attentionCount={filterCounts.attention}
-          conflictsCount={conflictsCount}
+          conflictsCount={canViewConflicts ? conflictsCount : 0}
           onNavigate={(view) => onNavigate(view)}
           canNavigateSessions={canViewSessions}
           canNavigateAvailability={canViewLiveFloor}
         />
       </section>
 
-      {/* Conditional Conflict Strip (only shown when real booking conflicts exist) */}
-      {conflictsCount > 0 && (
+      {/* Conditional Conflict Strip (Admin only when real booking conflicts exist) */}
+      {canViewConflicts && conflictsCount > 0 && (
         <button
           type="button"
           className="rd-hd-conflict-strip"

@@ -61,10 +61,10 @@ export function MobileNavigation({
           const badge =
             tab.id === 'sessions'
               ? activeSessionsCount
-              : tab.id === 'settings'
+              : tab.id === 'settings' && effectiveRole === 'admin'
                 ? conflictsCount
                 : 0;
-          const isDanger = tab.id === 'settings' && conflictsCount > 0;
+          const isDanger = tab.id === 'settings' && effectiveRole === 'admin' && conflictsCount > 0;
 
           return (
             <button

@@ -5,10 +5,14 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildPostgresInvalidationTransactionSql,
   buildReleaseMetadata,
+  invokeInvalidationViaPostgresSql,
   invokeReleaseInvalidationEndpoint,
   parseWranglerDeploymentUrl,
   shouldTriggerGlobalInvalidation,
+  validateDeploymentInvalidationResult,
+  verifyPostInvalidationReadiness,
 } from './deploy-production-cutover.mjs';
 
 let passed = 0;
@@ -72,7 +76,16 @@ await runCase('2. parseWranglerDeploymentUrl & buildReleaseMetadata extract dete
     fetchImpl: async (_url, init) => {
       capturedHeaders = init.headers;
       capturedBody = JSON.parse(String(init.body));
-      return new Response(JSON.stringify({ ok: true, generation: 1, idempotentReplay: false }), { status: 200 });
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          releaseId: meta.releaseId,
+          generation: 1,
+          minAuthTimeEpoch: 1798900000,
+          idempotentReplay: false,
+        }),
+        { status: 200 },
+      );
     },
   });
   assert.equal(res.generation, 1);
@@ -188,6 +201,140 @@ await runCase('3. Express server Stage 15 RBAC, /api/history Admin-only, mode gu
     if (prevSec === undefined) delete process.env.DEPLOYMENT_INVALIDATION_SECRET; else process.env.DEPLOYMENT_INVALIDATION_SECRET = prevSec;
     for (const sfx of ['', '-wal', '-shm']) fs.rmSync(`${dbPath}${sfx}`, { force: true });
   }
+});
+
+await runCase('4. Trusted PostgreSQL fallback SQL transaction enforces postgres session_user, SET LOCAL claim, single transaction & credential redaction', async () => {
+  const sql = buildPostgresInvalidationTransactionSql({
+    releaseId: 'cf:rel123:abc999',
+    commitSha: 'abc999def111',
+    deploymentUrl: 'https://rel123.rd-dashboard-web.pages.dev',
+    environment: 'production',
+    actor: 'stage15-test',
+  });
+  assert.match(sql, /^BEGIN;/m);
+  assert.match(sql, /IF session_user <> 'postgres' THEN/);
+  assert.match(sql, /SET LOCAL request\.jwt\.claim\.role = 'service_role';/);
+  assert.match(sql, /public\.rd_backend_advance_deployment_cutoff\(/);
+  assert.match(sql, /v_result->>'ok'/);
+  assert.match(sql, /v_result->>'releaseId'/);
+  assert.match(sql, /v_result->>'generation'/);
+  assert.match(sql, /v_result->>'minAuthTimeEpoch'/);
+  assert.match(sql, /COMMIT;\s*$/);
+
+  assert.throws(
+    () =>
+      invokeInvalidationViaPostgresSql({
+        releaseId: 'cf:rel123:abc999',
+        pgUrl: '',
+      }),
+    /RD_CUTOVER_PG_URL/i,
+  );
+
+  const secretPw = 'UltraSecretPgPass_998877!';
+  const secretUri = `postgres://postgres:${secretPw}@127.0.0.1:1/nonexistent?sslmode=disable`;
+  let thrownMsg = '';
+  try {
+    invokeInvalidationViaPostgresSql({
+      releaseId: 'cf:rel123:abc999',
+      pgUrl: secretUri,
+    });
+  } catch (err) {
+    thrownMsg = err instanceof Error ? err.message : String(err);
+  }
+  assert.ok(thrownMsg.length > 0, 'Expected connection failure against closed port 1');
+  assert.equal(thrownMsg.includes(secretPw), false, 'Thrown error must never expose PG password');
+  assert.equal(thrownMsg.includes(secretUri), false, 'Thrown error must never expose raw PG URI');
+});
+
+await runCase('5. Post-invalidation verification fails closed on missing/invalid/stale generation or failed /api/ready', async () => {
+  const relId = 'cf:stage15:verif-001';
+  const validInv = {
+    ok: true,
+    idempotentReplay: false,
+    releaseId: relId,
+    generation: 3,
+    minAuthTimeEpoch: 1798900000,
+  };
+
+  assert.throws(() => validateDeploymentInvalidationResult(null, relId), /missing/i);
+  assert.throws(() => validateDeploymentInvalidationResult({ ...validInv, ok: false }, relId), /ok=true/i);
+  assert.throws(() => validateDeploymentInvalidationResult({ ...validInv, releaseId: 'wrong-rel' }, relId), /mismatch/i);
+  assert.throws(() => validateDeploymentInvalidationResult({ ...validInv, generation: undefined }, relId), /positive integer generation/i);
+  assert.throws(() => validateDeploymentInvalidationResult({ ...validInv, generation: 0 }, relId), /positive integer generation/i);
+  assert.throws(() => validateDeploymentInvalidationResult({ ...validInv, generation: '3' }, relId), /positive integer generation/i);
+  assert.throws(() => validateDeploymentInvalidationResult({ ...validInv, minAuthTimeEpoch: 0 }, relId), /minAuthTimeEpoch/i);
+
+  const okReadyPayload = {
+    ready: true,
+    deviceSessionsPersistentReady: true,
+    firebaseAdminRevocationConfigured: true,
+    globalDeploymentGeneration: 3,
+  };
+  const verified = await verifyPostInvalidationReadiness({
+    productionUrl: 'https://rd-dashboard-web.pages.dev',
+    invalidationResult: validInv,
+    expectedReleaseId: relId,
+    attempts: 1,
+    delayMs: 0,
+    fetchImpl: async () => new Response(JSON.stringify(okReadyPayload), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  });
+  assert.equal(verified.globalDeploymentGeneration, 3);
+
+  const badReadies = [
+    new Response(JSON.stringify({ ...okReadyPayload, globalDeploymentGeneration: undefined }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    new Response(JSON.stringify({ ...okReadyPayload, globalDeploymentGeneration: 2 }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    new Response(JSON.stringify({ ...okReadyPayload, globalDeploymentGeneration: '3' }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    new Response(JSON.stringify({ ...okReadyPayload, ready: false }), { status: 503, headers: { 'Content-Type': 'application/json' } }),
+    new Response('<!doctype html><html></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+  ];
+
+  for (const mockResp of badReadies) {
+    await assert.rejects(
+      () =>
+        verifyPostInvalidationReadiness({
+          productionUrl: 'https://rd-dashboard-web.pages.dev',
+          invalidationResult: validInv,
+          expectedReleaseId: relId,
+          attempts: 1,
+          delayMs: 0,
+          fetchImpl: async () => mockResp.clone(),
+        }),
+      /Post-invalidation \/api\/ready verification failed/i,
+    );
+  }
+
+  // Idempotent replay through endpoint preserves generation without error
+  let replayCount = 0;
+  const replayRes = await invokeReleaseInvalidationEndpoint({
+    productionUrl: 'https://rd-dashboard-web.pages.dev',
+    releaseSecret: 'sec-1',
+    releaseId: relId,
+    fetchImpl: async () => {
+      replayCount += 1;
+      return new Response(
+        JSON.stringify({ ...validInv, idempotentReplay: replayCount > 1 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal(replayRes.generation, 3);
+  const secondReplay = await invokeReleaseInvalidationEndpoint({
+    productionUrl: 'https://rd-dashboard-web.pages.dev',
+    releaseSecret: 'sec-1',
+    releaseId: relId,
+    fetchImpl: async () => {
+      replayCount += 1;
+      return new Response(
+        JSON.stringify({ ...validInv, idempotentReplay: replayCount > 1 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal(secondReplay.idempotentReplay, true);
+  assert.equal(secondReplay.generation, 3);
 });
 
 console.log(`\nSummary (Stage 15 Deploy Gates & Server Parity): ${passed} passed, ${failed} failed\n`);

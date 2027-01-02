@@ -32,6 +32,12 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  buildPostgresInvalidationTransactionSql,
+  invokeInvalidationViaPostgresSql,
+  verifyPostgresCutoffPersisted,
+  verifyPostInvalidationReadiness,
+} from '../../scripts/deploy-production-cutover.mjs';
 
 if (!process.env.RD_PG17_PORT) {
   process.env.RD_PG17_PORT = '55439';
@@ -861,14 +867,15 @@ async function runSuite() {
       await uiSignIn('s15-trainee@rdgamezone.test');
       await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'New trainee signed in', 25000);
 
-      // Trainee has ONLY fixedTimer + livePage: #nav-availability visible, #nav-bookings & #nav-pos-bills & #nav-history hidden
+      // Trainee has ONLY fixedTimer + livePage: #nav-availability visible; bookings, conflicts, pos-bills & history hidden
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-availability'))), true);
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-bookings'))), false);
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-conflicts'))), false);
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-pos-bills'))), false);
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#nav-history'))), false);
 
-      // Direct navigation to denied /pos and /history shows No Permission without firing financial/history RPCs
-      for (const route of ['/pos', '/history', '/settings/staff-access']) {
+      // Direct navigation to denied /pos, /history, /conflicts, and /settings/staff-access shows No Permission without firing financial/history RPCs
+      for (const route of ['/pos', '/history', '/conflicts', '/settings/staff-access']) {
         await cdp.send('Page.navigate', { url: `${wranglerServer.baseUrl}${route}` });
         await cdp.waitForFn(
           () => Boolean(document.querySelector('[data-testid="no-permission-view"]'))
@@ -990,6 +997,137 @@ async function runSuite() {
       // Fresh sign-in with new auth_time >= cutoff works cleanly
       await uiSignIn('s15-trainee@rdgamezone.test');
       await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Fresh post-deploy sign-in succeeded', 25000);
+    });
+
+    await test('5. Real PG17 deploy-script PostgreSQL fallback validates trusted postgres session, non-leaking SET LOCAL, idempotent replay, rollback & fail-closed readiness', async () => {
+      const trustedPgUrl = `postgres://${pgHarness.pgUser}@${pgHarness.pgHost}:${pgHarness.pgPort}/${db}?sslmode=disable`;
+      const relId2 = 'cf:stage15-e2e:pg-fallback-002';
+
+      // 5a. Direct trusted postgres fallback execution succeeds inside single transaction
+      const invRes = invokeInvalidationViaPostgresSql({
+        releaseId: relId2,
+        commitSha: 'stage15commit002',
+        deploymentUrl: 'https://rel2.rd-dashboard-web.pages.dev',
+        environment: 'production',
+        actor: 'pg17-fallback-test',
+        pgUrl: trustedPgUrl,
+        pgBinDir: pgHarness.binDir,
+      });
+      assert.equal(invRes.ok, true);
+      assert.equal(invRes.idempotentReplay, false);
+      assert.equal(invRes.releaseId, relId2);
+      assert.equal(invRes.generation, 2);
+      assert.ok(Number.isInteger(invRes.minAuthTimeEpoch) && invRes.minAuthTimeEpoch >= 1);
+
+      const persisted = verifyPostgresCutoffPersisted({
+        expectedReleaseId: relId2,
+        expectedGeneration: 2,
+        expectedMinAuthTimeEpoch: invRes.minAuthTimeEpoch,
+        pgUrl: trustedPgUrl,
+        pgBinDir: pgHarness.binDir,
+      });
+      assert.equal(persisted.cutoffGeneration, 2);
+      assert.equal(persisted.receiptExists, true);
+
+      // 5b. Duplicate releaseId replays cleanly without incrementing generation
+      const replayRes = invokeInvalidationViaPostgresSql({
+        releaseId: relId2,
+        commitSha: 'stage15commit002',
+        deploymentUrl: 'https://rel2.rd-dashboard-web.pages.dev',
+        environment: 'production',
+        actor: 'pg17-fallback-test',
+        pgUrl: trustedPgUrl,
+        pgBinDir: pgHarness.binDir,
+      });
+      assert.equal(replayRes.ok, true);
+      assert.equal(replayRes.idempotentReplay, true);
+      assert.equal(replayRes.generation, 2);
+
+      // 5c. SET LOCAL request.jwt.claim.role does NOT leak to next transaction on same connection
+      const txSql = buildPostgresInvalidationTransactionSql({
+        releaseId: 'cf:stage15-e2e:pg-fallback-003',
+        environment: 'production',
+      });
+      const leakCheckOut = pgHarness.execSql(
+        db,
+        `${txSql}\nSELECT coalesce(nullif(pg_catalog.current_setting('request.jwt.claim.role', true), ''), '<NONE>');`,
+      );
+      const leakLines = leakCheckOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      assert.equal(leakLines[leakLines.length - 1], '<NONE>', 'SET LOCAL claim must not leak across transactions');
+
+      // 5d. Non-postgres role rejected by trusted session guard + credentials never printed + gen unchanged (3)
+      const nonPgPw = 'NonPgRolePass_778899!';
+      pgHarness.execSql(db, `CREATE ROLE rd_untrusted_fallback LOGIN PASSWORD '${nonPgPw}';`);
+      let nonPgErr = '';
+      try {
+        invokeInvalidationViaPostgresSql({
+          releaseId: 'cf:stage15-e2e:pg-untrusted-004',
+          pgUrl: `postgres://rd_untrusted_fallback:${nonPgPw}@${pgHarness.pgHost}:${pgHarness.pgPort}/${db}?sslmode=disable`,
+          pgBinDir: pgHarness.binDir,
+        });
+      } catch (err) {
+        nonPgErr = err instanceof Error ? err.message : String(err);
+      }
+      assert.match(nonPgErr, /Trusted postgres session required/i);
+      assert.equal(nonPgErr.includes(nonPgPw), false, 'Password must never leak in error');
+
+      // 5e. Non-production environment fails inside transaction & rolls back generation cleanly
+      let rollErr = '';
+      try {
+        invokeInvalidationViaPostgresSql({
+          releaseId: 'cf:stage15-e2e:pg-preview-rollback',
+          environment: 'preview',
+          pgUrl: trustedPgUrl,
+          pgBinDir: pgHarness.binDir,
+        });
+      } catch (err) {
+        rollErr = err instanceof Error ? err.message : String(err);
+      }
+      assert.ok(rollErr.length > 0, 'Preview invalidation must abort transaction');
+      const genAfterRollback = Number(
+        pgHarness.execSql(db, `SELECT generation FROM rd_internal.deployment_session_cutoffs WHERE id = 1;`),
+      );
+      assert.equal(genAfterRollback, 3, 'Failed fallback transaction must roll back cleanly without incrementing generation');
+
+      // 5f. Ordinary authenticated & anon callers remain denied (42501) from advancing cutoff directly
+      const callerDenials = pgHarness.execSqlAllowError(
+        db,
+        `SET LOCAL ROLE authenticated; SELECT public.rd_backend_advance_deployment_cutoff('cf:hack', null, null, 'production', 'staff', null);`,
+      );
+      assert.equal(callerDenials.ok, false);
+      assert.equal(callerDenials.sqlstate, '42501');
+
+      // 5g. Post-invalidation readiness verifier passes against live local wrangler (/api/ready now sees generation 3) and fails on lower expectation
+      const readyOk = await verifyPostInvalidationReadiness({
+        productionUrl: wranglerServer.baseUrl,
+        invalidationResult: {
+          ok: true,
+          releaseId: 'cf:stage15-e2e:pg-fallback-003',
+          generation: 3,
+          minAuthTimeEpoch: invRes.minAuthTimeEpoch,
+        },
+        expectedReleaseId: 'cf:stage15-e2e:pg-fallback-003',
+        attempts: 3,
+        delayMs: 300,
+      });
+      assert.equal(readyOk.globalDeploymentGeneration, 3);
+
+      await assert.rejects(
+        () =>
+          verifyPostInvalidationReadiness({
+            productionUrl: wranglerServer.baseUrl,
+            invalidationResult: {
+              ok: true,
+              releaseId: 'cf:stage15-e2e:pg-fallback-003',
+              generation: 99,
+              minAuthTimeEpoch: invRes.minAuthTimeEpoch,
+            },
+            expectedReleaseId: 'cf:stage15-e2e:pg-fallback-003',
+            attempts: 1,
+            delayMs: 0,
+          }),
+        /Post-invalidation \/api\/ready verification failed/i,
+      );
     });
 
     assert.equal(cdp.pageErrors.length, 0, `Unexpected Chromium page errors: ${cdp.pageErrors.join(' | ')}`);

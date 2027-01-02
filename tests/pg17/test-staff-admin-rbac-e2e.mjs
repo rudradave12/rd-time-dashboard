@@ -49,6 +49,7 @@ const ADMIN_ROUTES = [
   '/pos/financials/exports',
   '/food-menu',
   '/settings/food-menu',
+  '/conflicts',
   '/tv-display',
   '/settings/setups',
   '/settings/digital-wallet',
