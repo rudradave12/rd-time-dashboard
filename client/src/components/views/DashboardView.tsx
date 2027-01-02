@@ -24,7 +24,7 @@ import { fetchPosFinancials } from '../../services/posApi.ts';
 import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { getSocket } from '../../services/socket.ts';
 import type { SystemStatusState } from '../../hooks/useSystemStatus.ts';
-import type { FullAppRoute } from '../../utils/navigationModel.ts';
+import { canRoleAccessRoute, type FullAppRoute } from '../../utils/navigationModel.ts';
 import { isShopClosed } from '../../utils/timeFormat.ts';
 import {
   computeFloorAvailabilitySummary,
@@ -53,12 +53,18 @@ interface DashboardViewProps {
 
 export function DashboardView({ onNavigate, previewData, previewUser }: DashboardViewProps) {
   const isPreview = Boolean(previewData);
-  const { isAdmin } = useVerifiedAccountRole();
+  const { role, isAdmin, permissions } = useVerifiedAccountRole();
   const canViewFinancials = isPreview || isAdmin;
+  const canViewConflicts = isPreview || isAdmin;
+  const canStartNewSession = isPreview || canRoleAccessRoute(role, 'new-session', permissions);
+  const canViewSessions = isPreview || canRoleAccessRoute(role, 'sessions', permissions);
+  const canViewLiveFloor = isPreview || canRoleAccessRoute(role, 'availability', permissions);
+  const canOperateBookings = isPreview || canRoleAccessRoute(role, 'bookings', permissions);
+  const canCreateBooking = isPreview || canRoleAccessRoute(role, 'new-booking', permissions);
   const { profile } = useStaffProfile(previewUser);
   const liveSummary = useDashboardSummary({ disabled: isPreview });
   const liveSessions = useLiveSessions({ enableClockTick: !isPreview, disabled: isPreview });
-  const liveBookings = useBookings({ disabled: isPreview });
+  const liveBookings = useBookings({ disabled: isPreview || !canOperateBookings });
 
   const summary = previewData ? previewData.summary : liveSummary.summary;
   const sessions = previewData ? previewData.sessions : liveSessions.sessions;
@@ -75,6 +81,10 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
     let active = true;
 
     const loadConflicts = async () => {
+      if (!canViewConflicts) {
+        if (active) setConflictsCount(0);
+        return;
+      }
       try {
         const list = await fetchConflictsApi();
         if (active) setConflictsCount(list.length);
@@ -96,7 +106,11 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
       }
     };
 
-    void loadConflicts();
+    if (canViewConflicts) {
+      void loadConflicts();
+    } else {
+      setConflictsCount(0);
+    }
     if (canViewFinancials) {
       void loadFinancials();
     } else {
@@ -105,6 +119,7 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
 
     const socket = getSocket();
     const handleConflictsSync = (list: unknown) => {
+      if (!canViewConflicts) return;
       if (Array.isArray(list)) {
         setConflictsCount(list.length);
       } else {
@@ -112,23 +127,27 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
       }
     };
 
-    socket.on(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
-    socket.on(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
-    socket.on(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+    if (canViewConflicts) {
+      socket.on(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
+      socket.on(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
+      socket.on(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+    }
     if (canViewFinancials) {
       socket.on(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
     }
 
     return () => {
       active = false;
-      socket.off(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
-      socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
-      socket.off(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+      if (canViewConflicts) {
+        socket.off(SOCKET_EVENTS.CONFLICTS_SYNC, handleConflictsSync);
+        socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, loadConflicts);
+        socket.off(SOCKET_EVENTS.SESSIONS_SYNC, loadConflicts);
+      }
       if (canViewFinancials) {
         socket.off(SOCKET_EVENTS.SESSION_ENDED, loadFinancials);
       }
     };
-  }, [isPreview, canViewFinancials]);
+  }, [isPreview, canViewFinancials, canViewConflicts]);
 
   const shopClosed = isShopClosed(now) && !isPreview;
   const greetingPrefix = useMemo(() => getTimeOfDayGreeting(now), [now]);
@@ -175,7 +194,7 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
             </p>
           </div>
 
-          {!shopClosed && (
+          {!shopClosed && canStartNewSession && (
             <button
               id="btn-home-new-session"
               type="button"
@@ -191,13 +210,15 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
         <SummaryCards
           summary={summary}
           attentionCount={filterCounts.attention}
-          conflictsCount={conflictsCount}
+          conflictsCount={canViewConflicts ? conflictsCount : 0}
           onNavigate={(view) => onNavigate(view)}
+          canNavigateSessions={canViewSessions}
+          canNavigateAvailability={canViewLiveFloor}
         />
       </section>
 
-      {/* Conditional Conflict Strip (only shown when real booking conflicts exist) */}
-      {conflictsCount > 0 && (
+      {/* Conditional Conflict Strip (Admin only when real booking conflicts exist) */}
+      {canViewConflicts && conflictsCount > 0 && (
         <button
           type="button"
           className="rd-hd-conflict-strip"
@@ -227,13 +248,14 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
             error={!isPreview ? liveSessions.error : null}
             onRetry={!isPreview ? () => void liveSessions.refreshSessions() : undefined}
             onNavigateToSessions={(sessionId) => {
+              if (!canViewSessions) return;
               if (sessionId) {
                 onNavigate('session-detail', sessionId);
               } else {
                 onNavigate('sessions');
               }
             }}
-            onStartSession={() => onNavigate('new-session')}
+            onStartSession={canStartNewSession ? () => onNavigate('new-session') : undefined}
           />
         </div>
 
@@ -251,14 +273,16 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
                   {floorSummary.total}
                 </p>
               </div>
-              <button
-                type="button"
-                className="rd-hd-text-link"
-                onClick={() => onNavigate('availability')}
-              >
-                <span>Open Floor</span>
-                <ArrowRight size={15} />
-              </button>
+              {canViewLiveFloor && (
+                <button
+                  type="button"
+                  className="rd-hd-text-link"
+                  onClick={() => onNavigate('availability')}
+                >
+                  <span>Open Floor</span>
+                  <ArrowRight size={15} />
+                </button>
+              )}
             </div>
 
             <div className="rd-hd-avail-card">
@@ -294,12 +318,23 @@ export function DashboardView({ onNavigate, previewData, previewUser }: Dashboar
             </div>
           </section>
 
-          {/* Upcoming Bookings (compact preview or minimal empty strip) */}
-          <DashboardUpcomingPreview
-            bookings={upcomingBookings}
-            onNavigateToBookings={() => onNavigate('bookings')}
-            onNewBooking={() => onNavigate('new-booking')}
-          />
+          {/* Upcoming Bookings (compact preview or No Permission strip for locked Staff) */}
+          {canOperateBookings ? (
+            <DashboardUpcomingPreview
+              bookings={upcomingBookings}
+              onNavigateToBookings={() => onNavigate('bookings')}
+              onNewBooking={canCreateBooking ? () => onNavigate('new-booking') : undefined}
+            />
+          ) : (
+            <section className="rd-hd-panel" data-testid="dashboard-bookings-no-permission">
+              <div className="rd-hd-section-head">
+                <div>
+                  <h2 className="rd-hd-section-title">Upcoming Bookings</h2>
+                  <p className="rd-hd-section-sub">No Permission</p>
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Compact Subtle Revenue Link (Admin only — detailed analytics stays in Business Analytics & POS) */}
           {canViewFinancials && todayFinancials && todayFinancials.billCount > 0 && (

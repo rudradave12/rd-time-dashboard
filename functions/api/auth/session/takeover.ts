@@ -1,6 +1,7 @@
 import {
   authenticateStaffRequestEdge,
   callServiceRoleRpc,
+  DEPLOYMENT_INVALIDATED_MESSAGE,
   deriveDeviceId,
   jsonResponse,
   type PagesHandler,
@@ -17,10 +18,13 @@ interface RpcCheckResult {
   readonly status: string;
   readonly sessionId?: string;
   readonly sessionVersion?: number;
+  readonly message?: string;
+  readonly globalDeploymentGeneration?: number;
+  readonly minAuthTimeEpoch?: number;
 }
 
 interface RpcTakeoverResult {
-  readonly status: 'ACTIVE';
+  readonly status: 'ACTIVE' | 'DEPLOYMENT_INVALIDATED';
   readonly sessionId?: string;
   readonly sessionVersion?: number;
   readonly previousSessionId?: string | null;
@@ -28,6 +32,9 @@ interface RpcTakeoverResult {
   readonly lastActiveAtIso?: string;
   readonly expiresAtIso?: string;
   readonly replayed?: boolean;
+  readonly message?: string;
+  readonly globalDeploymentGeneration?: number;
+  readonly minAuthTimeEpoch?: number;
 }
 
 export const onRequestPost: PagesHandler = async (context) => {
@@ -56,12 +63,24 @@ export const onRequestPost: PagesHandler = async (context) => {
       p_device_id: deriveDeviceId(sessionId),
       p_device_label: deviceLabel,
       p_ttl_hours: cfg.ttlHours,
+      p_auth_time_epoch: auth.authTime,
     },
     context.env,
   );
 
   if (!checkRes.ok) {
     return jsonResponse({ code: checkRes.code, error: checkRes.error }, checkRes.status);
+  }
+
+  if (checkRes.data.status === 'DEPLOYMENT_INVALIDATED') {
+    return jsonResponse(
+      {
+        ...checkRes.data,
+        code: 'DEPLOYMENT_INVALIDATED',
+        error: checkRes.data.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+      },
+      401,
+    );
   }
 
   if (checkRes.data.status === 'CONFLICT') {
@@ -96,12 +115,24 @@ export const onRequestPost: PagesHandler = async (context) => {
         p_device_label: deviceLabel,
         p_idempotency_key: rawIdem,
         p_ttl_hours: cfg.ttlHours,
+        p_auth_time_epoch: auth.authTime,
       },
       context.env,
     );
 
     if (!takeoverRes.ok) {
       return jsonResponse({ code: takeoverRes.code, error: takeoverRes.error }, takeoverRes.status);
+    }
+
+    if (takeoverRes.data.status === 'DEPLOYMENT_INVALIDATED') {
+      return jsonResponse(
+        {
+          ...takeoverRes.data,
+          code: 'DEPLOYMENT_INVALIDATED',
+          error: takeoverRes.data.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+        },
+        401,
+      );
     }
 
     if (
@@ -137,12 +168,24 @@ export const onRequestPost: PagesHandler = async (context) => {
       p_device_label: deviceLabel,
       p_idempotency_key: rawIdem,
       p_ttl_hours: cfg.ttlHours,
+      p_auth_time_epoch: auth.authTime,
     },
     context.env,
   );
 
   if (!takeoverRes.ok) {
     return jsonResponse({ code: takeoverRes.code, error: takeoverRes.error }, takeoverRes.status);
+  }
+
+  if (takeoverRes.data.status === 'DEPLOYMENT_INVALIDATED') {
+    return jsonResponse(
+      {
+        ...takeoverRes.data,
+        code: 'DEPLOYMENT_INVALIDATED',
+        error: takeoverRes.data.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+      },
+      401,
+    );
   }
 
   if (cfg.revocationEnabled && typeof takeoverRes.data.sessionVersion === 'number') {

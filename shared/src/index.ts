@@ -15,5 +15,7 @@ export * from './types/conflict.js';
 
 export * from './types/wallet.js';
 
+export * from './types/staffAccess.js';
+
 export * from './utils/timeFormat.js';
 

@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_NEW_STAFF_PERMISSIONS,
+  FULL_ADMIN_STAFF_PERMISSIONS,
+} from '@rd-dashboard/shared';
+import {
   ADMIN_ONLY_ROUTES,
   UNAUTHORIZED_ROUTE_MESSAGE,
   buildPathForRoute,
   canRoleAccessRoute,
+  canStaffOperateSessionMode,
   getAccountDisplayLabel,
   getAccountInitials,
   getActiveMobileTab,
@@ -33,6 +38,8 @@ test('parseRouteTarget resolves dedicated Settings, Profile Edit, Add Card, Hard
   assert.deepEqual(parseRouteTarget('/digital-wallet', ''), { view: 'settings-digital-wallet' });
   assert.deepEqual(parseRouteTarget('/settings/setups', ''), { view: 'settings-setups' });
   assert.deepEqual(parseRouteTarget('/settings/devices', ''), { view: 'settings-devices' });
+  assert.deepEqual(parseRouteTarget('/settings/staff-access', ''), { view: 'settings-staff-access' });
+  assert.equal(buildPathForRoute('settings-staff-access'), '/settings/staff-access');
   assert.deepEqual(parseRouteTarget('/settings/help', ''), { view: 'settings-help' });
   assert.deepEqual(parseRouteTarget('/settings/about', ''), { view: 'settings-about' });
   assert.deepEqual(parseRouteTarget('/settings/hardware', ''), { view: 'settings-hardware' });
@@ -201,19 +208,42 @@ test('account initials and display label derive cleanly from real user info', ()
   assert.equal(getAccountDisplayLabel(null, null), 'Staff Counter');
 });
 
-test('role route gating fails closed when role is unknown/null and separates admin vs staff routes cleanly', () => {
+test('role route gating fails closed when role is unknown/null and enforces Stage 15 Admin vs granular Staff routes cleanly', () => {
   const adminRoutes: FullAppRoute[] = [
     'analytics',
+    'history',
+    'history-session-detail',
+    'history-food-orders',
+    'history-food-order-detail',
+    'pos-collection',
+    'pos-all-bills',
+    'pos-bill-detail',
     'pos-financials',
     'pos-financials-food',
     'pos-financials-setup',
     'pos-financials-exports',
     'food-menu',
+    'conflicts',
+    'tools',
     'settings-setups',
+    'settings-digital-wallet',
+    'settings-payments',
+    'settings-staff-access',
     'display',
   ];
-  const staffAllowedRoutes: FullAppRoute[] = [
+  const coreStaffRoutes: FullAppRoute[] = [
     'dashboard',
+    'settings',
+    'profile',
+    'profile-edit',
+    'settings-notifications',
+    'settings-preferences',
+    'settings-security',
+    'settings-devices',
+    'settings-help',
+    'settings-about',
+  ];
+  const modeAndPageStaffRoutes: FullAppRoute[] = [
     'sessions',
     'session-detail',
     'new-session',
@@ -225,32 +255,12 @@ test('role route gating fails closed when role is unknown/null and separates adm
     'booking-detail',
     'booking-edit',
     'operations',
-    'conflicts',
     'pos-bills',
     'pos-new-sale',
-    'pos-collection',
-    'pos-all-bills',
-    'pos-bill-detail',
     'pos-food',
     'pos-cart',
     'pos-checkout',
-    'history',
-    'history-session-detail',
-    'history-food-orders',
-    'history-food-order-detail',
-    'settings',
-    'tools',
-    'profile',
-    'profile-edit',
-    'settings-notifications',
-    'settings-preferences',
-    'settings-security',
-    'settings-payments',
-    'settings-digital-wallet',
     'settings-hardware',
-    'settings-devices',
-    'settings-help',
-    'settings-about',
   ];
 
   assert.equal(UNAUTHORIZED_ROUTE_MESSAGE, "You don't have permission to access this page.");
@@ -261,10 +271,10 @@ test('role route gating fails closed when role is unknown/null and separates adm
     assert.equal(ADMIN_ONLY_ROUTES.has(route), true, `Expected ADMIN_ONLY_ROUTES to include ${route}`);
     assert.equal(isAdminOnlyRoute(route), true);
     assert.equal(canRoleAccessRoute('admin', route), true);
-    assert.equal(canRoleAccessRoute('staff', route), false, `Staff must not access ${route}`);
+    assert.equal(canRoleAccessRoute('staff', route, FULL_ADMIN_STAFF_PERMISSIONS), false, `Staff must NEVER access restricted route ${route}`);
     assert.equal(canRoleAccessRoute(null, route), false, `Unknown/null role must fail closed on ${route}`);
 
-    assert.deepEqual(resolveAuthorizedNavigationTarget('staff', route), {
+    assert.deepEqual(resolveAuthorizedNavigationTarget('staff', route, FULL_ADMIN_STAFF_PERMISSIONS), {
       allowed: false,
       targetView: 'dashboard',
       deniedView: route,
@@ -276,15 +286,30 @@ test('role route gating fails closed when role is unknown/null and separates adm
     });
   }
 
-  for (const route of staffAllowedRoutes) {
+  for (const route of coreStaffRoutes) {
     assert.equal(isAdminOnlyRoute(route), false);
-    assert.equal(canRoleAccessRoute('staff', route), true, `Staff must be permitted on ${route}`);
+    assert.equal(canRoleAccessRoute('staff', route), true, `Staff must be permitted on core route ${route}`);
     assert.equal(canRoleAccessRoute('admin', route), true, `Admin must be permitted on ${route}`);
     assert.equal(canRoleAccessRoute(null, route), false, `Unverified/null role must fail closed on ${route}`);
-    assert.deepEqual(resolveAuthorizedNavigationTarget('staff', route), {
-      allowed: true,
-      targetView: route,
-      deniedView: null,
-    });
   }
+
+  assert.equal(canRoleAccessRoute('staff', 'sessions', DEFAULT_NEW_STAFF_PERMISSIONS), true);
+  assert.equal(canRoleAccessRoute('staff', 'availability', DEFAULT_NEW_STAFF_PERMISSIONS), true);
+  assert.equal(canRoleAccessRoute('staff', 'next-available', DEFAULT_NEW_STAFF_PERMISSIONS), false);
+  assert.equal(canRoleAccessRoute('staff', 'bookings', DEFAULT_NEW_STAFF_PERMISSIONS), false);
+  assert.equal(canRoleAccessRoute('staff', 'pos-bills', DEFAULT_NEW_STAFF_PERMISSIONS), false);
+  assert.equal(canRoleAccessRoute('staff', 'operations', DEFAULT_NEW_STAFF_PERMISSIONS), false);
+  assert.equal(canRoleAccessRoute('staff', 'settings-hardware', DEFAULT_NEW_STAFF_PERMISSIONS), false);
+
+  for (const route of modeAndPageStaffRoutes) {
+    assert.equal(isAdminOnlyRoute(route), false);
+    assert.equal(canRoleAccessRoute('staff', route, FULL_ADMIN_STAFF_PERMISSIONS), true, `Staff with explicit grants must be permitted on ${route}`);
+    assert.equal(canRoleAccessRoute('admin', route), true, `Admin must be permitted on ${route}`);
+    assert.equal(canRoleAccessRoute(null, route), false, `Unverified/null role must fail closed on ${route}`);
+  }
+
+  assert.equal(canStaffOperateSessionMode('staff', { allowedModes: ['fixedTimer'], allowedPages: [] }, 'FIXED'), true);
+  assert.equal(canStaffOperateSessionMode('staff', { allowedModes: ['fixedTimer'], allowedPages: [] }, 'OPEN_TIMER'), false);
+  assert.equal(canStaffOperateSessionMode('staff', { allowedModes: ['openTimer'], allowedPages: [] }, 'OPEN_TIMER'), true);
+  assert.equal(canStaffOperateSessionMode('admin', null, 'OPEN_TIMER'), true);
 });

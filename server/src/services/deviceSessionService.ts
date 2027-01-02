@@ -8,7 +8,8 @@ export type DeviceSessionCheckStatus =
   | 'CLAIMED'
   | 'ACTIVE_SAME_DEVICE'
   | 'CONFLICT'
-  | 'REVOKED';
+  | 'REVOKED'
+  | 'DEPLOYMENT_INVALIDATED';
 
 export interface ActiveDeviceSessionRecord {
   readonly uid: string;
@@ -28,12 +29,14 @@ export interface DeviceSessionCheckResult {
   readonly activeDeviceLabel?: string;
   readonly lastActiveAtIso?: string;
   readonly message?: string;
+  readonly globalDeploymentGeneration?: number;
+  readonly minAuthTimeEpoch?: number;
 }
 
 export type DeviceSessionRevocationOutcome = FirebaseAdminRevocationOutcome;
 
 export interface DeviceSessionTakeoverResult {
-  readonly status: 'ACTIVE' | 'REVOCATION_UNAVAILABLE';
+  readonly status: 'ACTIVE' | 'REVOCATION_UNAVAILABLE' | 'DEPLOYMENT_INVALIDATED';
   readonly sessionId?: string;
   readonly sessionVersion?: number;
   readonly previousSessionId?: string | null;
@@ -42,13 +45,42 @@ export interface DeviceSessionTakeoverResult {
   readonly replayed?: boolean;
   readonly reauthRequired?: boolean;
   readonly message?: string;
+  readonly globalDeploymentGeneration?: number;
+  readonly minAuthTimeEpoch?: number;
   readonly revocation: DeviceSessionRevocationOutcome;
+}
+
+export interface DeploymentSessionCutoffState {
+  readonly generation: number;
+  readonly minAuthTimeEpoch: number;
+  readonly lastReleaseId: string | null;
+}
+
+export interface AdvanceDeploymentCutoffInput {
+  readonly releaseId: string;
+  readonly commitSha?: string | null;
+  readonly deploymentUrl?: string | null;
+  readonly environment: string;
+  readonly actor?: string | null;
+  readonly minAuthTimeEpoch?: number | null;
+}
+
+export interface AdvanceDeploymentCutoffOutput {
+  readonly ok: boolean;
+  readonly idempotentReplay: boolean;
+  readonly releaseId: string;
+  readonly generation: number;
+  readonly minAuthTimeEpoch: number;
+  readonly invalidatedSessionsCount: number;
 }
 
 export type FirebaseTokenRevoker = (uid: string) => Promise<DeviceSessionRevocationOutcome>;
 
 export const SESSION_SUPERSEDED_MESSAGE =
   'Your account was signed in on another device. Please sign in again.';
+
+export const DEPLOYMENT_INVALIDATED_MESSAGE =
+  'A new application version has been deployed. Please sign in again to continue.';
 
 export const SESSION_TAKEOVER_REAUTH_MESSAGE =
   'Previous device signed out and its tokens were revoked. Please sign in again on this device to complete the switch.';
@@ -126,6 +158,7 @@ export interface DeviceSessionStore {
     uid: string,
     sessionId: string,
     deviceLabel: string,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionCheckResult>;
   takeover(
     uid: string,
@@ -133,14 +166,18 @@ export interface DeviceSessionStore {
     deviceLabel: string,
     idempotencyKey: string | null,
     revokeTokens: FirebaseTokenRevoker,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionTakeoverResult>;
   verifyHeartbeat(
     uid: string,
     sessionId: string,
     sessionVersion?: number | null,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionCheckResult>;
   signOut(uid: string, sessionId: string | null): Promise<{ released: boolean }>;
   getActiveSession?(uid: string): ActiveDeviceSessionRecord | null;
+  advanceDeploymentCutoff?(input: AdvanceDeploymentCutoffInput): Promise<AdvanceDeploymentCutoffOutput>;
+  getDeploymentCutoffState?(): DeploymentSessionCutoffState;
 }
 
 export class InMemoryDeviceSessionStore implements DeviceSessionStore {
@@ -150,12 +187,62 @@ export class InMemoryDeviceSessionStore implements DeviceSessionStore {
     readonly fingerprint: string;
     readonly result: DeviceSessionTakeoverResult;
   }>();
+  private readonly releaseReceipts = new Map<string, AdvanceDeploymentCutoffOutput>();
   private readonly locks = new Map<string, Promise<unknown>>();
+  private deploymentGeneration = 0;
+  private deploymentMinAuthTimeEpoch = 0;
+  private deploymentLastReleaseId: string | null = null;
 
   constructor(
     private readonly nowIso: () => string = () => new Date().toISOString(),
     private readonly ttlMs: number = resolveTtlHours() * 60 * 60 * 1000,
   ) {}
+
+  getDeploymentCutoffState(): DeploymentSessionCutoffState {
+    return {
+      generation: this.deploymentGeneration,
+      minAuthTimeEpoch: this.deploymentMinAuthTimeEpoch,
+      lastReleaseId: this.deploymentLastReleaseId,
+    };
+  }
+
+  async advanceDeploymentCutoff(
+    input: AdvanceDeploymentCutoffInput,
+  ): Promise<AdvanceDeploymentCutoffOutput> {
+    const releaseId = input.releaseId.trim();
+    const existing = this.releaseReceipts.get(releaseId);
+    if (existing) {
+      return { ...existing, idempotentReplay: true };
+    }
+    const nowSec = Math.floor((Date.parse(this.nowIso()) || Date.now()) / 1000);
+    const cutoff = typeof input.minAuthTimeEpoch === 'number' && Number.isFinite(input.minAuthTimeEpoch) && input.minAuthTimeEpoch > 0
+      ? Math.floor(input.minAuthTimeEpoch)
+      : nowSec;
+    const invalidatedSessionsCount = this.sessions.size;
+    this.sessions.clear();
+    this.deploymentGeneration += 1;
+    this.deploymentMinAuthTimeEpoch = Math.max(this.deploymentMinAuthTimeEpoch, cutoff);
+    this.deploymentLastReleaseId = releaseId;
+    const output: AdvanceDeploymentCutoffOutput = {
+      ok: true,
+      idempotentReplay: false,
+      releaseId,
+      generation: this.deploymentGeneration,
+      minAuthTimeEpoch: this.deploymentMinAuthTimeEpoch,
+      invalidatedSessionsCount,
+    };
+    this.releaseReceipts.set(releaseId, output);
+    return output;
+  }
+
+  private isDeploymentTokenStale(authTimeEpoch?: number | null): boolean {
+    return (
+      this.deploymentMinAuthTimeEpoch > 0
+      && typeof authTimeEpoch === 'number'
+      && Number.isFinite(authTimeEpoch)
+      && authTimeEpoch < this.deploymentMinAuthTimeEpoch
+    );
+  }
 
   private isExpired(record: ActiveDeviceSessionRecord, nowIso: string): boolean {
     if (!record.expiresAtIso) return false;
@@ -194,8 +281,17 @@ export class InMemoryDeviceSessionStore implements DeviceSessionStore {
     uid: string,
     sessionId: string,
     deviceLabel: string,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionCheckResult> {
     return this.runExclusive(uid, async () => {
+      if (this.isDeploymentTokenStale(authTimeEpoch)) {
+        return {
+          status: 'DEPLOYMENT_INVALIDATED',
+          message: DEPLOYMENT_INVALIDATED_MESSAGE,
+          globalDeploymentGeneration: this.deploymentGeneration,
+          minAuthTimeEpoch: this.deploymentMinAuthTimeEpoch,
+        };
+      }
       const existing = this.sessions.get(uid);
       const now = this.nowIso();
 
@@ -274,8 +370,18 @@ export class InMemoryDeviceSessionStore implements DeviceSessionStore {
     deviceLabel: string,
     idempotencyKey: string | null,
     revokeTokens: FirebaseTokenRevoker,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionTakeoverResult> {
     return this.runExclusive(uid, async () => {
+      if (this.isDeploymentTokenStale(authTimeEpoch)) {
+        return {
+          status: 'DEPLOYMENT_INVALIDATED',
+          message: DEPLOYMENT_INVALIDATED_MESSAGE,
+          globalDeploymentGeneration: this.deploymentGeneration,
+          minAuthTimeEpoch: this.deploymentMinAuthTimeEpoch,
+          revocation: { attempted: false, revoked: false, reason: 'NOT_NEEDED' },
+        };
+      }
       const fingerprint = `${sessionId}|${deriveDeviceId(sessionId)}`;
       const receiptKey = idempotencyKey ? `${uid}::${idempotencyKey}` : null;
       if (receiptKey) {
@@ -376,8 +482,17 @@ export class InMemoryDeviceSessionStore implements DeviceSessionStore {
     uid: string,
     sessionId: string,
     sessionVersionInput?: number | null,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionCheckResult> {
     return this.runExclusive(uid, async () => {
+      if (this.isDeploymentTokenStale(authTimeEpoch)) {
+        return {
+          status: 'DEPLOYMENT_INVALIDATED',
+          message: DEPLOYMENT_INVALIDATED_MESSAGE,
+          globalDeploymentGeneration: this.deploymentGeneration,
+          minAuthTimeEpoch: this.deploymentMinAuthTimeEpoch,
+        };
+      }
       const existing = this.sessions.get(uid);
       const now = this.nowIso();
       if (!existing || this.isExpired(existing, now)) {
@@ -543,6 +658,7 @@ export class SupabaseDeviceSessionStore implements DeviceSessionStore {
     uid: string,
     sessionId: string,
     deviceLabel: string,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionCheckResult> {
     return this.callRpc<DeviceSessionCheckResult>('rd_backend_check_or_claim_staff_session', {
       p_firebase_uid: uid,
@@ -550,6 +666,10 @@ export class SupabaseDeviceSessionStore implements DeviceSessionStore {
       p_device_id: deriveDeviceId(sessionId),
       p_device_label: deviceLabel,
       p_ttl_hours: this.ttlHours,
+      p_auth_time_epoch:
+        typeof authTimeEpoch === 'number' && Number.isFinite(authTimeEpoch)
+          ? Math.floor(authTimeEpoch)
+          : null,
     });
   }
 
@@ -559,9 +679,23 @@ export class SupabaseDeviceSessionStore implements DeviceSessionStore {
     deviceLabel: string,
     idempotencyKey: string | null,
     revokeTokens: FirebaseTokenRevoker,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionTakeoverResult> {
+    const authEpochArg =
+      typeof authTimeEpoch === 'number' && Number.isFinite(authTimeEpoch)
+        ? Math.floor(authTimeEpoch)
+        : null;
     // Check whether an existing session on another device would be superseded before mutating PG.
-    const currentCheck = await this.checkOrClaim(uid, sessionId, deviceLabel);
+    const currentCheck = await this.checkOrClaim(uid, sessionId, deviceLabel, authEpochArg);
+    if (currentCheck.status === 'DEPLOYMENT_INVALIDATED') {
+      return {
+        status: 'DEPLOYMENT_INVALIDATED',
+        message: currentCheck.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+        globalDeploymentGeneration: currentCheck.globalDeploymentGeneration,
+        minAuthTimeEpoch: currentCheck.minAuthTimeEpoch,
+        revocation: { attempted: false, revoked: false, reason: 'NOT_NEEDED' },
+      };
+    }
     if (currentCheck.status === 'CONFLICT') {
       const revocation = await revokeTokens(uid);
       if (!revocation.revoked) {
@@ -581,8 +715,17 @@ export class SupabaseDeviceSessionStore implements DeviceSessionStore {
           p_device_label: deviceLabel,
           p_idempotency_key: idempotencyKey,
           p_ttl_hours: this.ttlHours,
+          p_auth_time_epoch: authEpochArg,
         },
       );
+
+      if (rpcRes.status === 'DEPLOYMENT_INVALIDATED') {
+        return {
+          ...rpcRes,
+          message: rpcRes.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+          revocation: { attempted: false, revoked: false, reason: 'NOT_NEEDED' },
+        };
+      }
 
       return {
         ...rpcRes,
@@ -601,8 +744,17 @@ export class SupabaseDeviceSessionStore implements DeviceSessionStore {
         p_device_label: deviceLabel,
         p_idempotency_key: idempotencyKey,
         p_ttl_hours: this.ttlHours,
+        p_auth_time_epoch: authEpochArg,
       },
     );
+
+    if (rpcRes.status === 'DEPLOYMENT_INVALIDATED') {
+      return {
+        ...rpcRes,
+        message: rpcRes.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+        revocation: { attempted: false, revoked: false, reason: 'NOT_NEEDED' },
+      };
+    }
 
     return {
       ...rpcRes,
@@ -614,12 +766,33 @@ export class SupabaseDeviceSessionStore implements DeviceSessionStore {
     uid: string,
     sessionId: string,
     sessionVersionInput?: number | null,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionCheckResult> {
     return this.callRpc<DeviceSessionCheckResult>('rd_backend_verify_staff_session', {
       p_firebase_uid: uid,
       p_session_id: sessionId,
       p_session_version: typeof sessionVersionInput === 'number' ? sessionVersionInput : null,
       p_ttl_hours: this.ttlHours,
+      p_auth_time_epoch:
+        typeof authTimeEpoch === 'number' && Number.isFinite(authTimeEpoch)
+          ? Math.floor(authTimeEpoch)
+          : null,
+    });
+  }
+
+  async advanceDeploymentCutoff(
+    input: AdvanceDeploymentCutoffInput,
+  ): Promise<AdvanceDeploymentCutoffOutput> {
+    return this.callRpc<AdvanceDeploymentCutoffOutput>('rd_backend_advance_deployment_cutoff', {
+      p_release_id: input.releaseId,
+      p_commit_sha: input.commitSha ?? null,
+      p_deployment_url: input.deploymentUrl ?? null,
+      p_environment: input.environment,
+      p_actor: input.actor ?? 'server-release-cutover',
+      p_min_auth_time_epoch:
+        typeof input.minAuthTimeEpoch === 'number' && Number.isFinite(input.minAuthTimeEpoch)
+          ? Math.floor(input.minAuthTimeEpoch)
+          : null,
     });
   }
 
@@ -730,10 +903,11 @@ export class DeviceSessionRegistry {
     uid: string,
     sessionIdInput: string | null | undefined,
     deviceLabelInput?: unknown,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionCheckResult> {
     const sessionId = sanitizeSessionId(sessionIdInput) ?? `sess_${randomUUID().replace(/-/g, '')}`;
     const deviceLabel = sanitizeDeviceLabel(deviceLabelInput);
-    return this.store.checkOrClaim(uid, sessionId, deviceLabel);
+    return this.store.checkOrClaim(uid, sessionId, deviceLabel, authTimeEpoch);
   }
 
   async takeover(
@@ -741,6 +915,7 @@ export class DeviceSessionRegistry {
     sessionIdInput: string | null | undefined,
     deviceLabelInput?: unknown,
     idempotencyKey?: string | null,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionTakeoverResult> {
     const sessionId = sanitizeSessionId(sessionIdInput) ?? `sess_${randomUUID().replace(/-/g, '')}`;
     const deviceLabel = sanitizeDeviceLabel(deviceLabelInput);
@@ -748,35 +923,51 @@ export class DeviceSessionRegistry {
       ? idempotencyKey.trim()
       : null;
 
-    return this.store.takeover(uid, sessionId, deviceLabel, trimmedKey, this.revokeTokens);
+    return this.store.takeover(uid, sessionId, deviceLabel, trimmedKey, this.revokeTokens, authTimeEpoch);
   }
 
   async verifyHeartbeat(
     uid: string,
     sessionIdInput: string | null | undefined,
     sessionVersionInput?: number | null,
+    authTimeEpoch?: number | null,
   ): Promise<DeviceSessionCheckResult> {
     const sessionId = sanitizeSessionId(sessionIdInput);
     if (!sessionId) {
       return { status: 'REVOKED', message: SESSION_SUPERSEDED_MESSAGE };
     }
-    return this.store.verifyHeartbeat(uid, sessionId, sessionVersionInput);
+    return this.store.verifyHeartbeat(uid, sessionId, sessionVersionInput, authTimeEpoch);
   }
 
   async verifyActiveRequestSession(
     uid: string,
     sessionIdInput: string | null | undefined,
     sessionVersionInput?: number | null,
-  ): Promise<{ readonly valid: boolean; readonly message?: string }> {
+    authTimeEpoch?: number | null,
+  ): Promise<{ readonly valid: boolean; readonly message?: string; readonly deploymentInvalidated?: boolean }> {
     const sanitized = sanitizeSessionId(sessionIdInput);
     if (this.store.isUnavailable) {
-      await this.store.verifyHeartbeat(uid, sanitized ?? '__unavailable__', sessionVersionInput);
+      await this.store.verifyHeartbeat(uid, sanitized ?? '__unavailable__', sessionVersionInput, authTimeEpoch);
       return { valid: false, message: SESSION_SUPERSEDED_MESSAGE };
     }
 
     if (!sanitized) {
       if (this.store.isPersistent) {
         return { valid: false, message: SESSION_SUPERSEDED_MESSAGE };
+      }
+      const cutoffState = this.store.getDeploymentCutoffState?.();
+      if (
+        cutoffState
+        && cutoffState.minAuthTimeEpoch > 0
+        && typeof authTimeEpoch === 'number'
+        && Number.isFinite(authTimeEpoch)
+        && authTimeEpoch < cutoffState.minAuthTimeEpoch
+      ) {
+        return {
+          valid: false,
+          deploymentInvalidated: true,
+          message: DEPLOYMENT_INVALIDATED_MESSAGE,
+        };
       }
       const existing = this.store.getActiveSession?.(uid) ?? null;
       if (existing) {
@@ -785,11 +976,41 @@ export class DeviceSessionRegistry {
       return { valid: true };
     }
 
-    const res = await this.verifyHeartbeat(uid, sanitized, sessionVersionInput);
+    const res = await this.verifyHeartbeat(uid, sanitized, sessionVersionInput, authTimeEpoch);
+    if (res.status === 'DEPLOYMENT_INVALIDATED') {
+      return {
+        valid: false,
+        deploymentInvalidated: true,
+        message: res.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+      };
+    }
     if (res.status === 'REVOKED') {
       return { valid: false, message: res.message || SESSION_SUPERSEDED_MESSAGE };
     }
     return { valid: true };
+  }
+
+  async advanceDeploymentCutoff(
+    input: AdvanceDeploymentCutoffInput,
+  ): Promise<AdvanceDeploymentCutoffOutput> {
+    if (!this.store.advanceDeploymentCutoff) {
+      throw new DeviceSessionBackendError(
+        'DEVICE_SESSION_DB_UNAVAILABLE',
+        503,
+        'Active device-session store does not support global deployment cutoff tracking.',
+      );
+    }
+    return this.store.advanceDeploymentCutoff(input);
+  }
+
+  getDeploymentCutoffState(): DeploymentSessionCutoffState {
+    return (
+      this.store.getDeploymentCutoffState?.() ?? {
+        generation: 0,
+        minAuthTimeEpoch: 0,
+        lastReleaseId: null,
+      }
+    );
   }
 
   async signOut(uid: string, sessionIdInput: string | null | undefined): Promise<{ released: boolean }> {

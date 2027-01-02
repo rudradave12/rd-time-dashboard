@@ -189,6 +189,7 @@ export function PosBillsView({
     initialFilter: { dateRange: 'today', page: 1, limit: 50 },
     financialFilter,
     loadFinancialsOnMount: isAdmin,
+    disabled: !isAdmin,
     onFoodCatalogChanged: () => {
       void loadPricing(true);
     },
@@ -295,6 +296,9 @@ export function PosBillsView({
     bill: PosBill,
     returnRoute: 'pos-bills' | 'pos-all-bills' | 'pos-collection' = 'pos-all-bills',
   ) => {
+    if (!isAdmin) {
+      return;
+    }
     setActiveRouteBillSnapshot(bill);
     setBillDetailReturnRoute(returnRoute);
     if (onNavigate) {
@@ -576,15 +580,18 @@ export function PosBillsView({
           bills={bills}
           todaySummary={summary}
           useServerTodaySummary={
-            filter.dateRange === 'today'
+            isAdmin
+            && filter.dateRange === 'today'
             && Boolean(summary)
             && !bills.some((b) => b.syncStatus === 'PENDING_SYNC')
           }
           loading={loading}
+          isAdmin={isAdmin}
           pendingOfflineSyncCount={
-            pendingOperations.filter((op) => op.state === 'pending_offline_sync').length
+            isAdmin ? pendingOperations.filter((op) => op.state === 'pending_offline_sync').length : 0
           }
           onSyncOfflineBills={async () => {
+            if (!isAdmin) return;
             await reconcilePending();
             await refreshAllPosViews();
           }}
@@ -597,7 +604,7 @@ export function PosBillsView({
         />
       )}
 
-      {isCollectionRoute && !isBillDetailRoute && (
+      {isCollectionRoute && !isBillDetailRoute && isAdmin && (
         <PosTodaysCollectionView
           bills={bills}
           loading={loading}
@@ -614,21 +621,21 @@ export function PosBillsView({
           pricingError={pricingError}
           onRetryPricing={() => void loadPricing(true)}
           onBillCreated={(bill) => void handleBillCreated(bill)}
-          onViewBill={(bill) => {
+          onViewBill={isAdmin ? (bill) => {
             setIsFreshDetailPreview(true);
             setSelectedDetailBill(bill);
-          }}
-          onOpenAllBills={() => onNavigate?.('pos-all-bills')}
+          } : undefined}
+          onOpenAllBills={isAdmin ? () => onNavigate?.('pos-all-bills') : undefined}
           onBackToPosHome={() => onNavigate?.('pos-bills')}
           onOpenFoodCounter={onNavigate ? () => onNavigate('pos-food') : undefined}
           onManageMenu={isAdmin && onNavigate ? () => onNavigate('food-menu') : undefined}
           onManageRates={isAdmin && onNavigate ? () => onNavigate('settings-setups') : undefined}
-          walletSplitSupported={backendCapabilities.walletSplitSupported}
-          preselectedMember={preselectedPosMember}
+          walletSplitSupported={isAdmin && backendCapabilities.walletSplitSupported}
+          preselectedMember={isAdmin ? preselectedPosMember : null}
           onConsumePreselectedMember={() => setPreselectedPosMember(null)}
-          onTopupMember={topupDigitalWalletMember}
+          onTopupMember={isAdmin ? topupDigitalWalletMember : undefined}
           onOpenWalletProfile={
-            onNavigate
+            isAdmin && onNavigate
               ? (member) => onNavigate('settings-digital-wallet', member.id)
               : undefined
           }

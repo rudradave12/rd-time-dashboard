@@ -19,6 +19,7 @@ import {
   parseRouteTarget,
 } from './utils/navigationModel.ts';
 import { useVerifiedAccountRole } from './services/staffRoleService.ts';
+import { clearProtectedSessionCaches } from './services/sessionCacheCleaner.ts';
 import { useSystemStatus } from './hooks/useSystemStatus.ts';
 import { useDashboardSummary } from './hooks/useDashboardSummary.ts';
 import { useLiveSessions } from './hooks/useLiveSessions.ts';
@@ -135,6 +136,16 @@ const SessionFoodView = lazyWithRetry(() =>
 );
 const FoodMenuManagementView = lazyWithRetry(() =>
   import('./components/views/FoodMenuManagementView.tsx').then((m) => ({ default: m.FoodMenuManagementView }))
+);
+const StaffAccessManagementView = lazyWithRetry(() =>
+  import('./components/views/StaffAccessManagementView.tsx').then((m) => ({
+    default: m.StaffAccessManagementView,
+  }))
+);
+const NoPermissionView = lazyWithRetry(() =>
+  import('./components/views/NoPermissionView.tsx').then((m) => ({
+    default: m.NoPermissionView,
+  }))
 );
 const AnalyticsView = lazyWithRetry(() =>
   import('./components/views/AnalyticsView.tsx').then((m) => ({ default: m.AnalyticsView }))
@@ -255,10 +266,13 @@ function updateBrowserUrl(view: FullAppRoute, entityId?: string) {
 }
 
 function DashboardWorkspace() {
-  const { role } = useVerifiedAccountRole();
+  const { role, permissions } = useVerifiedAccountRole();
   const [initialState] = useState(getInitialLocationState);
-  const initialResolution = resolveAuthorizedNavigationTarget(role, initialState.view);
+  const initialResolution = resolveAuthorizedNavigationTarget(role, initialState.view, permissions);
   const [currentView, setCurrentView] = useState<FullAppRoute>(initialResolution.targetView);
+  const [deniedRouteView, setDeniedRouteView] = useState<FullAppRoute | null>(
+    initialResolution.deniedView,
+  );
   const [permissionNotice, setPermissionNotice] = useState<{ id: number; text: string } | null>(() =>
     initialResolution.allowed ? null : { id: 1, text: UNAUTHORIZED_ROUTE_MESSAGE },
   );
@@ -310,38 +324,31 @@ function DashboardWorkspace() {
     };
   }, []);
 
-  // Normalize browser URL immediately when landing on a restricted direct URL (e.g. bookmark/deep link after login)
+  // Block unauthorized direct URLs immediately without wiping direct route feedback
   useEffect(() => {
     const parsed = parseRouteTarget(window.location.pathname, window.location.hash);
-    const resolution = resolveAuthorizedNavigationTarget(role, parsed.view);
+    const resolution = resolveAuthorizedNavigationTarget(role, parsed.view, permissions);
     if (!resolution.allowed) {
+      setDeniedRouteView(resolution.deniedView);
       setCurrentView(resolution.targetView);
-      const safePath = buildPathForRoute(resolution.targetView);
-      try {
-        window.history.replaceState({ view: resolution.targetView }, '', safePath);
-      } catch {
-        window.location.hash = `#/${safePath.replace(/^\//, '')}`;
-      }
       showPermissionDeniedNotice();
+    } else {
+      setDeniedRouteView(null);
     }
-  }, [role, showPermissionDeniedNotice]);
+  }, [role, permissions, showPermissionDeniedNotice]);
 
   // URL sync & role enforcement on browser back/forward
   useEffect(() => {
     const handleUrlChange = () => {
       const next = getInitialLocationState();
-      const resolution = resolveAuthorizedNavigationTarget(role, next.view);
+      const resolution = resolveAuthorizedNavigationTarget(role, next.view, permissions);
       if (!resolution.allowed) {
+        setDeniedRouteView(resolution.deniedView);
         setCurrentView(resolution.targetView);
-        const safePath = buildPathForRoute(resolution.targetView);
-        try {
-          window.history.replaceState({ view: resolution.targetView }, '', safePath);
-        } catch {
-          window.location.hash = `#/${safePath.replace(/^\//, '')}`;
-        }
         showPermissionDeniedNotice();
         return;
       }
+      setDeniedRouteView(null);
       setCurrentView(next.view);
       if (next.sessionId) {
         setSelectedSessionId(next.sessionId);
@@ -362,18 +369,20 @@ function DashboardWorkspace() {
       window.removeEventListener('popstate', handleUrlChange);
       window.removeEventListener('hashchange', handleUrlChange);
     };
-  }, [role, showPermissionDeniedNotice]);
+  }, [role, permissions, showPermissionDeniedNotice]);
 
   const navigateTo = (view: FullAppRoute | string, entityId?: string) => {
     const target = view as FullAppRoute;
-    const resolution = resolveAuthorizedNavigationTarget(role, target);
+    const resolution = resolveAuthorizedNavigationTarget(role, target, permissions);
     if (!resolution.allowed) {
+      setDeniedRouteView(resolution.deniedView);
       setCurrentView(resolution.targetView);
       updateBrowserUrl(resolution.targetView);
       showPermissionDeniedNotice();
       window.scrollTo({ top: 0, behavior: 'auto' });
       return;
     }
+    setDeniedRouteView(null);
     const isOrderRoute = target === 'history-food-order-detail';
     const isBookingRoute = target === 'booking-detail' || target === 'booking-edit';
     const isPosBillRoute = target === 'pos-bill-detail';
@@ -422,8 +431,12 @@ function DashboardWorkspace() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  // Supabase Realtime sync for the conflict count.
+  // Supabase Realtime sync for Admin conflict count only.
   useEffect(() => {
+    if (role !== 'admin') {
+      setConflictsCount(0);
+      return;
+    }
     const syncConflicts = async () => {
       try {
         const list = await fetchConflictsApi();
@@ -451,7 +464,7 @@ function DashboardWorkspace() {
       socket.off(SOCKET_EVENTS.BOOKINGS_SYNC, syncConflicts);
       socket.off(SOCKET_EVENTS.SESSIONS_SYNC, syncConflicts);
     };
-  }, []);
+  }, [role]);
 
   const handleOpenBooking = (stationId?: string) => {
     setSelectedStationForBooking(stationId);
@@ -485,11 +498,12 @@ function DashboardWorkspace() {
     }
     const token = await getFirebaseIdToken(false).catch(() => null);
     await releaseDeviceSession(token).catch(() => undefined);
+    await clearProtectedSessionCaches().catch(() => undefined);
     resetSocket();
     await signOutFromFirebase();
   };
 
-  const effectiveView = canRoleAccessRoute(role, currentView)
+  const effectiveView = canRoleAccessRoute(role, currentView, permissions)
     ? currentView
     : getPermittedLandingRoute(role);
 
@@ -500,7 +514,7 @@ function DashboardWorkspace() {
       isOnline={systemStatus.isOnline}
       socketConnected={systemStatus.socketConnected}
       activeSessionsCount={sessions.length}
-      conflictsCount={conflictsCount}
+      conflictsCount={role === 'admin' ? conflictsCount : 0}
       onSignOut={handleSignOut}
       forceHideMobileNav={isPosFocusedFlow || (effectiveView === 'operations' && isOpsDetailOpen)}
     >
@@ -509,6 +523,16 @@ function DashboardWorkspace() {
         onGoHome={() => navigateTo('dashboard')}
       >
         <Suspense fallback={<div className="view-loading-shell" style={{ minHeight: '50vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#856A5F' }}><span>Loading…</span></div>}>
+        {deniedRouteView ? (
+          <NoPermissionView
+            areaTitle="Restricted Section"
+            onNavigate={(view) => {
+              setDeniedRouteView(null);
+              navigateTo(view);
+            }}
+          />
+        ) : (
+        <>
         {effectiveView === 'dashboard' && (
           <DashboardView
             systemStatus={systemStatus}
@@ -644,23 +668,23 @@ function DashboardWorkspace() {
             onPrintBooking={(b) => printerService.printBookingTicket(b)}
           />
         )}
-        {effectiveView === 'conflicts' && (
+        {effectiveView === 'conflicts' && role === 'admin' && (
           <ConflictsView onNavigate={navigateTo} onOpenBookingModal={() => handleOpenBooking()} />
         )}
-        {effectiveView === 'history' && (
+        {effectiveView === 'history' && role === 'admin' && (
           <HistoryView
             onNavigate={navigateTo}
             onSelectSession={(record) => setSelectedHistoryRecord(record)}
           />
         )}
-        {effectiveView === 'history-session-detail' && (
+        {effectiveView === 'history-session-detail' && role === 'admin' && (
           <HistorySessionDetailView
             sessionId={selectedSessionId}
             initialRecord={selectedHistoryRecord}
             onNavigate={navigateTo}
           />
         )}
-        {effectiveView === 'history-food-orders' && (
+        {effectiveView === 'history-food-orders' && role === 'admin' && (
           <HistoryFoodOrdersView
             onNavigate={navigateTo}
             onSelectOrder={(order, record) => {
@@ -669,7 +693,7 @@ function DashboardWorkspace() {
             }}
           />
         )}
-        {effectiveView === 'history-food-order-detail' && (
+        {effectiveView === 'history-food-order-detail' && role === 'admin' && (
           <HistoryFoodOrderDetailView
             orderId={selectedHistoryOrderId}
             initialOrder={selectedFoodOrder}
@@ -682,13 +706,13 @@ function DashboardWorkspace() {
         )}
         {(effectiveView === 'pos-bills' ||
           effectiveView === 'pos-new-sale' ||
-          effectiveView === 'pos-collection' ||
-          effectiveView === 'pos-all-bills' ||
-          effectiveView === 'pos-bill-detail' ||
           effectiveView === 'pos-food' ||
           effectiveView === 'pos-cart' ||
           effectiveView === 'pos-checkout' ||
           (role === 'admin' && (
+            effectiveView === 'pos-collection' ||
+            effectiveView === 'pos-all-bills' ||
+            effectiveView === 'pos-bill-detail' ||
             effectiveView === 'pos-financials' ||
             effectiveView === 'pos-financials-food' ||
             effectiveView === 'pos-financials-setup' ||
@@ -700,12 +724,12 @@ function DashboardWorkspace() {
             onFocusedFlowChange={setIsPosFocusedFlow}
           />
         )}
-        {(effectiveView === 'settings' || effectiveView === 'tools') && (
+        {(effectiveView === 'settings' || (effectiveView === 'tools' && role === 'admin')) && (
           <SettingsView
             onNavigate={navigateTo}
             systemStatus={systemStatus}
             onSignOut={handleSignOut}
-            conflictsCount={conflictsCount}
+            conflictsCount={role === 'admin' ? conflictsCount : 0}
           />
         )}
         {effectiveView === 'profile' && (
@@ -727,10 +751,10 @@ function DashboardWorkspace() {
         {effectiveView === 'settings-security' && (
           <SecuritySettingsView onNavigate={navigateTo} onSignOut={handleSignOut} />
         )}
-        {effectiveView === 'settings-payments' && (
+        {effectiveView === 'settings-payments' && role === 'admin' && (
           <PaymentMethodsView onNavigate={navigateTo} />
         )}
-        {effectiveView === 'settings-digital-wallet' && (
+        {effectiveView === 'settings-digital-wallet' && role === 'admin' && (
           <DigitalWalletHomeView
             onNavigate={navigateTo}
             onBack={() => {
@@ -740,6 +764,9 @@ function DashboardWorkspace() {
             staffUid={firebaseAuth?.currentUser?.uid ?? null}
             initialMemberId={walletInitialMemberId}
           />
+        )}
+        {effectiveView === 'settings-staff-access' && role === 'admin' && (
+          <StaffAccessManagementView onNavigate={navigateTo} />
         )}
         {effectiveView === 'settings-setups' && role === 'admin' && (
           <GamingSetupsManageView onNavigate={navigateTo} />
@@ -764,6 +791,8 @@ function DashboardWorkspace() {
             onBack={() => navigateTo('settings')}
             onOpenPos={() => navigateTo('pos-bills')}
           />
+        )}
+        </>
         )}
       </Suspense>
       </RouteErrorBoundary>

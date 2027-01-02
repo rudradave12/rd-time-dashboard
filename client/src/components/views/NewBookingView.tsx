@@ -83,6 +83,7 @@ import {
 } from '../../utils/bookingTimeEditorModel.ts';
 import { printerService } from '../../services/printerService.ts';
 import { SelectedMemberSummary } from '../wallet/SelectedMemberSummary.tsx';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 
 export interface NewBookingPreviewData {
   readonly bookings: readonly BookingRecord[];
@@ -130,6 +131,8 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
   onPrintBooking,
   previewData,
 }) => {
+  const { isAdmin } = useVerifiedAccountRole();
+  const canAttachMember = Boolean(previewData) || isAdmin;
   const isEditMode = Boolean(editBookingId);
   const liveGamingRates = useLiveGamingRates();
   const [liveNowMs, setLiveNowMs] = useState<number>(() => previewData?.nowMs ?? Date.now());
@@ -960,14 +963,14 @@ export const NewBookingView: React.FC<NewBookingViewProps> = ({
                   <span className="rd-bk-today-ist-badge">TODAY · IST</span>
                 </div>
 
-                {!isEditMode ? (
+                {canAttachMember && !isEditMode ? (
                   <SelectedMemberSummary
                     selectedMember={selectedMember}
                     onSelectMember={handleSelectMember}
                     previewMembers={previewData?.members}
                     surface="light"
                   />
-                ) : editingPrimary?.memberCode ? (
+                ) : canAttachMember && editingPrimary?.memberCode ? (
                   <div className="rd-sm-box" style={{ marginBottom: 14 }}>
                     <div className="rd-sm-trigger-row">
                       <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>Linked Digital Wallet Member</span>

@@ -4,6 +4,7 @@ export type RoleVerificationErrorCode =
   | 'CONFIG_MISSING'
   | 'AUTH_TOKEN_MISSING'
   | 'TOKEN_INVALID_OR_EXPIRED'
+  | 'DEPLOYMENT_INVALIDATED'
   | 'PERMISSION_DENIED'
   | 'SCHEMA_OR_RPC_MISSING'
   | 'ACCOUNT_NOT_AUTHORIZED'
@@ -11,6 +12,9 @@ export type RoleVerificationErrorCode =
   | 'SERVER_UNAVAILABLE'
   | 'NETWORK_ERROR'
   | 'ROLE_CHECK_FAILED';
+
+export const DEPLOYMENT_INVALIDATED_AUTH_MESSAGE =
+  'A new application version has been deployed. Please sign in again to continue.';
 
 export const UNAUTHORIZED_ACCOUNT_MESSAGE =
   'This account is not approved for RD Game Zone dashboard access. Contact an administrator.';
@@ -100,6 +104,19 @@ export function classifyRoleVerificationError(
       : errObj && typeof errObj.status === 'number' && Number.isFinite(errObj.status)
         ? errObj.status
         : null;
+
+  if (
+    rawCode === 'DEPLOYMENT_INVALIDATED' ||
+    rawMessage.includes('new application version has been deployed')
+  ) {
+    return {
+      code: 'DEPLOYMENT_INVALIDATED',
+      message: DEPLOYMENT_INVALIDATED_AUTH_MESSAGE,
+      backendCode: rawCode || 'DEPLOYMENT_INVALIDATED',
+      httpStatus: status,
+      retryable: false,
+    };
+  }
 
   if (rawCode === 'SUPABASE_NOT_CONFIGURED') {
     return {
@@ -553,6 +570,53 @@ export async function resolveVerifiedAccountRoleFromRpc(
 
       const role = parseVerifiedAccountRole(rpcRes.data);
       if (!role) {
+        if (sameOriginFallbackPath) {
+          const controller = new AbortController();
+          const probeTimer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 6_000));
+          try {
+            const edgeRes = await fetchImpl(sameOriginFallbackPath, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: '{}',
+              signal: controller.signal,
+            });
+            const ct = (edgeRes.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('application/json')) {
+              const edgePayload = (await edgeRes.json().catch(() => null)) as Record<string, unknown> | null;
+              const edgeCodeRaw =
+                typeof edgePayload?.code === 'string' ? edgePayload.code.trim().toUpperCase() : '';
+              if (edgeCodeRaw === 'DEPLOYMENT_INVALIDATED') {
+                return {
+                  allowed: false,
+                  role: null,
+                  error: DEPLOYMENT_INVALIDATED_AUTH_MESSAGE,
+                  code: 'DEPLOYMENT_INVALIDATED',
+                  httpStatus: edgeRes.status,
+                  backendCode: 'DEPLOYMENT_INVALIDATED',
+                  retryable: false,
+                };
+              }
+              if (edgeCodeRaw === 'ACCOUNT_INACTIVE') {
+                return {
+                  allowed: false,
+                  role: null,
+                  error: INACTIVE_ACCOUNT_MESSAGE,
+                  code: 'ACCOUNT_INACTIVE',
+                  httpStatus: edgeRes.status,
+                  backendCode: 'ACCOUNT_INACTIVE',
+                  retryable: false,
+                };
+              }
+            }
+          } catch {
+            // Fall through cleanly to default fail-closed authorization rejection.
+          } finally {
+            clearTimeout(probeTimer);
+          }
+        }
         return {
           allowed: false,
           role: null,

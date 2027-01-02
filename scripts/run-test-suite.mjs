@@ -22,6 +22,7 @@ const commands = [
   ['node', ['scripts/test-next-available-mode.mjs', '--unit-only']],
   ['node', ['scripts/test-upgrade-regressions.mjs']],
   ['node', ['scripts/test-production-cutover-migrations.mjs']],
+  ['node', ['scripts/test-stage15-deploy-gates.mjs']],
   ['node', ['scripts/security-audit-gate.mjs']],
   [
     npmCmd,

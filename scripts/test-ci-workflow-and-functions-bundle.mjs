@@ -92,6 +92,8 @@ check('4. Root functions/ directory compiles cleanly with wrangler pages functio
     const include = Array.isArray(routes.include) ? routes.include : [];
     const requiredRoutes = [
       '/api/auth/role',
+      '/api/auth/release-invalidate',
+      '/api/admin/staff-access',
       '/api/health',
       '/api/ready',
       '/api/auth/session/check',

@@ -8,6 +8,8 @@ export type DeviceSessionCheckOutcome =
       readonly activeDeviceLabel: string;
       readonly lastActiveAtIso: string;
       readonly refreshIdToken?: boolean;
+      readonly globalGeneration?: number;
+      readonly minAuthTimeEpoch?: number;
     }
   | {
       readonly status: 'CONFLICT';
@@ -18,6 +20,7 @@ export type DeviceSessionCheckOutcome =
   | {
       readonly status: 'UNAUTHORIZED';
       readonly reason: string;
+      readonly code?: string;
     }
   | {
       readonly status: 'UNAVAILABLE';
@@ -36,10 +39,12 @@ export type DeviceSessionTakeoverOutcome =
       readonly revocationReason: string;
       readonly reauthRequired?: boolean;
       readonly message?: string;
+      readonly globalGeneration?: number;
     }
   | {
       readonly status: 'ERROR';
       readonly error: string;
+      readonly code?: string;
     };
 
 export const SESSION_SUPERSEDED_MESSAGE =
@@ -157,6 +162,7 @@ export async function checkOrClaimDeviceSession(
       return {
         status: 'UNAUTHORIZED',
         reason: payload?.error || payload?.code || `HTTP_${response.status}`,
+        ...(payload?.code ? { code: payload.code } : {}),
       };
     }
     if (response.status === 404 || response.status === 503) {
@@ -192,6 +198,8 @@ export async function checkOrClaimDeviceSession(
         activeDeviceLabel: String(data.activeDeviceLabel || deviceLabel),
         lastActiveAtIso: String(data.lastActiveAtIso || new Date().toISOString()),
         ...(data.refreshIdToken === true ? { refreshIdToken: true } : {}),
+        ...(typeof data.globalGeneration === 'number' ? { globalGeneration: data.globalGeneration } : {}),
+        ...(typeof data.minAuthTimeEpoch === 'number' ? { minAuthTimeEpoch: data.minAuthTimeEpoch } : {}),
       };
     }
 
@@ -237,6 +245,13 @@ export async function takeoverDeviceSession(
             || 'Session takeover is temporarily unavailable because previous-device token revocation could not be confirmed.',
         };
       }
+      if (response.status === 401 || payload?.code === 'DEPLOYMENT_INVALIDATED') {
+        return {
+          status: 'ERROR',
+          code: payload?.code || 'UNAUTHORIZED',
+          error: payload?.error || 'Your session is no longer valid. Please sign in again.',
+        };
+      }
       return {
         status: 'ERROR',
         error: payload?.error || 'Could not move the active session to this device. Please try again.',
@@ -277,12 +292,14 @@ export async function takeoverDeviceSession(
 
 export async function verifyDeviceSessionHeartbeat(
   idToken: string,
-): Promise<{ readonly active: boolean; readonly superseded: boolean; readonly message?: string }> {
+): Promise<{
+  readonly active: boolean;
+  readonly superseded: boolean;
+  readonly deploymentInvalidated?: boolean;
+  readonly code?: string;
+  readonly message?: string;
+}> {
   const sessionVersion = getStoredDeviceSessionVersion();
-  if (sessionVersion === null) {
-    return { active: true, superseded: false };
-  }
-
   const sessionId = getOrCreateDeviceSessionId();
   try {
     const response = await fetch('/api/auth/session/heartbeat', {
@@ -291,23 +308,45 @@ export async function verifyDeviceSessionHeartbeat(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
       },
-      body: JSON.stringify({ sessionId, sessionVersion }),
+      body: JSON.stringify({
+        sessionId,
+        ...(sessionVersion !== null ? { sessionVersion } : {}),
+      }),
     });
 
     if (response.status === 409) {
-      const payload = await response.json().catch(() => null) as { error?: string } | null;
+      const payload = await response.json().catch(() => null) as { error?: string; code?: string } | null;
       return {
         active: false,
         superseded: true,
+        deploymentInvalidated: payload?.code === 'DEPLOYMENT_INVALIDATED',
+        code: payload?.code,
         message: payload?.error || SESSION_SUPERSEDED_MESSAGE,
       };
     }
     if (response.status === 401 || response.status === 403) {
-      const payload = await response.json().catch(() => null) as { error?: string } | null;
+      const payload = await response.json().catch(() => null) as { error?: string; code?: string } | null;
       return {
         active: false,
         superseded: true,
+        deploymentInvalidated: payload?.code === 'DEPLOYMENT_INVALIDATED',
+        code: payload?.code,
         message: payload?.error || 'Your staff session is no longer authorized. Please sign in again.',
+      };
+    }
+
+    const okPayload = await response.json().catch(() => null) as {
+      code?: string;
+      status?: string;
+      error?: string;
+    } | null;
+    if (okPayload?.status === 'DEPLOYMENT_INVALIDATED' || okPayload?.code === 'DEPLOYMENT_INVALIDATED') {
+      return {
+        active: false,
+        superseded: true,
+        deploymentInvalidated: true,
+        code: 'DEPLOYMENT_INVALIDATED',
+        message: okPayload.error || 'A new application version has been deployed. Please sign in again to continue.',
       };
     }
 

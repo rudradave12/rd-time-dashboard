@@ -257,6 +257,7 @@ export interface UsePosBillsOptions {
   readonly initialFilter?: PosBillHistoryFilter;
   readonly financialFilter?: PosFinancialsFilter;
   readonly loadFinancialsOnMount?: boolean;
+  readonly disabled?: boolean;
   readonly onFoodCatalogChanged?: () => void;
 }
 
@@ -289,6 +290,7 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
     initialFilter = { dateRange: 'today', page: 1, limit: 50 },
     financialFilter,
     loadFinancialsOnMount = false,
+    disabled = false,
     onFoodCatalogChanged,
   } = options;
 
@@ -298,7 +300,7 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
   const [page, setPage] = useState<number>(initialFilter.page ?? 1);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [totalPages, setTotalPages] = useState<number>(1);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(!disabled);
   const [error, setError] = useState<string | null>(null);
   const [financials, setFinancials] = useState<PosFinancialsReport | null>(null);
   const [financialsLoading, setFinancialsLoading] = useState<boolean>(false);
@@ -358,6 +360,11 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
     silent = false,
     overrideFilter?: PosFinancialsFilter,
   ): Promise<PosFinancialsReport | null> => {
+    if (disabled) {
+      setFinancials(null);
+      setFinancialsLoading(false);
+      return null;
+    }
     hasLoadedFinancialsRef.current = true;
     if (!silent) setFinancialsLoading(true);
     setFinancialsError(null);
@@ -382,9 +389,17 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
         setFinancialsLoading(false);
       }
     }
-  }, []);
+  }, [disabled, loadPendingOps]);
 
   const refresh = useCallback(async (silent = false) => {
+    if (disabled) {
+      setBills([]);
+      setSummary(null);
+      setTotalCount(0);
+      setTotalPages(1);
+      setLoading(false);
+      return;
+    }
     if (!silent) setLoading(true);
     setError(null);
     try {
@@ -410,7 +425,7 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
         setLoading(false);
       }
     }
-  }, [loadPendingOps, refreshFinancials]);
+  }, [disabled, loadPendingOps, refreshFinancials]);
 
   const scheduleCoalescedRefresh = useCallback(() => {
     if (scheduledRefreshTimerRef.current !== null) {
@@ -450,6 +465,7 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
   }, []);
 
   const reconcilePending = useCallback(async () => {
+    if (disabled) return;
     setSyncStatus('RECONCILING');
     try {
       const res = await defaultPosApi.reconcilePendingPosOperations();
@@ -459,19 +475,29 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
     } catch {
       await loadPendingOps();
     }
-  }, [loadPendingOps]);
+  }, [disabled, loadPendingOps]);
 
   useEffect(() => {
+    if (disabled) {
+      setBills([]);
+      setSummary(null);
+      setLoading(false);
+      return;
+    }
     void refresh(false);
-  }, [filter, refresh]);
+  }, [disabled, filter, refresh]);
 
   useEffect(() => {
-    if (loadFinancialsOnMount) {
+    if (!disabled && loadFinancialsOnMount) {
       void refreshFinancials(false);
     }
-  }, [financialFilter, loadFinancialsOnMount, refreshFinancials]);
+  }, [disabled, financialFilter, loadFinancialsOnMount, refreshFinancials]);
 
   useEffect(() => {
+    if (disabled) {
+      setRealtimeConnected(false);
+      return;
+    }
     let cleanupRealtime: (() => void) | null = null;
     let authUnsub: (() => void) | null = null;
     let cancelled = false;
@@ -575,7 +601,7 @@ export function usePosBills(options: UsePosBillsOptions = {}): UsePosBillsResult
         window.removeEventListener('online', handleOnline);
       }
     };
-  }, [reconcilePending, refresh, refreshAffectedBill]);
+  }, [disabled, reconcilePending, refresh, refreshAffectedBill]);
 
   return {
     bills,

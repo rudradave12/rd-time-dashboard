@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   classifyFirebaseSignInError,
   classifyRoleVerificationError,
+  DEPLOYMENT_INVALIDATED_AUTH_MESSAGE,
   getVerifiedRoleLabel,
   INACTIVE_ACCOUNT_MESSAGE,
   parseVerifiedAccountRole,
@@ -560,4 +561,41 @@ test('resolveVerifiedAccountRoleFromRpc avoids browser Illegal invocation when f
   assert.equal(direct500Res.code, 'SERVER_UNAVAILABLE');
   assert.equal(direct500Res.retryable, false);
   assert.match(direct500Res.message, /HTTP 500/i);
+});
+
+test('resolveVerifiedAccountRoleFromRpc disambiguates DEPLOYMENT_INVALIDATED via same-origin /api/auth/role when DB RPC returns null while remaining fail-closed', async () => {
+  const invalidatedRes = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'pre-deploy-token',
+    sameOriginFallbackPath: '/api/auth/role',
+    fetchImpl: async (url) => {
+      if (String(url) === '/api/auth/role') {
+        return jsonResponse({ code: 'DEPLOYMENT_INVALIDATED', error: DEPLOYMENT_INVALIDATED_AUTH_MESSAGE }, 401);
+      }
+      return jsonResponse(null, 200);
+    },
+    onDiagnostic: () => undefined,
+  });
+  assert.equal(invalidatedRes.allowed, false);
+  assert.equal(invalidatedRes.role, null);
+  assert.equal(invalidatedRes.code, 'DEPLOYMENT_INVALIDATED');
+  assert.equal(invalidatedRes.error, DEPLOYMENT_INVALIDATED_AUTH_MESSAGE);
+
+  const failClosedRes = await resolveVerifiedAccountRoleFromRpc({
+    supabaseUrl: TEST_SUPABASE_URL,
+    publishableKey: TEST_PUBLISHABLE_KEY,
+    idToken: 'null-rpc-must-stay-closed',
+    sameOriginFallbackPath: '/api/auth/role',
+    fetchImpl: async (url) => {
+      if (String(url) === '/api/auth/role') {
+        return jsonResponse({ allowed: true, role: 'admin' }, 200);
+      }
+      return jsonResponse(null, 200);
+    },
+    onDiagnostic: () => undefined,
+  });
+  assert.equal(failClosedRes.allowed, false);
+  assert.equal(failClosedRes.role, null);
+  assert.equal(failClosedRes.code, 'ACCOUNT_NOT_AUTHORIZED');
 });

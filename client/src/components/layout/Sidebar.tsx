@@ -59,6 +59,7 @@ const SETTINGS_GROUP_ROUTES: FullAppRoute[] = [
   'settings-payments',
   'settings-digital-wallet',
   'settings-setups',
+  'settings-staff-access',
   'settings-devices',
   'settings-help',
   'settings-about',
@@ -72,8 +73,9 @@ export function Sidebar({
   bookingsCount,
   previewRole,
 }: SidebarProps) {
-  const { role } = useVerifiedAccountRole();
+  const { role, permissions } = useVerifiedAccountRole();
   const effectiveRole: VerifiedAccountRole | null = previewRole ?? role;
+  const effectivePermissions = previewRole === 'admin' ? null : permissions;
 
   const sections: SidebarSection[] = [
     {
@@ -146,6 +148,7 @@ export function Sidebar({
       items: [
         { id: 'food-menu', label: 'Food Menu', icon: UtensilsCrossed },
         { id: 'settings-hardware', label: 'Printer & Hardware', icon: Printer },
+        { id: 'settings-staff-access', label: 'Staff Access', icon: Settings },
         { id: 'display', label: 'TV Display', icon: Tv },
         {
           id: 'settings',
@@ -160,7 +163,9 @@ export function Sidebar({
   const visibleSections = sections
     .map((section) => ({
       ...section,
-      items: section.items.filter((item) => canRoleAccessRoute(effectiveRole, item.id)),
+      items: section.items.filter((item) =>
+        canRoleAccessRoute(effectiveRole, item.id, effectivePermissions),
+      ),
     }))
     .filter((section) => section.items.length > 0);
 
@@ -176,7 +181,7 @@ export function Sidebar({
         </div>
       </div>
 
-      {canRoleAccessRoute(effectiveRole, 'new-session') && (
+      {canRoleAccessRoute(effectiveRole, 'new-session', effectivePermissions) && (
         <button
           type="button"
           id="sidebar-quick-new-session"

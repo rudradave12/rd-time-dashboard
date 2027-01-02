@@ -22,6 +22,8 @@ export const onRequestGet: PagesHandler = async (context) => {
       supabaseBackendConfigured: probe.supabaseBackendConfigured,
       walletSplitOperatorEnabled: probe.cfg.walletSplitOperatorEnabled,
       walletSplitSupported: probe.walletSplitSupported,
+      globalDeploymentGeneration: probe.globalDeploymentGeneration,
+      deploymentInvalidatedAtIso: probe.deploymentInvalidatedAtIso,
       productionReady: probe.productionReady,
     },
   });

@@ -44,6 +44,7 @@ import {
 } from '../../services/sessionBillingApi.ts';
 import { getSocket } from '../../services/socket.ts';
 import { printerService } from '../../services/printerService.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 import { BookingTimelineCard } from '../booking/BookingTimelineCard.tsx';
 import { LateStartConflictModal } from '../booking/LateStartConflictModal.tsx';
 import { RescheduleModal } from '../booking/RescheduleModal.tsx';
@@ -91,6 +92,7 @@ export const BookingDetailView: React.FC<BookingDetailViewProps> = ({
   onNavigate,
   previewData,
 }) => {
+  const { isAdmin } = useVerifiedAccountRole();
   const [bookings, setBookings] = useState<BookingRecord[]>(() =>
     previewData ? [...previewData.bookings] : [],
   );
@@ -614,7 +616,7 @@ export const BookingDetailView: React.FC<BookingDetailViewProps> = ({
                 </dt>
                 <dd className="tabular-nums">{targetBooking.customerPhone || 'Not provided'}</dd>
               </div>
-              {targetBooking.memberCode && (
+              {isAdmin && targetBooking.memberCode && (
                 <div className="rd-bk-dl-row">
                   <dt>
                     <User size={14} /> Digital Wallet

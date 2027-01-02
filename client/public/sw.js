@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rd-dashboard-shell-v9';
+const CACHE_NAME = 'rd-dashboard-shell-v10';
 const APP_SHELL = [
   '/',
   '/manifest.webmanifest',

@@ -14,11 +14,22 @@ import {
 } from '@rd-dashboard/database';
 import { getIO } from '../sockets/index.js';
 import { SOCKET_EVENTS, isShopClosed } from '@rd-dashboard/shared';
-import { requireRole } from '../middleware/auth.js';
+import { requireRole, requireStaffMode, type RoleScopedRequest } from '../middleware/auth.js';
 import { scheduleGoogleSheetsMirror } from '../services/googleSheetsSync.js';
 
 export const bookingsRouter = Router();
 bookingsRouter.use(requireRole(['admin', 'staff']));
+
+function rejectNonAdminConflictOverride(req: RoleScopedRequest, res: Response): boolean {
+  if (Boolean(req.body?.overrideConflict) && req.userRole !== 'admin') {
+    res.status(403).json({
+      error: 'Administrator permission is required to override booking conflicts.',
+      code: 'ROLE_FORBIDDEN',
+    });
+    return true;
+  }
+  return false;
+}
 
 // GET all bookings (Strictly operational: SCHEDULED, READY, ACTIVE)
 bookingsRouter.get('/', (req: Request, res: Response) => {
@@ -66,7 +77,7 @@ bookingsRouter.get('/check-availability', (req: Request, res: Response) => {
 });
 
 // POST create booking (single station or multi-setup group)
-bookingsRouter.post('/', (req: Request, res: Response) => {
+bookingsRouter.post('/', requireStaffMode('advancedBooking'), (req: Request, res: Response) => {
   try {
     if (isShopClosed() || isShopClosed(req.body.scheduledStartTime)) {
       return res.status(403).json({ error: 'Shop is closed. Operating hours: 10:00 AM – 11:30 PM IST.' });
@@ -105,7 +116,7 @@ bookingsRouter.post('/', (req: Request, res: Response) => {
 });
 
 // POST cancel booking
-bookingsRouter.post('/:id/cancel', (req: Request, res: Response) => {
+bookingsRouter.post('/:id/cancel', requireStaffMode('advancedBooking'), (req: Request, res: Response) => {
   try {
     const bookingId = String(req.params.id);
     const cancelled = cancelBookingInDb(bookingId);
@@ -129,8 +140,9 @@ bookingsRouter.post('/:id/cancel', (req: Request, res: Response) => {
 });
 
 // POST start scheduled booking -> converts to active session at current timestamp
-bookingsRouter.post('/:id/start', (req: Request, res: Response) => {
+bookingsRouter.post('/:id/start', requireStaffMode('advancedBooking'), (req: Request, res: Response) => {
   try {
+    if (rejectNonAdminConflictOverride(req as RoleScopedRequest, res)) return;
     const bookingId = String(req.params.id);
     const { overrideConflict, adjustedDurationMinutes } = req.body || {};
     const result = startScheduledBookingInDb(bookingId, { overrideConflict, adjustedDurationMinutes });
@@ -164,8 +176,9 @@ bookingsRouter.post('/:id/start', (req: Request, res: Response) => {
 });
 
 // POST reschedule booking
-bookingsRouter.post('/:id/reschedule', (req: Request, res: Response) => {
+bookingsRouter.post('/:id/reschedule', requireStaffMode('advancedBooking'), (req: Request, res: Response) => {
   try {
+    if (rejectNonAdminConflictOverride(req as RoleScopedRequest, res)) return;
     const bookingId = String(req.params.id);
     const updated = rescheduleBookingInDb(bookingId, req.body);
 
@@ -188,8 +201,9 @@ bookingsRouter.post('/:id/reschedule', (req: Request, res: Response) => {
 });
 
 // POST transfer booking
-bookingsRouter.post('/:id/transfer', (req: Request, res: Response) => {
+bookingsRouter.post('/:id/transfer', requireStaffMode('advancedBooking'), (req: Request, res: Response) => {
   try {
+    if (rejectNonAdminConflictOverride(req as RoleScopedRequest, res)) return;
     const bookingId = String(req.params.id);
     const updated = transferBookingInDb(bookingId, req.body);
 

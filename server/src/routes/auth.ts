@@ -11,8 +11,10 @@ import {
   isDashboardAccessRequired,
   validateDashboardAccessPassword,
   verifyAuthorizedFirebaseUserDetailed,
+  verifyServerReleaseInvalidationSecret,
 } from '../middleware/dashboardAccess.js';
 import {
+  DEPLOYMENT_INVALIDATED_MESSAGE,
   DeviceSessionBackendError,
   deviceSessionRegistry,
   SESSION_SUPERSEDED_MESSAGE,
@@ -53,7 +55,10 @@ authRouter.get('/status', async (request: Request, response: Response) => {
   });
 });
 
-async function requireVerifiedFirebaseUid(request: Request, response: Response): Promise<string | null> {
+async function requireVerifiedFirebaseUid(
+  request: Request,
+  response: Response,
+): Promise<{ readonly uid: string; readonly authTime: number | null } | null> {
   if (!isFirebaseAuthenticationEnabled()) {
     response.status(503).json({
       error: 'Single-active-device session enforcement requires Firebase authentication to be enabled on the server.',
@@ -70,19 +75,28 @@ async function requireVerifiedFirebaseUid(request: Request, response: Response):
     response.status(status).json({ error, code });
     return null;
   }
-  return authResult.identity.uid;
+  return { uid: authResult.identity.uid, authTime: authResult.authTime };
 }
 
 authRouter.post('/session/check', async (request: Request, response: Response) => {
-  const uid = await requireVerifiedFirebaseUid(request, response);
-  if (!uid) return;
+  const verified = await requireVerifiedFirebaseUid(request, response);
+  if (!verified) return;
 
   try {
     const result = await deviceSessionRegistry.checkOrClaim(
-      uid,
+      verified.uid,
       typeof request.body?.sessionId === 'string' ? request.body.sessionId : null,
       request.body?.deviceLabel,
+      verified.authTime,
     );
+    if (result.status === 'DEPLOYMENT_INVALIDATED') {
+      response.status(401).json({
+        ...result,
+        code: 'DEPLOYMENT_INVALIDATED',
+        error: result.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+      });
+      return;
+    }
     response.json(result);
   } catch (err) {
     sendDeviceSessionError(response, err);
@@ -90,16 +104,26 @@ authRouter.post('/session/check', async (request: Request, response: Response) =
 });
 
 authRouter.post('/session/takeover', async (request: Request, response: Response) => {
-  const uid = await requireVerifiedFirebaseUid(request, response);
-  if (!uid) return;
+  const verified = await requireVerifiedFirebaseUid(request, response);
+  if (!verified) return;
 
   try {
     const result = await deviceSessionRegistry.takeover(
-      uid,
+      verified.uid,
       typeof request.body?.sessionId === 'string' ? request.body.sessionId : null,
       request.body?.deviceLabel,
       typeof request.body?.idempotencyKey === 'string' ? request.body.idempotencyKey : null,
+      verified.authTime,
     );
+
+    if (result.status === 'DEPLOYMENT_INVALIDATED') {
+      response.status(401).json({
+        ...result,
+        code: 'DEPLOYMENT_INVALIDATED',
+        error: result.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+      });
+      return;
+    }
 
     if (result.status === 'REVOCATION_UNAVAILABLE') {
       response.status(503).json({
@@ -117,8 +141,8 @@ authRouter.post('/session/takeover', async (request: Request, response: Response
 });
 
 authRouter.post('/session/heartbeat', async (request: Request, response: Response) => {
-  const uid = await requireVerifiedFirebaseUid(request, response);
-  if (!uid) return;
+  const verified = await requireVerifiedFirebaseUid(request, response);
+  if (!verified) return;
 
   const sessionVersion =
     typeof request.body?.sessionVersion === 'number' && Number.isInteger(request.body.sessionVersion)
@@ -127,10 +151,20 @@ authRouter.post('/session/heartbeat', async (request: Request, response: Respons
 
   try {
     const result = await deviceSessionRegistry.verifyHeartbeat(
-      uid,
+      verified.uid,
       typeof request.body?.sessionId === 'string' ? request.body.sessionId : null,
       sessionVersion,
+      verified.authTime,
     );
+
+    if (result.status === 'DEPLOYMENT_INVALIDATED') {
+      response.status(401).json({
+        ...result,
+        code: 'DEPLOYMENT_INVALIDATED',
+        error: result.message || DEPLOYMENT_INVALIDATED_MESSAGE,
+      });
+      return;
+    }
 
     if (result.status === 'REVOKED') {
       response.status(409).json({
@@ -148,14 +182,73 @@ authRouter.post('/session/heartbeat', async (request: Request, response: Respons
 });
 
 authRouter.post('/session/signout', async (request: Request, response: Response) => {
-  const uid = await requireVerifiedFirebaseUid(request, response);
-  if (!uid) return;
+  const verified = await requireVerifiedFirebaseUid(request, response);
+  if (!verified) return;
 
   try {
     const result = await deviceSessionRegistry.signOut(
-      uid,
+      verified.uid,
       typeof request.body?.sessionId === 'string' ? request.body.sessionId : null,
     );
+    response.json(result);
+  } catch (err) {
+    sendDeviceSessionError(response, err);
+  }
+});
+
+authRouter.post('/release-invalidate', async (request: Request, response: Response) => {
+  const configured = String(process.env.DEPLOYMENT_INVALIDATION_SECRET || '').trim();
+  if (!configured) {
+    response.status(503).json({
+      code: 'INVALIDATION_SECRET_UNCONFIGURED',
+      error: 'DEPLOYMENT_INVALIDATION_SECRET is not configured.',
+    });
+    return;
+  }
+
+  const headerSecret =
+    String(request.headers['x-rd-release-secret'] || '').trim()
+    || (String(request.headers.authorization || '').startsWith('Bearer ')
+      ? String(request.headers.authorization).slice(7).trim()
+      : '');
+  if (!verifyServerReleaseInvalidationSecret(headerSecret)) {
+    response.status(401).json({
+      code: 'UNAUTHORIZED_RELEASE_HOOK',
+      error: 'Unauthorized release invalidation request.',
+    });
+    return;
+  }
+
+  const environment = String(request.body?.environment || '').trim().toLowerCase();
+  if (environment !== 'production') {
+    response.status(400).json({
+      code: 'NON_PRODUCTION_IGNORED',
+      error: 'Global session invalidation only runs for verified production deployments.',
+    });
+    return;
+  }
+
+  const releaseId = String(request.body?.releaseId || '').trim();
+  if (!releaseId || releaseId.length > 160) {
+    response.status(400).json({
+      code: 'VALIDATION_ERROR',
+      error: 'A valid releaseId (1..160 chars) is required.',
+    });
+    return;
+  }
+
+  try {
+    const result = await deviceSessionRegistry.advanceDeploymentCutoff({
+      releaseId,
+      commitSha: typeof request.body?.commitSha === 'string' ? request.body.commitSha.trim() : null,
+      deploymentUrl: typeof request.body?.deploymentUrl === 'string' ? request.body.deploymentUrl.trim() : null,
+      environment,
+      actor: typeof request.body?.actor === 'string' ? request.body.actor.trim() : 'server-release-cutover',
+      minAuthTimeEpoch:
+        typeof request.body?.minAuthTimeEpoch === 'number' && Number.isFinite(request.body.minAuthTimeEpoch)
+          ? Math.floor(request.body.minAuthTimeEpoch)
+          : null,
+    });
     response.json(result);
   } catch (err) {
     sendDeviceSessionError(response, err);

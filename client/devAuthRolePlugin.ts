@@ -26,6 +26,9 @@ interface RsaJwk {
 
 const jwksCache = new Map<string, { fetchedAt: number; keysByKid: Map<string, RsaJwk> }>();
 
+const DEPLOYMENT_INVALIDATED_MESSAGE =
+  'A new application version has been deployed. Please sign in again to continue.';
+
 function normalizeSupabaseUrl(raw: string | undefined): string {
   return String(raw || '')
     .trim()
@@ -101,7 +104,7 @@ async function fetchJwks(jwksUrl: string, forceRefresh = false): Promise<Map<str
 async function verifyDevFirebaseJwt(
   token: string,
   opts: DevAuthRoleOptions,
-): Promise<{ readonly ok: true; readonly uid: string } | { readonly ok: false; readonly expired: boolean }> {
+): Promise<{ readonly ok: true; readonly uid: string; readonly authTime: number } | { readonly ok: false; readonly expired: boolean }> {
   const parts = token.split('.');
   if (parts.length !== 3) return { ok: false, expired: false };
   const [headerB64, payloadB64, sigB64] = parts;
@@ -146,7 +149,7 @@ async function verifyDevFirebaseJwt(
 
   // Strictly only allow emulator unsigned tokens when Vite dev has an explicit loopback emulator configured
   if (header.alg === 'none' && isLoopbackEmulatorHost(opts.authEmulatorHost)) {
-    return { ok: true, uid: sub };
+    return { ok: true, uid: sub, authTime };
   }
 
   if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid.trim() || !sigB64) {
@@ -176,9 +179,65 @@ async function verifyDevFirebaseJwt(
     if (!verified) {
       return { ok: false, expired: false };
     }
-    return { ok: true, uid: sub };
+    return { ok: true, uid: sub, authTime };
   } catch {
     return { ok: false, expired: false };
+  }
+}
+
+function parseDevStaffRolePayload(
+  data: unknown,
+): { readonly status: 'VALID'; readonly role: 'admin' | 'staff' } | { readonly status: 'INACTIVE' } | { readonly status: 'UNLISTED' } {
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const obj = data as Record<string, unknown>;
+    if (obj.active === false) {
+      return { status: 'INACTIVE' };
+    }
+    const r = typeof obj.role === 'string' ? obj.role.trim().toLowerCase() : '';
+    if (r === 'admin' || r === 'staff') {
+      return { status: 'VALID', role: r };
+    }
+    return { status: 'UNLISTED' };
+  }
+  const normalized = typeof data === 'string' ? data.trim().toLowerCase() : '';
+  if (normalized === 'admin' || normalized === 'staff') {
+    return { status: 'VALID', role: normalized };
+  }
+  return { status: 'UNLISTED' };
+}
+
+async function fetchDevDeploymentCutoff(
+  opts: DevAuthRoleOptions,
+): Promise<{ readonly generation: number; readonly minAuthTimeEpoch: number }> {
+  if (!opts.supabaseUrl || !opts.serviceRoleKey) {
+    return { generation: 0, minAuthTimeEpoch: 0 };
+  }
+  try {
+    const res = await fetch(`${opts.supabaseUrl}/rest/v1/rpc/rd_get_deployment_session_state`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: opts.serviceRoleKey,
+        Authorization: `Bearer ${opts.serviceRoleKey}`,
+      },
+      body: '{}',
+    });
+    if (!res.ok) {
+      return { generation: 0, minAuthTimeEpoch: 0 };
+    }
+    const raw = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== 'object') {
+      return { generation: 0, minAuthTimeEpoch: 0 };
+    }
+    return {
+      generation: typeof raw.generation === 'number' && Number.isFinite(raw.generation) ? Math.floor(raw.generation) : 0,
+      minAuthTimeEpoch:
+        typeof raw.minAuthTimeEpoch === 'number' && Number.isFinite(raw.minAuthTimeEpoch)
+          ? Math.floor(raw.minAuthTimeEpoch)
+          : 0,
+    };
+  } catch {
+    return { generation: 0, minAuthTimeEpoch: 0 };
   }
 }
 
@@ -307,10 +366,23 @@ export function createDevAuthRolePlugin(rawEnv: Record<string, string | undefine
             return;
           }
 
+          const cutoff = await fetchDevDeploymentCutoff(opts);
+          if (cutoff.minAuthTimeEpoch > 0 && verified.authTime < cutoff.minAuthTimeEpoch) {
+            sendJson(401, {
+              allowed: false,
+              role: null,
+              code: 'DEPLOYMENT_INVALIDATED',
+              error: DEPLOYMENT_INVALIDATED_MESSAGE,
+              globalDeploymentGeneration: cutoff.generation,
+              minAuthTimeEpoch: cutoff.minAuthTimeEpoch,
+            });
+            return;
+          }
+
           const roleRes = await callSupabaseRoleRpc('rd_get_current_firebase_role', token, opts);
           if (roleRes.ok) {
-            const data = roleRes.data;
-            if (data && typeof data === 'object' && (data as Record<string, unknown>).active === false) {
+            const parsed = parseDevStaffRolePayload(roleRes.data);
+            if (parsed.status === 'INACTIVE') {
               sendJson(403, {
                 allowed: false,
                 code: 'ACCOUNT_INACTIVE',
@@ -318,9 +390,11 @@ export function createDevAuthRolePlugin(rawEnv: Record<string, string | undefine
               });
               return;
             }
-            const normalized = typeof data === 'string' ? data.trim().toLowerCase() : '';
-            if (normalized === 'admin' || normalized === 'staff') {
-              sendJson(200, { allowed: true, role: normalized });
+            if (parsed.status === 'VALID') {
+              sendJson(200, {
+                allowed: true,
+                role: parsed.role,
+              });
               return;
             }
             sendJson(403, {

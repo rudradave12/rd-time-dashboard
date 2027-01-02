@@ -39,12 +39,14 @@ import {
 } from '../../utils/posPrintJobStore.ts';
 import { formatPosBillReceipt } from '../../utils/posReceiptFormatter.ts';
 import { printerService } from '../../services/printerService.ts';
+import { NO_PERMISSION_LABEL } from '../../utils/staffAccessModel.ts';
 
 export interface PosHomeViewProps {
   readonly bills: readonly PosBill[];
   readonly todaySummary?: PosBillSummary | null;
   readonly useServerTodaySummary?: boolean;
   readonly loading?: boolean;
+  readonly isAdmin?: boolean;
   readonly pendingOfflineSyncCount?: number;
   readonly onSyncOfflineBills?: () => Promise<void> | void;
   readonly onAddSale: () => void;
@@ -110,6 +112,7 @@ function PosCounterHeroIllustration() {
 export function PosHomeView({
   bills,
   loading = false,
+  isAdmin = true,
   pendingOfflineSyncCount = 0,
   onSyncOfflineBills,
   onAddSale,
@@ -233,26 +236,43 @@ export function PosHomeView({
         </div>
       </section>
 
-      {/* Secondary Quick Access — Dedicated Today's Collection Page */}
+      {/* Secondary Quick Access — Admin sees Today's Collection; Staff sees locked No Permission */}
       <section className="rd-pos-home-secondary" aria-label="Counter quick access">
-        <button
-          type="button"
-          className="rd-pos-home-quick-card"
-          onClick={onOpenTodaysCollection}
-          data-testid="pos-home-todays-collection-btn"
-        >
-          <span className="rd-pos-home-quick-ico" aria-hidden="true">
-            <Wallet size={20} />
-          </span>
-          <span className="rd-pos-home-quick-copy">
-            <strong>Today&apos;s Collection</strong>
-            <span>Cash, UPI, Wallet &amp; Split daily breakdown</span>
-          </span>
-          <ChevronRight size={18} className="rd-pos-home-quick-arrow" aria-hidden="true" />
-        </button>
+        {isAdmin !== false ? (
+          <button
+            type="button"
+            className="rd-pos-home-quick-card"
+            onClick={onOpenTodaysCollection}
+            data-testid="pos-home-todays-collection-btn"
+          >
+            <span className="rd-pos-home-quick-ico" aria-hidden="true">
+              <Wallet size={20} />
+            </span>
+            <span className="rd-pos-home-quick-copy">
+              <strong>Today&apos;s Collection</strong>
+              <span>Cash, UPI, Wallet &amp; Split daily breakdown</span>
+            </span>
+            <ChevronRight size={18} className="rd-pos-home-quick-arrow" aria-hidden="true" />
+          </button>
+        ) : (
+          <div
+            className="rd-pos-home-quick-card"
+            style={{ cursor: 'default', opacity: 0.92 }}
+            data-testid="pos-home-collection-no-permission"
+            role="status"
+          >
+            <span className="rd-pos-home-quick-ico" aria-hidden="true">
+              <Wallet size={20} />
+            </span>
+            <span className="rd-pos-home-quick-copy">
+              <strong>Today&apos;s Collection · {NO_PERMISSION_LABEL}</strong>
+              <span>Financial collections &amp; past bill totals are restricted to Administrators.</span>
+            </span>
+          </div>
+        )}
       </section>
 
-      {pendingOfflineSyncCount > 0 && (
+      {isAdmin !== false && pendingOfflineSyncCount > 0 && (
         <div className="rd-pos-today-sync-strip" role="status">
           <div className="rd-pos-today-sync-copy">
             <Clock size={16} />
@@ -289,7 +309,33 @@ export function PosHomeView({
         </div>
       )}
 
-      {/* TODAY'S BILLS (Current India Business Date ONLY, Newest First) */}
+      {/* TODAY'S BILLS (Admin only — Staff sees locked No Permission state) */}
+      {isAdmin === false ? (
+        <section
+          className="rd-pos-todays-bills"
+          aria-label="Today's POS bills restricted"
+          data-testid="pos-todays-bills-no-permission"
+        >
+          <div className="rd-pos-todays-head">
+            <div className="rd-pos-todays-title-group">
+              <span className="rd-pos-todays-ico" aria-hidden="true">
+                <ReceiptText size={17} />
+              </span>
+              <div>
+                <h2>TODAY&apos;S BILLS</h2>
+                <p className="rd-pos-todays-date">{formatFullIstDate(todayIso)}</p>
+              </div>
+            </div>
+            <span className="rd-pos-todays-count-pill" data-testid="pos-todays-bills-no-perm-pill">
+              {NO_PERMISSION_LABEL}
+            </span>
+          </div>
+          <div className="rd-pos-todays-empty" role="status">
+            <strong>{NO_PERMISSION_LABEL}</strong>
+            <span>POS bill history, collection totals, and member settlements are restricted to Administrators.</span>
+          </div>
+        </section>
+      ) : (
       <section
         className="rd-pos-todays-bills"
         aria-label="Today's POS bills"
@@ -502,6 +548,7 @@ export function PosHomeView({
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }

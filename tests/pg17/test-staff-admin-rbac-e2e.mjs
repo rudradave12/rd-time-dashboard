@@ -40,14 +40,21 @@ const PASS_FIXTURE = 'E2eRbacPass!2027';
 
 const ADMIN_ROUTES = [
   '/analytics',
+  '/history',
+  '/pos/bills',
+  '/pos/collection',
   '/pos/financials',
   '/pos/financials/food-revenue',
   '/pos/financials/setup-revenue',
   '/pos/financials/exports',
   '/food-menu',
   '/settings/food-menu',
+  '/conflicts',
   '/tv-display',
   '/settings/setups',
+  '/settings/digital-wallet',
+  '/settings/payments',
+  '/settings/staff-access',
 ];
 
 function getFreePort() {
@@ -499,6 +506,7 @@ async function runSuite() {
     '20270101140000_rd_production_security_remediation.sql',
     '20270101160000_rd_rbac_display_and_role_enforcement.sql',
     '20270101180000_rd_conflict_override_and_storage_rbac.sql',
+    '20270102130000_rd_staff_access_rbac_and_deployment_cutoffs.sql',
   ];
 
   const adminApp = initAdminApp({ projectId: PROJECT_ID }, 'e2e-rbac-admin');
@@ -525,10 +533,6 @@ async function runSuite() {
   }
 
   try {
-    for (const file of MIGRATION_STACK) {
-      pgHarness.execSqlFile(db, path.join(pgHarness.migrationsDir, file));
-    }
-
     pgHarness.execSql(
       db,
       `
@@ -539,6 +543,10 @@ async function runSuite() {
       ON CONFLICT (firebase_uid) DO UPDATE SET account_role = excluded.account_role, active = excluded.active;
       `,
     );
+
+    for (const file of MIGRATION_STACK) {
+      pgHarness.execSqlFile(db, path.join(pgHarness.migrationsDir, file));
+    }
 
     const accounts = [
       { uid: ADMIN1_UID, email: 'rbac-admin@rdgamezone.test', claims: { role: 'authenticated' } },
@@ -711,53 +719,56 @@ async function runSuite() {
       await uiSignOut();
     });
 
-    await test('3. Staff login hides Admin UI/nav/analytics/setups/food-menu and avoids forbidden API calls', async () => {
+    await test('3. Staff login hides Admin UI/nav/history/wallet/analytics/setups/food-menu and avoids forbidden API calls', async () => {
       cdp.supabaseCalls.length = 0;
       await uiSignIn('rbac-staff@rdgamezone.test');
       await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Staff Dashboard open', 25000);
 
-      for (const hiddenNav of ['#nav-analytics', '#nav-food-menu', '#nav-display']) {
+      for (const hiddenNav of ['#nav-analytics', '#nav-food-menu', '#nav-display', '#nav-history']) {
         const exists = await cdp.callFn((id) => Boolean(document.querySelector(id)), hiddenNav);
         assert.equal(exists, false, `Staff must NOT see ${hiddenNav}`);
       }
-      for (const allowedNav of ['#nav-dashboard', '#nav-sessions', '#nav-availability', '#nav-bookings', '#nav-pos-bills', '#nav-settings-hardware', '#nav-history', '#nav-settings']) {
+      for (const allowedNav of ['#nav-dashboard', '#nav-sessions', '#nav-availability', '#nav-bookings', '#nav-pos-bills', '#nav-settings-hardware', '#nav-settings']) {
         const exists = await cdp.callFn((id) => Boolean(document.querySelector(id)), allowedNav);
         assert.equal(exists, true, `Staff must see ${allowedNav}`);
       }
 
-      // Open POS Bills as Staff and confirm zero rd_pos_get_financials calls
+      // Open POS Bills as Staff: shows No Permission on Today's Collection & Today's Bills, fires zero rd_pos_get_financials / rd_pos_list_bills calls
       await cdp.click('#nav-pos-bills');
-      await cdp.waitForFn(() => document.body.innerText.includes('Add Sale') || document.body.innerText.includes('POS'), 'POS Bills opened for Staff');
+      await cdp.waitForFn(
+        () => Boolean(document.querySelector('[data-testid="pos-home-collection-no-permission"]'))
+          && Boolean(document.querySelector('[data-testid="pos-todays-bills-no-permission"]')),
+        'POS Home opened for Staff with No Permission collection/bills cards',
+      );
       await new Promise((r) => setTimeout(r, 300));
-      const financialsCalls = cdp.supabaseCalls.filter((c) => c.path.includes('rd_pos_get_financials'));
-      assert.equal(financialsCalls.length, 0, 'Staff session must never fire rd_pos_get_financials');
+      const financialsCalls = cdp.supabaseCalls.filter(
+        (c) => c.path.includes('rd_pos_get_financials') || c.path.includes('rd_pos_list_bills'),
+      );
+      assert.equal(financialsCalls.length, 0, 'Staff session must never fire rd_pos_get_financials or rd_pos_list_bills');
 
-      // Check Settings hides Analytics, POS Financials, TV Display, Food Menu & Setup/Rates rows,
-      // while Hardware Settings, Digital Wallet, and Payment Methods remain visible
+      // Check Settings hides Analytics, POS Financials, TV Display, Food Menu, Setup/Rates, Digital Wallet, Payment Methods & Staff Access rows,
+      // while Hardware Settings remains visible for permitted Staff
       await cdp.click('#nav-settings');
-      await cdp.waitForFn(() => Boolean(document.querySelector('#settings-row-digital-wallet')), 'Staff settings loaded');
+      await cdp.waitForFn(() => Boolean(document.querySelector('#settings-row-signout')), 'Staff settings loaded');
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-analytics'))), false, '#settings-row-analytics hidden for Staff');
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-pos-financials'))), false, '#settings-row-pos-financials hidden for Staff');
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-setups'))), false, '#settings-row-setups hidden for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-digital-wallet'))), false, '#settings-row-digital-wallet hidden for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-payments'))), false, '#settings-row-payments hidden for Staff');
+      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-staff-access'))), false, '#settings-row-staff-access hidden for Staff');
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#btn-open-tv-settings'))), false, '#btn-open-tv-settings hidden for Staff');
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#btn-open-food-menu-manager'))), false, '#btn-open-food-menu-manager hidden for Staff');
       assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#btn-open-hardware-settings'))), true, '#btn-open-hardware-settings visible for Staff');
-      assert.equal(await cdp.callFn(() => Boolean(document.querySelector('#settings-row-payments'))), true, '#settings-row-payments visible for Staff');
-
-      await cdp.click('#settings-row-payments');
-      await cdp.waitForFn(() => document.body.innerText.includes('Payment'), 'Payment methods loaded');
-      const hasAnalyticsBtn = await cdp.callFn(() => Array.from(document.querySelectorAll('button')).some((b) => /analytics/i.test(b.textContent || '')));
-      assert.equal(hasAnalyticsBtn, false, 'Staff Payment Methods must hide Analytics button');
 
       await cdp.click('#nav-dashboard');
       await cdp.waitForFn(() => Boolean(document.querySelector('.rd-home-page, #nav-dashboard')), 'Returned to Home Dashboard');
     });
 
-    await test('4. Staff direct URL, refresh, pushState & browser Back on all Admin routes block synchronously with zero flash and exact toast', async () => {
+    await test('4. Staff direct URL, refresh, pushState & browser Back on all Admin routes block synchronously with zero flash and No Permission view + toast', async () => {
       // Install MutationObserver checking zero Admin screen flash while hitting all Admin routes
       await cdp.callFn(() => {
         window.__rdFlashSeen = [];
-        const forbiddenMarkers = ['Setup Pricing', 'Financials & Exports', 'Revenue Analytics', 'Food Menu Manager'];
+        const forbiddenMarkers = ['Setup Pricing', 'Financials & Exports', 'Revenue Analytics', 'Food Menu Manager', 'Staff Access & Permissions'];
         const obs = new MutationObserver(() => {
           const txt = document.body?.innerText || '';
           for (const m of forbiddenMarkers) {
@@ -778,7 +789,7 @@ async function runSuite() {
           window.dispatchEvent(new PopStateEvent('popstate'));
         }, route);
         await cdp.waitForFn(
-          (msg) => window.location.pathname === '/'
+          (msg) => Boolean(document.querySelector('[data-testid="no-permission-view"]'))
             && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes(msg)),
           `Blocked popstate on ${route}`,
           8000,
@@ -790,10 +801,10 @@ async function runSuite() {
       assert.deepEqual(flashesAfterPopstate, [], `Zero admin flash expected on popstate, saw: ${JSON.stringify(flashesAfterPopstate)}`);
 
       // Hard reload / direct URL on representative Admin routes
-      for (const directRoute of ['/analytics', '/pos/financials/exports', '/settings/food-menu', '/tv-display', '/settings/setups']) {
+      for (const directRoute of ['/analytics', '/history', '/pos/financials/exports', '/settings/food-menu', '/tv-display', '/settings/digital-wallet', '/settings/staff-access']) {
         await cdp.send('Page.navigate', { url: `${wranglerServer.baseUrl}${directRoute}` });
         await cdp.waitForFn(
-          (msg) => window.location.pathname === '/'
+          (msg) => Boolean(document.querySelector('[data-testid="no-permission-view"]'))
             && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes(msg)),
           `Hard reload blocked on ${directRoute}`,
           35000,
@@ -801,7 +812,12 @@ async function runSuite() {
         );
       }
 
-      // Browser history Back attempt to admin route
+      // Return cleanly from No Permission view & check browser history Back block
+      await cdp.callFn(() => {
+        const backBtn = document.querySelector('[data-testid="no-permission-back-btn"]');
+        if (backBtn) backBtn.click();
+      });
+      await cdp.waitForFn(() => window.location.pathname === '/' && !document.querySelector('[data-testid="no-permission-view"]'), 'Returned cleanly to Home');
       await cdp.callFn(() => {
         const existing = document.querySelector('[data-testid="permission-denied-toast"]');
         if (existing) existing.click();
@@ -810,15 +826,15 @@ async function runSuite() {
         window.history.back();
       });
       await cdp.waitForFn(
-        (msg) => window.location.pathname === '/'
+        (msg) => Boolean(document.querySelector('[data-testid="no-permission-view"]'))
           && Boolean(document.querySelector('[data-testid="permission-denied-toast"]')?.textContent?.includes(msg)),
-        'History back to /analytics blocked at /',
+        'History back to /analytics blocked with No Permission view',
         8000,
         deniedToastMsg,
       );
     });
 
-    await test('5. Staff permitted writes persist to PG17, forbidden admin RPCs return 403/42501, and Admin sees all staff records', async () => {
+    await test('5. Staff permitted Cash POS & Booking writes persist to PG17, forbidden Admin/Wallet/History/StaffAccess RPCs return 403/42501, and Admin sees all staff records', async () => {
       const staffToken = await getAuthIdToken('rbac-staff@rdgamezone.test');
       const staffHeaders = {
         'Content-Type': 'application/json',
@@ -826,11 +842,16 @@ async function runSuite() {
         Authorization: `Bearer ${staffToken}`,
       };
 
-      // Staff cannot call admin RPCs directly
+      // Staff cannot call admin/restricted RPCs directly (including Wallet, History, POS All Bills/Financials, Staff Access Management, Conflicts resolve)
       const forbiddenRpcs = [
         ['rd_apply_mutation', { p_operation: 'save_display_profile', p_payload: { id: 'default', name: 'Staff Tamper', selectedStationIds: [], showUpcoming: false, layoutMode: 'board' }, p_mutation_id: 'e2e-stf-disp' }],
         ['rd_pos_get_financials', { p_payload: {} }],
         ['rd_pos_get_financial_reconciliation', { p_start_date: '2027-01-01', p_end_date: '2027-01-01' }],
+        ['rd_pos_list_bills', { p_filter: {} }],
+        ['rd_get_history_data', { p_params: {} }],
+        ['rd_list_wallet_members', { p_search: null, p_status: null, p_limit: 20, p_offset: 0 }],
+        ['rd_register_wallet_member', { p_payload: { fullName: 'Staff Tamper Member', mobileNumber: '9666000999', membershipDurationMonths: 1, openingBalanceInr: 100, openingPaymentMethod: 'CASH' }, p_idempotency_key: 'e2e-stf-wal-reg' }],
+        ['rd_admin_list_staff_access', {}],
         ['rd_pos_update_pricing_rule', { p_category: '50_ps5', p_player_count: 1, p_hourly_rate_inr: 999, p_extension_rate_inr: 500 }],
         ['rd_pos_upsert_pricing_tier', { p_category: '50_ps5', p_setup_id: null, p_previous_player_count: 1, p_player_count: 1, p_duration_options: [], p_is_active: true }],
         ['rd_pos_delete_pricing_tier', { p_category: '50_ps5', p_setup_id: null, p_player_count: 1 }],
@@ -848,69 +869,29 @@ async function runSuite() {
         assert.equal(res.status, 403, `Expected 403/42501 for Staff on ${fn}, got ${res.status}`);
       }
 
-      // Permitted Staff Digital Member + Top-up + Manual Debit + Advance Booking + Split POS Bill
-      const regRes = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_register_wallet_member`, {
-        method: 'POST',
-        headers: staffHeaders,
-        body: JSON.stringify({
-          p_payload: { fullName: 'Staff Saved Gamer', mobileNumber: '9666000123', membershipDurationMonths: 1, openingBalanceInr: 500, openingPaymentMethod: 'CASH' },
-          p_idempotency_key: 'rbac-e2e-reg-1',
-        }),
-      });
-      assert.equal(regRes.status, 200);
-      const regJson = await regRes.json();
-      const memberUuid = regJson.member.memberUuid;
-      const memberCode = regJson.member.memberId;
-
-      const topupRes = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_wallet_record_topup`, {
-        method: 'POST',
-        headers: staffHeaders,
-        body: JSON.stringify({
-          p_member_uuid: memberUuid,
-          p_amount_inr: 200,
-          p_payment_method: 'UPI',
-          p_payment_reference: 'UTR-RBAC-1',
-          p_idempotency_key: 'rbac-e2e-topup-1',
-          p_notes: 'Staff topup',
-        }),
-      });
-      assert.equal(topupRes.status, 200, 'Staff rd_wallet_record_topup must return 200');
-
-      const debitRes = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_wallet_manual_debit`, {
-        method: 'POST',
-        headers: staffHeaders,
-        body: JSON.stringify({
-          p_member_id: memberCode,
-          p_amount_inr: 50,
-          p_reason: 'Staff adjustment',
-          p_idempotency_key: 'rbac-e2e-debit-1',
-          p_notes: 'RBAC E2E manual debit',
-        }),
-      });
-      assert.equal(debitRes.status, 200, 'Staff rd_wallet_manual_debit must return 200');
-
-      const posRes = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_pos_create_bill_with_wallet`, {
+      // Permitted Staff walk-in Cash POS Bill (no wallet / no due) & Advance Booking
+      const cashPosRes = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_pos_create_bill_with_wallet`, {
         method: 'POST',
         headers: staffHeaders,
         body: JSON.stringify({
           p_business_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),
-          p_customer_name: 'Staff Saved Gamer',
+          p_customer_name: 'Staff Walkin Cash',
           p_customer_phone: '9666000123',
-          p_initial_subtotal_inr: 450,
+          p_initial_subtotal_inr: 200,
           p_extension_subtotal_inr: 0,
           p_cash_amount_inr: 200,
-          p_upi_amount_inr: 150,
-          p_wallet_amount_inr: 100,
-          p_wallet_member_uuid: memberUuid,
-          p_payment_mode: 'PARTIAL_WALLET',
-          p_mutation_id: 'rbac-e2e-pos-1',
+          p_upi_amount_inr: 0,
+          p_wallet_amount_inr: 0,
+          p_wallet_member_uuid: null,
+          p_payment_mode: 'FULL_CASH',
+          p_mutation_id: 'rbac-e2e-pos-cash-1',
           p_allow_partial_due: false,
-          p_note: 'RBAC E2E split bill',
+          p_note: 'RBAC E2E cash bill',
           p_food_subtotal_inr: 0,
         }),
       });
-      assert.equal(posRes.status, 200, 'Staff rd_pos_create_bill_with_wallet must return 200');
-      const posJson = await posRes.json();
+      assert.equal(cashPosRes.status, 200, 'Staff walk-in Cash rd_pos_create_bill_with_wallet must return 200');
+      const posJson = await cashPosRes.json();
       assert.ok(posJson.billNumber, 'Expected created billNumber');
 
       // Advance booking on today's IST date when before 22:00 IST (so it renders directly in Today's Reservations),
@@ -943,15 +924,49 @@ async function runSuite() {
       const bookingJson = await bookingRes.json();
       assert.equal(bookingJson.ok, true);
 
-      // Sign out Staff -> sign back in as Admin -> verify Admin sees Staff's member, POS bill, and booking in real UI
+      // Sign out Staff -> sign back in as Admin -> verify Admin retains full Wallet/POS/Booking access
       await uiSignOut();
       try {
         await uiSignIn('rbac-admin@rdgamezone.test');
         await cdp.waitForFn(() => Boolean(document.querySelector('#nav-dashboard')), 'Admin re-authenticated', 25000);
 
+        const admToken = await getAuthIdToken('rbac-admin@rdgamezone.test');
+        const admHeaders = {
+          'Content-Type': 'application/json',
+          apikey: 'pg17-bridge-publishable-key',
+          Authorization: `Bearer ${admToken}`,
+        };
+
+        // Admin Digital Wallet operations still succeed
+        const regRes = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_register_wallet_member`, {
+          method: 'POST',
+          headers: admHeaders,
+          body: JSON.stringify({
+            p_payload: { fullName: 'Admin Saved Gamer', mobileNumber: '9666000789', membershipDurationMonths: 1, openingBalanceInr: 500, openingPaymentMethod: 'CASH' },
+            p_idempotency_key: 'rbac-e2e-adm-reg-1',
+          }),
+        });
+        assert.equal(regRes.status, 200);
+        const regJson = await regRes.json();
+        const memberUuid = regJson.member.memberUuid;
+
+        const topupRes = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_wallet_record_topup`, {
+          method: 'POST',
+          headers: admHeaders,
+          body: JSON.stringify({
+            p_member_uuid: memberUuid,
+            p_amount_inr: 50,
+            p_payment_method: 'UPI',
+            p_payment_reference: 'UTR-ADM-1',
+            p_idempotency_key: 'rbac-e2e-adm-topup-1',
+            p_notes: 'Admin topup',
+          }),
+        });
+        assert.equal(topupRes.status, 200);
+
         await cdp.click('#nav-pos-bills');
         await cdp.waitForFn(
-          (bn) => document.body.innerText.includes(bn) || document.body.innerText.includes('Staff Saved Gamer'),
+          (bn) => document.body.innerText.includes(bn) || document.body.innerText.includes('Staff Walkin Cash'),
           'Admin POS view shows staff bill',
           15000,
           posJson.billNumber,
@@ -970,8 +985,8 @@ async function runSuite() {
         await cdp.waitForFn(() => Boolean(document.querySelector('#settings-row-digital-wallet')), 'Admin settings loaded');
         await cdp.click('#settings-row-digital-wallet');
         await cdp.waitForFn(
-          () => document.body.innerText.includes('Staff Saved Gamer') && document.body.innerText.includes('550'),
-          'Admin Digital Wallet shows Staff Saved Gamer with ₹550 balance',
+          () => document.body.innerText.includes('Admin Saved Gamer') && document.body.innerText.includes('550'),
+          'Admin Digital Wallet shows Admin Saved Gamer with ₹550 balance',
           15000,
         );
 
@@ -983,10 +998,9 @@ async function runSuite() {
         });
         assert.equal(staffVoidDeny.status, 403);
 
-        const admToken = await getAuthIdToken('rbac-admin@rdgamezone.test');
         const admFin = await fetch(`${bridge.baseUrl}/rest/v1/rpc/rd_pos_get_financials`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', apikey: 'pg17-bridge-publishable-key', Authorization: `Bearer ${admToken}` },
+          headers: admHeaders,
           body: JSON.stringify({ p_payload: { dateRange: 'all' } }),
         });
         assert.equal(admFin.status, 200);

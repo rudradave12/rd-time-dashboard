@@ -23,7 +23,6 @@ import {
 import {
   checkOrClaimDeviceSession,
   clearDeviceSessionState,
-  getStoredDeviceSessionVersion,
   SESSION_SUPERSEDED_MESSAGE,
   takeoverDeviceSession,
   verifyDeviceSessionHeartbeat,
@@ -37,11 +36,26 @@ import {
   classifyFirebaseSignInError,
 } from '../../services/staffRoleModel.ts';
 import {
+  DEFAULT_NEW_STAFF_PERMISSIONS,
+  EMPTY_STAFF_PERMISSIONS,
+  FULL_ADMIN_STAFF_PERMISSIONS,
+  type StaffAccessPermissions,
+} from '@rd-dashboard/shared';
+import {
+  createStaffAuthRoleContextValue,
   getVerifiedRoleLabel,
   resolveVerifiedFirebaseAccountRole,
   StaffAuthRoleContext,
   type VerifiedAccountRole,
 } from '../../services/staffRoleService.ts';
+import { fetchCurrentStaffAccessProfile } from '../../services/staffAccessApi.ts';
+import {
+  bindCrossTabDeploymentLogoutListener,
+  broadcastCrossTabDeploymentLogout,
+  clearProtectedSessionCaches,
+  subscribeToDeploymentInvalidation,
+} from '../../services/sessionCacheCleaner.ts';
+import { DEPLOYMENT_INVALIDATED_MESSAGE, sanitizeStaffPermissions } from '../../utils/staffAccessModel.ts';
 import { resetSocket } from '../../services/socket.ts';
 import { onIdTokenChanged, type User } from 'firebase/auth';
 import { validateLoginCredentials } from '../../prototype/authLogic.ts';
@@ -162,6 +176,8 @@ export function isLegitimateAppRoute(rawPath?: string): boolean {
     'settings/digital-wallet',
     'digital-wallet',
     'settings/setups',
+    'settings/staff-access',
+    'staff-access',
     'settings/devices',
     'settings/help',
     'settings/about',
@@ -270,6 +286,8 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   const [takeoverBusy, setTakeoverBusy] = useState(false);
   const [takeoverError, setTakeoverError] = useState<string | null>(null);
   const [verifiedRole, setVerifiedRole] = useState<VerifiedAccountRole | null>(null);
+  const [verifiedPermissions, setVerifiedPermissions] = useState<StaffAccessPermissions>(EMPTY_STAFF_PERMISSIONS);
+  const [globalDeploymentGeneration, setGlobalDeploymentGeneration] = useState<number>(0);
 
   // Track whether we've already saved the intended path this session
   const didSaveIntendedPath = useRef(false);
@@ -277,6 +295,52 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   const signInInProgressRef = useRef(false);
   const lastVerifiedTokenRef = useRef<string | null>(null);
   const pendingReauthMessageRef = useRef<string | null>(null);
+  const logoutInProgressRef = useRef(false);
+
+  const performForcedReauthLogout = async (
+    reasonMessage: string,
+    options: { readonly broadcast?: boolean } = {},
+  ) => {
+    if (logoutInProgressRef.current) return;
+    logoutInProgressRef.current = true;
+    const message = reasonMessage.trim() || DEPLOYMENT_INVALIDATED_MESSAGE;
+    pendingReauthMessageRef.current = message;
+    try {
+      lastVerifiedTokenRef.current = null;
+      takeoverPendingRef.current = false;
+      clearDeviceSessionState();
+      resetSocket();
+      await clearProtectedSessionCaches().catch(() => undefined);
+      if (options.broadcast) {
+        broadcastCrossTabDeploymentLogout(message);
+      }
+      await signOutFromFirebase().catch(() => undefined);
+      setVerifiedRole(null);
+      setVerifiedPermissions(EMPTY_STAFF_PERMISSIONS);
+      setTakeoverConflict(null);
+      setAuthState('unauthenticated');
+      setAuthStep('login');
+      setAuthError(message);
+    } finally {
+      logoutInProgressRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (isDisplayRoute) return;
+    const handleInvalidated = (message: string) => {
+      void performForcedReauthLogout(message, { broadcast: true });
+    };
+    const handleCrossTab = (message: string) => {
+      void performForcedReauthLogout(message, { broadcast: false });
+    };
+    const unsubLocal = subscribeToDeploymentInvalidation(handleInvalidated);
+    const unsubCross = bindCrossTabDeploymentLogoutListener(handleCrossTab);
+    return () => {
+      unsubLocal();
+      unsubCross();
+    };
+  }, [isDisplayRoute]);
 
   // Track URL changes to respond to navigation to/from /display
   useEffect(() => {
@@ -313,12 +377,20 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
             lastVerifiedTokenRef.current = null;
             resetSocket();
             setVerifiedRole(null);
+            setVerifiedPermissions(EMPTY_STAFF_PERMISSIONS);
             setAuthState('unauthenticated');
             setAuthStep('login');
             setAuthError('This account is not approved for dashboard access.');
             return;
           }
           setVerifiedRole(fixture.role);
+          setVerifiedPermissions(
+            fixture.role === 'admin'
+              ? FULL_ADMIN_STAFF_PERMISSIONS
+              : fixture.permissions
+                ? sanitizeStaffPermissions(fixture.permissions, EMPTY_STAFF_PERMISSIONS)
+                : DEFAULT_NEW_STAFF_PERMISSIONS,
+          );
           if (fixture.deviceConflict) {
             takeoverPendingRef.current = true;
             setTakeoverConflict(fixture.deviceConflict);
@@ -350,6 +422,9 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
           if (!disposed) {
             setVerifiedRole(null);
             setAuthState('unauthenticated');
+            if (pendingReauthMessageRef.current) {
+              setAuthStep('login');
+            }
             setAuthError(pendingReauthMessageRef.current);
           }
           return;
@@ -395,15 +470,42 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
             lastVerifiedTokenRef.current = null;
             resetSocket();
             clearDeviceSessionState();
+            const resolvedMessage =
+              roleResult.code === 'DEPLOYMENT_INVALIDATED'
+                ? DEPLOYMENT_INVALIDATED_MESSAGE
+                : (roleResult.error || 'This account is not approved for dashboard access.');
+            if (roleResult.code === 'DEPLOYMENT_INVALIDATED') {
+              pendingReauthMessageRef.current = DEPLOYMENT_INVALIDATED_MESSAGE;
+              await clearProtectedSessionCaches().catch(() => undefined);
+              broadcastCrossTabDeploymentLogout(DEPLOYMENT_INVALIDATED_MESSAGE);
+            }
             await signOutFromFirebase().catch(() => undefined);
             setVerifiedRole(null);
+            setVerifiedPermissions(EMPTY_STAFF_PERMISSIONS);
             setAuthState('unauthenticated');
             setAuthStep('login');
-            setAuthError(roleResult.error || 'This account is not approved for dashboard access.');
+            setAuthError(resolvedMessage);
             return;
           }
 
+          if (roleResult.role === 'staff') {
+            await clearProtectedSessionCaches().catch(() => undefined);
+          }
+
+          const accessProfile = await fetchCurrentStaffAccessProfile().catch(() => null);
+          if (disposed) return;
+
           setVerifiedRole(roleResult.role);
+          setVerifiedPermissions(
+            roleResult.role === 'admin'
+              ? FULL_ADMIN_STAFF_PERMISSIONS
+              : accessProfile
+                ? sanitizeStaffPermissions(accessProfile, EMPTY_STAFF_PERMISSIONS)
+                : EMPTY_STAFF_PERMISSIONS,
+          );
+          if (accessProfile) {
+            setGlobalDeploymentGeneration(accessProfile.globalDeploymentGeneration || 0);
+          }
 
           if (takeoverPendingRef.current) {
             return;
@@ -417,11 +519,21 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
               lastVerifiedTokenRef.current = null;
               resetSocket();
               clearDeviceSessionState();
+              const resolvedMessage =
+                check.code === 'DEPLOYMENT_INVALIDATED'
+                  ? DEPLOYMENT_INVALIDATED_MESSAGE
+                  : (check.reason || 'This account is not authorized for dashboard access.');
+              if (check.code === 'DEPLOYMENT_INVALIDATED') {
+                pendingReauthMessageRef.current = DEPLOYMENT_INVALIDATED_MESSAGE;
+                await clearProtectedSessionCaches().catch(() => undefined);
+                broadcastCrossTabDeploymentLogout(resolvedMessage);
+              }
               await signOutFromFirebase().catch(() => undefined);
               setVerifiedRole(null);
+              setVerifiedPermissions(EMPTY_STAFF_PERMISSIONS);
               setAuthState('unauthenticated');
               setAuthStep('login');
-              setAuthError(check.reason || 'This account is not authorized for dashboard access.');
+              setAuthError(resolvedMessage);
               return;
             }
 
@@ -504,30 +616,43 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
     };
   }, [isDisplayRoute]);
 
-  // Periodically verify this device still owns the active session.
+  // Periodically verify this device still owns the active session & has not been invalidated by a deploy.
   useEffect(() => {
     if (isDisplayRoute || authState !== 'authenticated') return;
-    if (getStoredDeviceSessionVersion() === null) return;
 
     let cancelled = false;
     const checkActiveSession = async () => {
       const token = await getFirebaseIdToken(false);
       if (!token || cancelled) return;
       const status = await verifyDeviceSessionHeartbeat(token);
-      if (cancelled || !status.superseded) return;
-
-      clearDeviceSessionState();
-      resetSocket();
-      await signOutFromFirebase().catch(() => undefined);
       if (cancelled) return;
-      setAuthState('unauthenticated');
-      setAuthStep('login');
-      setAuthError(status.message || SESSION_SUPERSEDED_MESSAGE);
+
+      if (status.superseded || status.deploymentInvalidated) {
+        const msg = status.deploymentInvalidated
+          ? (status.message || DEPLOYMENT_INVALIDATED_MESSAGE)
+          : (status.message || SESSION_SUPERSEDED_MESSAGE);
+        await performForcedReauthLogout(msg, { broadcast: Boolean(status.deploymentInvalidated) });
+        return;
+      }
+
+      if (verifiedRole === 'staff') {
+        const latestProfile = await fetchCurrentStaffAccessProfile().catch(() => null);
+        if (!cancelled && latestProfile) {
+          if (
+            globalDeploymentGeneration > 0 &&
+            latestProfile.globalDeploymentGeneration > globalDeploymentGeneration
+          ) {
+            await performForcedReauthLogout(DEPLOYMENT_INVALIDATED_MESSAGE, { broadcast: true });
+            return;
+          }
+          setVerifiedPermissions(sanitizeStaffPermissions(latestProfile, EMPTY_STAFF_PERMISSIONS));
+        }
+      }
     };
 
     const intervalId = window.setInterval(() => {
       void checkActiveSession();
-    }, 45_000);
+    }, 30_000);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         void checkActiveSession();
@@ -545,7 +670,7 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onFocus);
     };
-  }, [isDisplayRoute, authState]);
+  }, [isDisplayRoute, authState, verifiedRole, globalDeploymentGeneration]);
 
   // Handle route transitions for unauthenticated / authenticated states
   useEffect(() => {
@@ -632,11 +757,26 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
         clearDeviceSessionState();
         await signOutFromFirebase().catch(() => undefined);
         setVerifiedRole(null);
+        setVerifiedPermissions(EMPTY_STAFF_PERMISSIONS);
         throw new Error(
           roleResult.error || 'This account is not approved for RD Game Zone dashboard access.',
         );
       }
+      if (roleResult.role === 'staff') {
+        await clearProtectedSessionCaches().catch(() => undefined);
+      }
+      const accessProfile = await fetchCurrentStaffAccessProfile().catch(() => null);
       setVerifiedRole(roleResult.role);
+      setVerifiedPermissions(
+        roleResult.role === 'admin'
+          ? FULL_ADMIN_STAFF_PERMISSIONS
+          : accessProfile
+            ? sanitizeStaffPermissions(accessProfile, EMPTY_STAFF_PERMISSIONS)
+            : EMPTY_STAFF_PERMISSIONS,
+      );
+      if (accessProfile) {
+        setGlobalDeploymentGeneration(accessProfile.globalDeploymentGeneration || 0);
+      }
 
       const sessionCheck = await checkOrClaimDeviceSession(tokenResult.token);
       if (sessionCheck.status === 'UNAUTHORIZED') {
@@ -836,12 +976,14 @@ export function DashboardAccessGate({ children }: DashboardAccessGateProps) {
   if (authState === 'authenticated' && verifiedRole) {
     return (
       <StaffAuthRoleContext.Provider
-        value={{
+        value={createStaffAuthRoleContextValue({
           role: verifiedRole,
-          isAdmin: verifiedRole === 'admin',
-          isStaff: verifiedRole === 'staff',
           roleLabel: getVerifiedRoleLabel(verifiedRole),
-        }}
+          permissions: verifiedPermissions,
+          globalDeploymentGeneration,
+          forceDeploymentLogout: (msg) =>
+            performForcedReauthLogout(msg || DEPLOYMENT_INVALIDATED_MESSAGE, { broadcast: true }),
+        })}
       >
         {children}
       </StaffAuthRoleContext.Provider>

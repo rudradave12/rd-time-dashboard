@@ -17,6 +17,8 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import type { FullAppRoute } from '../../utils/navigationModel.ts';
+import { canRoleAccessRoute } from '../../utils/navigationModel.ts';
+import { useVerifiedAccountRole } from '../../services/staffRoleService.ts';
 
 interface ToolsViewProps {
   onNavigate: (view: FullAppRoute) => void;
@@ -40,6 +42,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   conflictsCount,
   isOnline,
 }) => {
+  const { role, permissions } = useVerifiedAccountRole();
   const sections: { title: string; subtitle: string; items: ToolDestination[] }[] = [
     {
       title: 'Floor & Reservations',
@@ -161,31 +164,43 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           <span className="rd-hero-eyebrow">RD Time Workspace Directory</span>
           <h1 className="rd-dash-hero-title">All Tools &amp; Management</h1>
           <p className="rd-dash-hero-sub">
-            Jump directly to bookings, analytics, food catalogue administration, thermal printer controls, or staff account settings.
+            Jump directly to allowed operational modes, floor views, and account settings.
           </p>
         </div>
         <div className="rd-dash-hero-actions">
-          <button
-            type="button"
-            className="rd-hero-btn-primary"
-            onClick={() => onNavigate('new-session')}
-          >
-            <Plus size={16} strokeWidth={2.5} />
-            <span>New Session</span>
-          </button>
-          <button
-            type="button"
-            className="rd-hero-btn-glass"
-            onClick={() => onNavigate('new-booking')}
-          >
-            <CalendarCheck size={15} />
-            <span>New Booking</span>
-          </button>
+          {canRoleAccessRoute(role, 'new-session', permissions) && (
+            <button
+              type="button"
+              className="rd-hero-btn-primary"
+              onClick={() => onNavigate('new-session')}
+            >
+              <Plus size={16} strokeWidth={2.5} />
+              <span>New Session</span>
+            </button>
+          )}
+          {canRoleAccessRoute(role, 'new-booking', permissions) && (
+            <button
+              type="button"
+              className="rd-hero-btn-glass"
+              onClick={() => onNavigate('new-booking')}
+            >
+              <CalendarCheck size={15} />
+              <span>New Booking</span>
+            </button>
+          )}
         </div>
       </section>
 
       <div className="rd-tools-sections">
-        {sections.map((section) => (
+        {sections
+          .map((section) => ({
+            ...section,
+            items: section.items.filter((item) =>
+              canRoleAccessRoute(role, item.id, permissions),
+            ),
+          }))
+          .filter((section) => section.items.length > 0)
+          .map((section) => (
           <section key={section.title} className="rd-tools-group" aria-label={section.title}>
             <div className="rd-tools-group-head">
               <h2>{section.title}</h2>
