@@ -66,6 +66,7 @@ test('walletLocalStore handles top-ups (Cash/UPI/Split), enforces non-negative d
     upiAmountInr: 600,
   });
   assert.equal(topup.member.balanceInr, 1500);
+  assert.ok(topup.transaction);
   assert.equal(topup.transaction.txType, 'TOPUP_SPLIT');
 
   // Strict non-negative wallet guard

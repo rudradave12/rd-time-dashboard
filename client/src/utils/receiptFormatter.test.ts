@@ -92,6 +92,7 @@ const SAMPLE_POS_BILL: PosBill = {
   foodItems: [
     {
       id: 'pf-1',
+      billId: 'pos-1',
       foodItemId: 'f-1',
       foodNameSnapshot: 'Cold Coffee',
       categorySnapshot: 'BEVERAGES',
@@ -102,6 +103,7 @@ const SAMPLE_POS_BILL: PosBill = {
       unitPriceSnapshotInr: 90,
       lineTotalInr: 180,
       sortOrder: 1,
+      createdAtIso: '2026-12-13T09:15:00.000Z',
     },
   ],
   categorySubtotals: [],
@@ -110,11 +112,15 @@ const SAMPLE_POS_BILL: PosBill = {
   initialSubtotalInr: 0,
   extensionSubtotalInr: 0,
   totalAmountInr: 180,
-  paymentMode: 'UPI',
+  paymentStatus: 'PAID',
+  paymentMode: 'FULL_UPI',
   cashAmountInr: 0,
   upiAmountInr: 180,
   totalReceivedInr: 180,
   payments: [],
+  correctionCount: 0,
+  currency: 'INR',
+  pricingVersion: 'v1',
   version: 1,
   createdBy: 'counter@rdgamezone.in',
   createdAtIso: '2026-12-13T09:15:00.000Z',
@@ -237,6 +243,7 @@ test('Other RD Game Zone 58mm print templates include RD GAME ZONE and NO GAMER 
     setups: [{ name: '50 A PS5', players: 2 }],
     totalPlayers: 2,
     totalSetups: 1,
+    status: 'SCHEDULED',
   })
     .map((l) => l.text)
     .join('\n');

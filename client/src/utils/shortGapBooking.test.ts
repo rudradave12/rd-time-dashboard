@@ -29,6 +29,7 @@ function makeBooking(overrides: Partial<BookingRecord>): BookingRecord {
     id: overrides.id ?? 'bk-upcoming-1',
     stationId: overrides.stationId ?? '50-ps5-a',
     stationName: overrides.stationName ?? '50 A PS5',
+    stationLabel: overrides.stationLabel ?? 'A',
     setupTypeId: overrides.setupTypeId ?? 'tv50_ps5',
     setupTitle: overrides.setupTitle ?? '50" PS5',
     platform: overrides.platform ?? 'PS5',

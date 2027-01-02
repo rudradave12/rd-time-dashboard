@@ -366,6 +366,7 @@ test('normalizers preserve backend pool, directory, expiry queue, profile, and m
   });
   assert.equal(queue.expiringSoonCount, 1);
   assert.equal(queue.renewedCount, 1);
+  assert.ok(queue.renewedItems);
   assert.equal(queue.renewedItems.length, 1);
   assert.equal(queue.items.length, 1);
 

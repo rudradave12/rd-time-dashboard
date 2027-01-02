@@ -36,6 +36,7 @@ export interface LiveSupabaseCapabilitiesSnapshot {
 function resolveEnvCreds(options?: SupabaseCapabilitiesProbeOptions) {
   const supabaseUrl = String(options?.supabaseUrl ?? process.env.SUPABASE_URL ?? '')
     .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '');
   const serviceRoleKey = String(
     options?.serviceRoleKey ??

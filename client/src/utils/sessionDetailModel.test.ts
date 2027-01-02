@@ -240,7 +240,7 @@ test('partitionSessionOrders separates Pre-orders and Food Orders with payment s
         category: 'beverages',
         categoryLabel: 'Beverages',
         categoryIdSnapshot: 'beverages',
-        itemTypeSnapshot: 'BEVERAGE',
+        itemTypeSnapshot: 'FOOD',
         quantity: 2,
         source: 'SESSION',
         unitPriceInr: 100,

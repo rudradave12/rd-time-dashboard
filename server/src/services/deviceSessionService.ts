@@ -671,7 +671,10 @@ export function createDefaultDeviceSessionStore(
   const opts: CreateDefaultDeviceSessionStoreOptions =
     typeof nowIsoOrOptions === 'function' ? { nowIso: nowIsoOrOptions } : nowIsoOrOptions;
 
-  const supabaseUrl = String(opts.supabaseUrl ?? process.env.SUPABASE_URL ?? '').trim();
+  const supabaseUrl = String(opts.supabaseUrl ?? process.env.SUPABASE_URL ?? '')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
   const serviceRoleKey = String(
     opts.serviceRoleKey ?? process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY ?? '',
   ).trim();

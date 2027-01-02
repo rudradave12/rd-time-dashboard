@@ -462,13 +462,10 @@ test('mergeRealtimeSessionUpdate enforces monotonic version precedence and ignor
     ...current,
     billingDraft: {
       sessionId: 'sess-rt-1',
-      selectedTier: 'STANDARD' as const,
-      timeChargeInr: 400,
-      foodTotalInr: 0,
-      manualDiscountInr: 0,
-      finalAmountInr: 400,
+      gameChargeInr: null,
+      bookingFoodOverrides: {},
       draftVersion: 5,
-      updatedAt: '2026-12-21T08:00:00.000Z',
+      updatedAtIso: '2026-12-21T08:00:00.000Z',
     },
   };
   const olderDraftSameVersion = {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { POS_PRICING_RULES, POS_SETUPS, type PosPricingMatrixResponse } from '@rd-dashboard/shared';
-import { createPosApi, PosApiError } from './posApi.ts';
+import { createPosApi, PosApiError, type RpcResponseShape } from './posApi.ts';
 import { createInMemoryPosOfflineStore } from './posOfflineStore.ts';
 
 function buildCachedMatrix(): PosPricingMatrixResponse {
@@ -52,7 +52,10 @@ test('offline Full Cash bill saves durably with PENDING_SYNC and reconciles clea
     getAuthToken: async () => 'test-token',
     nowIso: () => '2026-12-15T10:30:00.000Z',
     generateMutationId: () => 'mut_offline_cash_01',
-    invokeRpc: async (fnName, params) => {
+    invokeRpc: async <TData = unknown>(
+      fnName: string,
+      params?: Record<string, unknown>,
+    ): Promise<RpcResponseShape<TData>> => {
       const mutationId = String(params?.p_mutation_id ?? '');
       rpcCalls.push({ fnName, mutationId });
       return {
@@ -84,7 +87,7 @@ test('offline Full Cash bill saves durably with PENDING_SYNC and reconciles clea
             createdAtIso: '2026-12-15T10:30:00.000Z',
             updatedAtIso: '2026-12-15T10:30:00.000Z',
           },
-        },
+        } as unknown as TData,
         error: null,
       };
     },
